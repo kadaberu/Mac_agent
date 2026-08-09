@@ -12,7 +12,7 @@ Mac Agent is a single-file Python program that talks to a local Qwen model throu
 - **Fast chat** — pure chat runs in a lightweight mode without tool definitions, close to raw Ollama speed; tool schemas are loaded by intent, and read-only tools run in parallel.
 - **English interface, language-following replies** — the UI is English; answers follow your language (Chinese in → Chinese out, English in → English out).
 - **Safe by default** — modifications require confirmation, deletions go to Trash, every change is audited.
-- **Proxy support** — optional HTTP proxy for networks that restrict access (e.g., YouTube), with automatic detection of common local proxy ports.
+- **Proxy support** — optional HTTP proxy for restricted networks, with automatic detection of a local proxy.
 
 ## Requirements
 
@@ -26,7 +26,7 @@ Mac Agent is a single-file Python program that talks to a local Qwen model throu
 - Optional but recommended:
   - `yt-dlp` for YouTube/Bilibili video search (`pip3 install --user yt-dlp` or `brew install yt-dlp`)
   - [LibreOffice](https://www.libreoffice.org) for document conversion (`.doc`, PDF↔Word, etc.)
-  - An HTTP proxy if you need YouTube access from a restricted network
+  - An HTTP proxy (optional) for networks with restricted outbound access
 
 ## Installation
 
@@ -69,7 +69,7 @@ agent "remember: I prefer dark mode"
 agent "open YouTube"
 agent "open Safari"
 agent "play the most-viewed piano videos on Bilibili"
-agent "go to MrBeast's homepage and show what he posted recently"
+agent "go to MrBeast's homepage and show his recent posts"
 ```
 
 Opening, bookmarking, and closing are immediate actions (no confirmation). `close_app` never touches system-critical apps such as Finder or Dock. App nicknames are recognized automatically (Outlook, Word, PS, VSCode, WeChat, NetEase Music, ...).
@@ -83,9 +83,9 @@ All settings are environment variables:
 | `QWEN_AGENT_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Ollama model name |
 | `QWEN_AGENT_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama server address |
 | `QWEN_AGENT_AUDIT` | `~/.local-file-agent/audit.log` | Audit log path |
-| `QWEN_AGENT_PROXY` | auto-detected | HTTP proxy, e.g. `http://127.0.0.1:7897` |
+| `QWEN_AGENT_PROXY` | auto-detected | Optional HTTP proxy for restricted networks |
 
-`QWEN_AGENT_PROXY` is used by curl and yt-dlp for network tools (YouTube lookups, video search, web fetching). When unset, the agent probes common local proxy ports (7897, 7890, 7891, 1080, ...) automatically and also honors `HTTPS_PROXY` / `ALL_PROXY`. Start your proxy before launching the agent, since detection is cached for the session.
+`QWEN_AGENT_PROXY` is used by curl and yt-dlp for network tools (video search, creator lookup, web fetching). When unset, the agent auto-detects a local HTTP proxy and also honors `HTTPS_PROXY` / `ALL_PROXY`. Detection happens once at startup, so start your proxy before launching the agent.
 
 ## Tools
 
@@ -109,7 +109,7 @@ All settings are environment variables:
 | `search_web` | Open search-engine result pages (Google/Bing/Baidu/Bilibili/YouTube) |
 | `search_video` | Search YouTube/Bilibili and open the chosen video (sort by views/newest) |
 | `search_creator` | Open a creator/channel search page |
-| `lookup_creator` | Fuzzy name → real channel handle/UID (e.g., 野兽先生 → `@MrBeast`) |
+| `lookup_creator` | Fuzzy name → real channel handle/UID (e.g., "MrBeast" → `@MrBeast`) |
 | `fetch_web` | Fetch a page and extract readable text (YouTube/Bilibili via yt-dlp) |
 | `write_file` / `move_file` / `copy_file` / `delete_file` | File operations (deletions go to Trash) |
 
@@ -131,16 +131,16 @@ All settings are environment variables:
 
 ## Troubleshooting
 
-**YouTube lookups fail or resolve to the wrong channel**
+**Creator lookups fail or resolve to the wrong channel**
 
-YouTube is unreachable from some networks. Make sure your proxy is running before launching the agent, or set it explicitly:
+If creator lookups fail (for example behind a corporate firewall), make sure your proxy is running before launching the agent, or set it explicitly:
 
 ```zsh
-export QWEN_AGENT_PROXY=http://127.0.0.1:7897
+export QWEN_AGENT_PROXY=http://127.0.0.1:<your-proxy-port>
 agent
 ```
 
-With a working proxy, `lookup_creator` parses YouTube's own search results and returns the real channel handle — it never relies on the model's memory for channel URLs.
+With a working proxy, `lookup_creator` parses the platform's own search results and returns the real channel handle — it never relies on the model's memory for channel URLs.
 
 **The agent seems slow**
 
