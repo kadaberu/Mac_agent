@@ -1,0 +1,499 @@
+"""Core Agent class, compact prompt builder, fast-path dispatch, streaming loop, REPL, and CLI."""
+
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import sys
+
+try:
+    import readline  # noqa: F401  让 input() 支持方向键和行编辑
+except ImportError:
+    pass
+
+from .config import (
+    APP_ALIASES,
+    COMMON_SITES,
+    DEFAULT_MODEL,
+    EVIDENCE_TOOLS,
+    MAX_TOOL_RESULT_CHARS,
+    MAX_TOOL_ROUNDS,
+    SITE_NAMES,
+    TOOL_GROUPS,
+    TRASH_DEFAULT,
+    USER_FOLDER_NAMES,
+)
+from .guards import GuardMixin
+from .ollama_client import OllamaMixin
+from .paths import PathMixin
+from .schemas import TOOLS
+from .tools import ToolDispatcherMixin
+
+
+class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
+    # 单步确定性指令快车道正则（不走大模型，~20ms 直达，绝不误拦截复合句）
+    _FAST_OPEN_RE = re.compile(r"^(?:请|帮我)?(?:打开|访问|进入)\s*([^\s，。！？,]+)\s*[。！!]?$", re.I)
+    _FAST_CLOSE_RE = re.compile(r"^(?:请|帮我)?(?:关闭|退出)\s*([^\s，。！？,]+)\s*[。！!]?$", re.I)
+    _FAST_BOOKMARKS_RE = re.compile(r"^(?:请|帮我)?(?:列出|查看|看看)(?:我的)?(?:全部|所有)?(?:书签|收藏)\s*[。！!]?$")
+    _FAST_CLIPBOARD_RE = re.compile(r"^(?:请|帮我)?(?:读取|查看|看看)剪贴板\s*[。！!]?$")
+
+    def __init__(self, root, model=DEFAULT_MODEL, trash_dir=None):
+        self.root = os.path.realpath(os.path.expanduser(root))
+        if not os.path.isdir(self.root):
+            raise SystemExit(f"Invalid root directory: {root}")
+        self.model = model
+        self.trash_dir = os.path.realpath(os.path.expanduser(trash_dir or TRASH_DEFAULT))
+        home = os.path.expanduser("~")
+        self.user_bases = [os.path.realpath(os.path.join(home, folder)) for folder in USER_FOLDER_NAMES.values()]
+        self.allowed_roots = [self.root, os.path.realpath(home)]
+        self.memory = self._load_memory()
+        self.messages = [{"role": "system", "content": self._system_prompt()}]
+        self._failed_lookups = set()
+
+    def _system_prompt(self):
+        """精简高密度 System Prompt（压缩 ~60% token，加速 7B 模型首字推理并降低幻觉）。"""
+        now = _dt.datetime.now().strftime("%Y-%m-%d %H:%M（%A）")
+        prompt = (
+            "你是运行在用户 Mac 上的本地 AI 助手（基于本地 qwen 模型），具备文件管理、文档处理、应用控制和联网检索能力。\n"
+            f"工作目录：{self.root} | 当前时间：{now}\n"
+            "核心规则：\n"
+            "1. 闲聊/写作/翻译直接回复，不调工具；涉及文件/脚本/网站/应用操作必须真实调用工具，严禁编造 JSON、图片链接或未执行的“已完成/已打开”。\n"
+            "2. 路径：桌面/下载/文档/图片/影片自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
+            "3. 本地检索与联网回退：找本地脚本或文件时调用 search_text（同时查文件名与正文）；若本地未找到，search_text 会自动联网搜索并返回 web_fallback 结果（用户要打开则设 open_first=true），也可直接调用 search_web 联网检索并用 open_url 打开目标页。\n"
+            "4. 文档：PDF/Word/RTF 分别用 read_pdf / read_word / read_rtf，互转用 convert_file。\n"
+            "5. 网页与应用：search_web 返回真实标题/网址/摘要（要打开首条设 open_first=true，打开搜索页设 open_browser=true）；fetch_web 抓正文总结；open_url/open_tab/open_app/close_app 直接执行无需确认。\n"
+            "6. 视频与创作者：播视频用 search_video（支持 sort='播放量'/'最新'）；查中文博主主页先用 lookup_creator 拿真实句柄/UID，禁止硬拼 youtube.com/@中文 或 space.bilibili.com/中文。\n"
+            "7. 多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English）。\n"
+        )
+        if self.memory:
+            prompt += f"长期记忆：\n{self.memory}\n"
+        return prompt
+
+    def _chat_system_prompt(self):
+        now = _dt.datetime.now().strftime("%Y-%m-%d %H:%M（%A）")
+        prompt = (
+            f"你是运行在用户 Mac 上的本地 AI 助手。当前时间：{now}。\n"
+            "简洁直接回复，语言跟随用户。若需要文件/脚本/网页/应用等工具操作，第一行写 TOOL_NEEDED。\n"
+        )
+        if self.memory:
+            prompt += f"长期记忆：\n{self.memory}\n"
+        return prompt
+
+    def _try_fast_path(self, user_text):
+        """对极简、零歧义的只读/开关命令走零模型直连快车道（~20ms 响应）。"""
+        text = user_text.strip()
+        if len(text) > 80:
+            return None
+
+        m = self._FAST_OPEN_RE.match(text)
+        if m:
+            target = m.group(1).strip()
+            alias_key = target.lower().replace(" ", "")
+            explicit_web = bool(re.search(r"(?:官网|网站|网页|网址)$", target))
+            # 排除明显是本地文件/文件夹、或带“的”的创作者主页/路径表达（交由正常流程处理）
+            looks_local_or_complex = (
+                "的" in target
+                or "/" in target
+                or target.startswith("~")
+                or target in USER_FOLDER_NAMES
+                or os.path.exists(os.path.join(self.root, target))
+                or bool(re.search(r"\.(?:txt|md|py|sh|js|ts|pdf|docx|doc|rtf|zip|png|jpg|jpeg|mp4|csv|json|c|cpp)$", target, re.I))
+            )
+            if not looks_local_or_complex:
+                # 1) 已知网站 / 完整 URL / 显式域名（且不是 .app）
+                if not target.lower().endswith(".app"):
+                    clean_target = self._strip_site_suffix(target)
+                    norm_url = self._normalize_url(target) or self._normalize_url(clean_target)
+                    if norm_url and (
+                        target.lower() in COMMON_SITES
+                        or clean_target.lower() in COMMON_SITES
+                        or target.startswith(("http://", "https://"))
+                        or "." in target
+                    ):
+                        res = self.execute_tool("open_url", {"url": norm_url})
+                        return res.get("action") or res.get("error")
+                # 2) 本地已安装应用 / 应用别名（未明确说“官网/网站”时优先开本地 App）
+                if not explicit_web and (alias_key in APP_ALIASES or self._find_app(target)):
+                    res = self.execute_tool("open_app", {"name": target})
+                    return res.get("action") or res.get("error")
+                # 3) 名单外网站：自动联网模糊检索真实官网并直接打开！
+                if not target.lower().endswith(".app") and len(target) >= 2:
+                    res = self.execute_tool("open_url", {"url": target})
+                    if res.get("ok"):
+                        msg = res.get("action") or f"已打开 {res.get('url', target)}"
+                        cands = res.get("candidates") or []
+                        others = [c for c in cands if c.get("url") != res.get("url")][:2]
+                        if others:
+                            msg += "\n其他候选：\n" + "\n".join(f"- {c['title']}：{c['url']}" for c in others)
+                        return msg
+
+        m = self._FAST_CLOSE_RE.match(text)
+        if m:
+            target = m.group(1).strip()
+            alias_key = target.lower().replace(" ", "")
+            if alias_key in APP_ALIASES or self._find_app(target):
+                res = self.execute_tool("close_app", {"name": target})
+                return res.get("action") or res.get("error")
+
+        if self._FAST_BOOKMARKS_RE.match(text):
+            res = self.execute_tool("list_bookmarks", {})
+            bms = res.get("bookmarks") or []
+            if not bms:
+                return "当前还没有本地书签。"
+            lines = [f"- {b['name']}：{b['url']}" for b in bms]
+            return f"共有 {len(bms)} 个书签：\n" + "\n".join(lines)
+
+        if self._FAST_CLIPBOARD_RE.match(text):
+            res = self.execute_tool("read_clipboard", {})
+            if "error" in res:
+                return res["error"]
+            return res["content"] if res["content"] else "剪贴板当前为空。"
+
+        return None
+
+    def _ensure_web_tools(self, tools):
+        """确保 search_web / fetch_web / open_url 在当前工具集中（用于本地未找到时的联网回退）。"""
+        if tools is None:
+            return TOOLS
+        existing = {t["function"]["name"] for t in tools}
+        needed = set(TOOL_GROUPS["web_search"]) - existing
+        if not needed:
+            return tools
+        extra = [t for t in TOOLS if t["function"]["name"] in needed]
+        return list(tools) + extra
+
+    def _auto_web_fallback(self, query, open_first, evidence_tools):
+        """当本地脚本/文件读不到时，自动联网检索并（可选）打开首条结果，注入对话上下文。"""
+        args = {"query": query, "open_first": open_first}
+        result = self.execute_tool("search_web", args)
+        if not (result.get("ok") and result.get("results")):
+            return False
+        self.messages.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": "search_web", "arguments": args}}],
+        })
+        self.messages.append({
+            "role": "tool",
+            "content": json.dumps(result, ensure_ascii=False)[:MAX_TOOL_RESULT_CHARS],
+        })
+        evidence_tools.append("search_web")
+        if result.get("opened_in_browser"):
+            evidence_tools.append("open_url")
+        self.messages.append({
+            "role": "system",
+            "content": "本地未找到相关脚本/文件，已自动联网检索并拿到真实结果，请简洁整理并附上链接回复用户。",
+        })
+        return True
+
+    def run_turn(self, user_text, stream=False):
+        """执行一轮对话；stream=True 时在纯文本回复阶段实时流式打印，降低首字延迟。"""
+        self._last_streamed = False
+        fast_reply = self._try_fast_path(user_text)
+        if fast_reply is not None:
+            self.messages.append({"role": "user", "content": user_text})
+            self.messages.append({"role": "assistant", "content": fast_reply})
+            self._trim()
+            return fast_reply
+
+        self.messages.append({"role": "user", "content": user_text})
+        chat_turn = self._is_chat_turn(user_text)
+        lang_hint = (
+            {"role": "system", "content": "用户本条消息是中文，请全程用中文回复。"}
+            if re.search(r"[\u4e00-\u9fff]", user_text)
+            else {"role": "system", "content": "The user's message is in English. Reply in English only; never switch to Chinese."}
+        )
+        evidence_tools = []
+        guard_hits = 0
+        last_calls = []
+        self._failed_lookups = set()
+        want_open = bool(re.search(r"打开|跳转|访问|open", user_text, re.I))
+        tools = None if chat_turn else (self._select_tools(user_text) or TOOLS)
+
+        for _round in range(MAX_TOOL_ROUNDS):
+            msgs = self.messages
+            if chat_turn:
+                msgs = [{"role": "system", "content": self._chat_system_prompt()}] + self.messages[1:]
+            tool_note = f" (tools {len(tools)}/{len(TOOLS)})" if tools else ""
+            print(f"[Round {_round + 1}/{MAX_TOOL_ROUNDS}] thinking...{tool_note}", file=sys.stderr)
+
+            # 纯聊天模式启用缓冲前 16 字符的流式输出（避免 TOOL_NEEDED 泄露到终端）
+            stream_buf = []
+            streamed_any = [False]
+
+            def _chat_stream_cb(piece):
+                if streamed_any[0]:
+                    sys.stdout.write(piece)
+                    sys.stdout.flush()
+                    return
+                stream_buf.append(piece)
+                joined = "".join(stream_buf)
+                if "TOOL_NEEDED" in joined:
+                    return
+                if len(joined) >= 16 or "\n" in joined:
+                    streamed_any[0] = True
+                    sys.stdout.write("Agent> " + joined)
+                    sys.stdout.flush()
+
+            cb = _chat_stream_cb if (stream and chat_turn) else None
+            resp = self._chat(msgs + [lang_hint], tools=tools, stream_cb=cb)
+            if "error" in resp:
+                return resp["error"]
+            msg = resp.get("message", {})
+            content = msg.get("content") or ""
+            tool_calls = msg.get("tool_calls") or []
+            available = {t["function"]["name"] for t in tools} if tools else set()
+
+            if tool_calls and not all(
+                c.get("function", {}).get("name") in available
+                for c in tool_calls
+            ):
+                tools = TOOLS
+                self.messages.append(
+                    {"role": "system", "content": "工具集不完整，已加载全部工具，请重新调用工具完成任务。"}
+                )
+                continue
+
+            if not tool_calls:
+                if chat_turn:
+                    if "TOOL_NEEDED" in content:
+                        chat_turn = False
+                        tools = self._select_tools(user_text) or TOOLS
+                        self.messages.append(
+                            {"role": "assistant", "content": content.replace("TOOL_NEEDED", "").strip()}
+                        )
+                        continue
+                    if streamed_any[0]:
+                        sys.stdout.write("\n")
+                        sys.stdout.flush()
+                        self._last_streamed = True
+                    self.messages.append({"role": "assistant", "content": content})
+                    self._trim()
+                    return content
+
+                if (
+                    re.search(r"播放|看.{0,6}视频", user_text)
+                    and "search_video" not in evidence_tools
+                ):
+                    query, site, sort = self._play_params(user_text, last_calls)
+                    if query and self._auto_play(query, site, content, evidence_tools, sort):
+                        continue
+
+                if (
+                    re.search(r"主页|首页|空间|频道", user_text)
+                    and "lookup_creator" not in evidence_tools
+                    and "open_url" not in evidence_tools
+                ):
+                    name, site = self._creator_params(user_text, last_calls)
+                    if (
+                        name
+                        and name.casefold() not in SITE_NAMES
+                        and self._auto_home(name, site, content, evidence_tools)
+                    ):
+                        continue
+
+                guards = [
+                    ("fabricated_json", self._looks_fabricated, (
+                        "警告：你刚才没有调用工具，却在回复中给出了类似工具结果的 JSON，"
+                        "这是不允许的。请重新调用真实工具获取结果，再继续任务。"
+                    )),
+                    ("fabricated_media", self._looks_fabricated_media, (
+                        "警告：你编造了图片/截图链接（![]() 或 imgur），这是不允许的，本工具没有截图能力。"
+                        "请删除图片相关内容，并基于真实工具结果如实汇报。"
+                    )),
+                    ("claim_without_evidence", lambda c: self._looks_claim_without_evidence(c, evidence_tools), (
+                        "警告：本回合你声称已打开/已找到/已跳转/已播放，但缺少对应的真实工具调用。"
+                        "声称“已打开”必须先调用 open_url 或 open_tab；声称“已找到”必须先调用 "
+                        "search_web / lookup_creator / fetch_web / search_video 获取结果；声称“已播放”必须先调用 "
+                        "search_video 打开真实视频页。然后基于工具返回如实汇报，不要只靠描述。"
+                    )),
+                    ("refusal", self._looks_refusal, (
+                        "提示：本地任意位置都允许读取（包括系统目录），不需要权限；"
+                        "请直接调用 read_file / read_pdf / read_word 读取用户指定的文件，然后汇报内容。"
+                    )),
+                    ("incomplete", self._looks_incomplete, (
+                        "警告：你刚才只描述了接下来要做什么，但没有调用工具就结束了。"
+                        "请继续调用真实工具完成剩余操作，全部完成后再总结。"
+                    )),
+                ]
+
+                guard_triggered = False
+                for label, check, message in guards:
+                    if check(content):
+                        guard_hits += 1
+                        print(f"[guard] {label} ({guard_hits}/3), retrying...", file=sys.stderr)
+                        if guard_hits >= 3:
+                            return "(Model kept claiming completion without calling a tool; nothing was executed. Please try again.)"
+                        if guard_hits >= 2:
+                            tools = TOOLS
+                        if label == "claim_without_evidence":
+                            cname, csite = self._creator_params(user_text, last_calls)
+                            if cname and cname.casefold() in SITE_NAMES:
+                                cname = None
+                            url = None if cname else self._url_from_user_text(user_text)
+                            if url:
+                                ok, err = self._open_url_in_browser(url)
+                                result = (
+                                    {"ok": True, "action": f"已在浏览器打开 {url}"}
+                                    if ok else {"error": err}
+                                )
+                                self._audit("open_url", {"url": url}, result, True)
+                                self.messages.append({
+                                    "role": "assistant",
+                                    "content": content,
+                                    "tool_calls": [{"function": {"name": "open_url", "arguments": {"url": url}}}],
+                                })
+                                self.messages.append({
+                                    "role": "tool",
+                                    "content": json.dumps(result, ensure_ascii=False),
+                                })
+                                evidence_tools.append("open_url")
+                                self.messages.append({
+                                    "role": "system",
+                                    "content": "open_url 已代为执行，请基于工具结果用一句话确认并结束。",
+                                })
+                                guard_triggered = True
+                                break
+                            if self._PLAY_CLAIM_RE.search(content) and "search_video" not in evidence_tools:
+                                query, site, sort = self._play_params(user_text, last_calls)
+                                if query and self._auto_play(query, site, content, evidence_tools, sort):
+                                    guard_triggered = True
+                                    break
+                            if cname and re.search(r"主页|首页|空间|频道|UP主|博主", content + user_text):
+                                if self._auto_home(cname, csite, content, evidence_tools):
+                                    guard_triggered = True
+                                    break
+                        self.messages.append({"role": "assistant", "content": content})
+                        self.messages.append({"role": "system", "content": message})
+                        guard_triggered = True
+                        break
+                if guard_triggered:
+                    continue
+                self.messages.append({"role": "assistant", "content": content})
+                self._trim()
+                return content
+
+            self.messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+            parsed = []
+            for call in tool_calls:
+                fn = call.get("function", {})
+                name = fn.get("name", "")
+                args = fn.get("arguments", {})
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except json.JSONDecodeError:
+                        args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                # 若用户明确要求打开，且模型调用 search_text 未显式传 open_first，则自动透传
+                if name == "search_text" and want_open and "open_first" not in args:
+                    args["open_first"] = True
+                print(f"[tool] {name} {json.dumps(args, ensure_ascii=False)[:120]}", file=sys.stderr)
+                parsed.append((name, args))
+
+            missing_local_target = None
+            for (name, args), result in zip(parsed, self._execute_tools(parsed)):
+                ok_evidence = (
+                    result.get("ok")
+                    or (name == "fetch_web" and "content" in result)
+                    or (name == "search_web" and "results" in result)
+                    or (name == "search_text" and isinstance(result.get("web_fallback"), dict) and result["web_fallback"].get("ok"))
+                )
+                if name in EVIDENCE_TOOLS and ok_evidence:
+                    evidence_tools.append(name)
+                if name == "search_text" and isinstance(result.get("web_fallback"), dict) and result["web_fallback"].get("ok"):
+                    evidence_tools.append("search_web")
+                    if result["web_fallback"].get("opened_in_browser"):
+                        evidence_tools.append("open_url")
+                if name == "lookup_creator" and not ok_evidence:
+                    self._failed_lookups.add((args.get("site") or "bilibili", args.get("name") or ""))
+                # 捕获本地读取脚本/文件不存在的情况，准备自动触发联网搜索回退
+                if name == "read_file" and "路径不存在" in (result.get("error") or ""):
+                    missing_local_target = os.path.basename((args.get("path") or "").strip())
+                    tools = self._ensure_web_tools(tools)
+                result_text = json.dumps(result, ensure_ascii=False)
+                if len(result_text) > MAX_TOOL_RESULT_CHARS:
+                    result_text = result_text[:MAX_TOOL_RESULT_CHARS] + " (truncated)"
+                self.messages.append({"role": "tool", "content": result_text})
+            last_calls = parsed
+
+            # 若用户查脚本/文件但 read_file 报错不存在且尚未联网搜索 → 自动联网检索（需要时打开首条）
+            if (
+                missing_local_target
+                and "search_web" not in evidence_tools
+                and re.search(r"脚本|script|工具|代码|找|搜|查|打开", user_text, re.I)
+            ):
+                q = f"{missing_local_target} script" if "." in missing_local_target else missing_local_target
+                if self._auto_web_fallback(q, want_open, evidence_tools):
+                    self._trim()
+                    continue
+
+            if (
+                re.search(r"主页|首页|空间|频道", user_text)
+                and "lookup_creator" not in evidence_tools
+                and any(n == "search_creator" for n, _ in parsed)
+                and not any(n in ("open_url", "open_tab") for n, _ in parsed)
+            ):
+                name, site = self._creator_params(user_text, parsed)
+                if (
+                    name
+                    and name.casefold() not in SITE_NAMES
+                    and self._auto_home(name, site, "", evidence_tools)
+                ):
+                    self._trim()
+                    continue
+
+            if (
+                re.search(r"播放|看.{0,6}视频", user_text)
+                and "search_video" not in evidence_tools
+                and not any(n == "search_video" for n, _ in parsed)
+            ):
+                query, site, sort = self._play_params(user_text, parsed)
+                if query and self._auto_play(query, site, "", evidence_tools, sort):
+                    self._trim()
+                    continue
+
+            self._trim()
+        return "(Max tool rounds reached; task incomplete. Try a simpler phrasing.)"
+
+    def repl(self):
+        print("Local AI assistant (qwen-agent)")
+        print(f"Model: {self.model}")
+        print(f"Working dir: {self.root}")
+        print("Type exit / quit or Ctrl-D to leave\n")
+        while True:
+            try:
+                text = input("You> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not text:
+                continue
+            if text.lower() in ("exit", "quit", "退出"):
+                break
+            try:
+                reply = self.run_turn(text, stream=True)
+                if not getattr(self, "_last_streamed", False):
+                    print("Agent>", reply)
+            except Exception as exc:
+                print(f"Error: {exc}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Local terminal file & web assistant (qwen-agent)")
+    parser.add_argument("--root", default=".", help="working dir; agent may only modify files inside it (default: current dir)")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model name (default: {DEFAULT_MODEL})")
+    parser.add_argument("--trash-dir", default=None, help="trash dir (default: ~/.Trash)")
+    parser.add_argument("instruction", nargs="?", help="一次性指令；不提供则进入交互模式")
+    args = parser.parse_args()
+
+    agent = Agent(args.root, model=args.model, trash_dir=args.trash_dir)
+    agent.check_model()
+    if args.instruction:
+        reply = agent.run_turn(args.instruction, stream=True)
+        if not getattr(agent, "_last_streamed", False):
+            print("Agent>", reply)
+    else:
+        agent.repl()

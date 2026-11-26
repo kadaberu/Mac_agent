@@ -1,0 +1,242 @@
+"""Global configuration, constants, aliases, and surgical intent-routing patterns."""
+
+import os
+import re
+
+DEFAULT_MODEL = os.environ.get("QWEN_AGENT_MODEL", "qwen2.5:7b-instruct-q4_K_M")
+OLLAMA_URL = os.environ.get("QWEN_AGENT_OLLAMA_URL", "http://127.0.0.1:11434")
+OLLAMA_KEEP_ALIVE = os.environ.get("QWEN_AGENT_KEEP_ALIVE", "15m")
+QWEN_AGENT_PROXY = os.environ.get("QWEN_AGENT_PROXY", "")
+AUDIT_LOG = os.environ.get("QWEN_AGENT_AUDIT", os.path.expanduser("~/.local-file-agent/audit.log"))
+MEMORY_FILE = os.environ.get("QWEN_AGENT_MEMORY", os.path.expanduser("~/.local-file-agent/memory.md"))
+BOOKMARKS_FILE = os.environ.get("QWEN_AGENT_BOOKMARKS", os.path.expanduser("~/.local-file-agent/bookmarks.json"))
+TRASH_DEFAULT = os.path.expanduser("~/.Trash")
+
+MAX_FILES = 500
+MAX_SCAN_CHARS = 20000
+MAX_READ_BYTES = 512 * 1024
+MAX_READ_CHARS = 30000
+MAX_WRITE_CHARS = 100000
+MAX_TOTAL_CHARS = 50000
+CHAT_MAX_TOTAL_CHARS = 6000
+MAX_TOOL_RESULT_CHARS = 20000
+MAX_TOOL_ROUNDS = 12
+MAX_NO_EXT_BYTES = 64 * 1024
+MAX_CONVERT_BYTES = 100 * 1024 * 1024
+WEB_CACHE_TTL = 120  # 秒：重复检索/抓页直接命中内存缓存
+
+SKIP_DIRS = {".git", "node_modules", "target", "dist", "build", ".next", "__pycache__"}
+
+TEXT_EXTS = {
+    "md", "markdown", "txt", "json", "csv", "ts", "tsx", "js", "jsx", "rs", "py",
+    "toml", "yaml", "yml", "html", "css", "xml", "sh",
+    "conf", "cfg", "ini", "log", "plist", "env", "properties", "hosts", "config",
+}
+
+USER_FOLDER_NAMES = {
+    "桌面": "Desktop",
+    "下载": "Downloads",
+    "文档": "Documents",
+    "图片": "Pictures",
+    "影片": "Movies",
+}
+
+CONVERT_EXTS = {
+    "pdf": "pdf",
+    "docx": "docx:MS Word 2007 XML",
+    "doc": "doc:MS Word 97",
+    "rtf": "rtf:Rich Text Format",
+    "txt": "txt:Text",
+}
+
+COMMON_SITES = {
+    "youtube": "https://www.youtube.com",
+    "油管": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "谷歌": "https://www.google.com",
+    "baidu": "https://www.baidu.com",
+    "百度": "https://www.baidu.com",
+    "bing": "https://www.bing.com",
+    "必应": "https://www.bing.com",
+    "duckduckgo": "https://duckduckgo.com",
+    "github": "https://github.com",
+    "bilibili": "https://www.bilibili.com",
+    "b站": "https://www.bilibili.com",
+    "哔哩哔哩": "https://www.bilibili.com",
+    "weibo": "https://weibo.com",
+    "微博": "https://weibo.com",
+    "zhihu": "https://www.zhihu.com",
+    "知乎": "https://www.zhihu.com",
+    "douyin": "https://www.douyin.com",
+    "抖音": "https://www.douyin.com",
+    "taobao": "https://www.taobao.com",
+    "淘宝": "https://www.taobao.com",
+    "jd": "https://www.jd.com",
+    "京东": "https://www.jd.com",
+    "chatgpt": "https://chatgpt.com",
+    "deepseek": "https://chat.deepseek.com",
+    "ollama": "https://ollama.com",
+    "pixiv": "https://www.pixiv.net",
+    "p站": "https://www.pixiv.net",
+    "pixiv站": "https://www.pixiv.net",
+    "x": "https://x.com",
+    "twitter": "https://twitter.com",
+    "推特": "https://twitter.com",
+    "instagram": "https://www.instagram.com",
+    "ins": "https://www.instagram.com",
+    "reddit": "https://www.reddit.com",
+    "steam": "https://store.steampowered.com",
+}
+
+SITE_NAMES = {k.casefold() for k in COMMON_SITES}
+
+DOMESTIC_DOMAINS = (
+    "bilibili.com",
+    "cn.bing.com",
+    "baidu.com",
+    "zhihu.com",
+    "weibo.com",
+    "taobao.com",
+    "jd.com",
+    "douyin.com",
+    "163.com",
+    "qq.com",
+    "edu.cn",
+    "gov.cn",
+)
+
+BLOCKED_APPS = {
+    "finder", "dock", "systemuiserver", "controlcenter",
+    "windowserver", "loginwindow", "coreaudiod",
+}
+
+EVIDENCE_TOOLS = {
+    "lookup_creator", "fetch_web", "search_video", "search_web",
+    "search_creator", "open_url", "open_tab", "open_bookmark",
+}
+
+TOOL_INTENT_RE = re.compile(
+    r"扫描|读取|阅读|查看|创建|新建|写入|保存|移动|移到|复制|删除|整理|打包|解压|转换|备份|"
+    r"搜索|检索|搜一下|搜|查找|找一下|找个|找一个|查一下|查查|查询|剪贴板|记住|收藏|书签|重命名|关闭|打开|访问|上网|联网|"
+    r"桌面|下载|文档|图片|影片|文件|目录|文件夹|脚本|代码|网页|网站|官网|网址|链接|浏览器|视频|频道|博主|UP主|主页|首页|空间|"
+    r"百度|必应|谷歌|知乎|微博|抖音|淘宝|京东|油管|b站|p站|"
+    r"google|bing|baidu|duckduckgo|youtube|bilibili|github|zhihu|weibo|pixiv|twitter|reddit|deepseek|chatgpt|steam|"
+    r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai|py|sh|js|ts|md|txt|pdf|docx|rtf|zip)\b|"
+    r"scan|read|write|create|move|copy|delete|search|find|open|convert|backup|archive|"
+    r"bookmark|clipboard|remember|rename|file|folder|directory|script|fetch|lookup|website|url|link",
+    re.I,
+)
+
+# 精细化工具分组：显著降低每轮传给 7B 模型的 tool schema token 数（加速 2~3x）
+TOOL_GROUPS = {
+    "file_read": ["scan_folder", "read_file", "search_text"],
+    "file_write": ["write_file", "move_file", "copy_file", "delete_file"],
+    "doc_read": ["read_pdf", "read_word", "read_rtf"],
+    "archive": ["create_archive", "extract_archive"],
+    "convert": ["convert_file"],
+    "image": ["process_image"],
+    "backup": ["backup_folder"],
+    "clipboard": ["read_clipboard", "write_clipboard"],
+    "memory": ["remember"],
+    "web_search": ["search_web", "fetch_web", "open_url"],
+    "video": ["search_video", "search_creator", "lookup_creator", "fetch_web", "open_url"],
+    "bookmark": ["add_bookmark", "list_bookmarks", "open_bookmark", "open_tab", "open_url"],
+    "app": ["open_app", "close_app"],
+}
+
+TOOL_GROUP_RE = {
+    "file_read": re.compile(
+        r"扫描|读取|阅读|查看|找一下|找个|找一个|查找|搜索|搜|文件|目录|文件夹|脚本|代码|桌面|下载|文档|"
+        r"\.(?:txt|md|py|sh|js|ts|json|csv|yaml|yml|log|conf|c|cpp|h|rs)\b|scan|read|find|file|folder|script",
+        re.I,
+    ),
+    "file_write": re.compile(
+        r"创建|新建|写入|保存|修改|移动|移到|重命名|复制|拷贝|删除|移除|整理|归档|"
+        r"write|create|move|copy|delete|rename",
+        re.I,
+    ),
+    "doc_read": re.compile(r"pdf|word|docx|doc|rtf|合同|报告|简历", re.I),
+    "archive": re.compile(r"打包|压缩|解压|归档|archive|zip", re.I),
+    "convert": re.compile(r"转换|转化|转成|convert", re.I),
+    "image": re.compile(r"图片|照片|缩小|缩放|resize|sips|jpg|jpeg|png|heic|webp", re.I),
+    "backup": re.compile(r"备份|backup", re.I),
+    "clipboard": re.compile(r"剪贴板|粘贴板|clipboard", re.I),
+    "memory": re.compile(r"记住|记一下|偏好|以后记得|remember", re.I),
+    "web_search": re.compile(
+        r"网页|网站|官网|浏览器|上网|联网|检索|搜索|搜一下|搜|查一下|查查|查询|访问|脚本|找一下|找个|找一个|"
+        r"网址|链接|打开|百度|必应|谷歌|知乎|微博|抖音|淘宝|京东|github|google|bing|baidu|duckduckgo|"
+        r"zhihu|weibo|pixiv|twitter|reddit|deepseek|chatgpt|steam|"
+        r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai)\b|"
+        r"search|open|fetch|website|url|link",
+        re.I,
+    ),
+    "video": re.compile(
+        r"视频|播放|频道|博主|UP主|主页|首页|空间|油管|b站|哔哩哔哩|youtube|bilibili|lookup|video|channel",
+        re.I,
+    ),
+    "bookmark": re.compile(r"收藏|书签|新标签|标签页|bookmark|tab", re.I),
+    "app": re.compile(
+        r"应用|软件|程序|关闭|退出|打开|Safari|Chrome|微信|WeChat|VSCode|网易云|Photoshop|QQ|Outlook|Word|Excel|PPT|app",
+        re.I,
+    ),
+}
+
+APP_ALIASES = {
+    "outlook": "Microsoft Outlook",
+    "word": "Microsoft Word",
+    "excel": "Microsoft Excel",
+    "ppt": "Microsoft PowerPoint",
+    "powerpoint": "Microsoft PowerPoint",
+    "ps": "Adobe Photoshop 2025",
+    "photoshop": "Adobe Photoshop 2025",
+    "pr": "Adobe Premiere Pro 2025",
+    "premiere": "Adobe Premiere Pro 2025",
+    "vscode": "Visual Studio Code",
+    "code": "Visual Studio Code",
+    "chrome": "Google Chrome",
+    "edge": "Microsoft Edge",
+    "wechat": "WeChat",
+    "微信": "WeChat",
+    "music": "网易云音乐",
+    "网易云": "网易云音乐",
+    "terminal": "Terminal",
+    "终端": "Terminal",
+    "finder": "Finder",
+    "访达": "Finder",
+    "notes": "Notes",
+    "备忘录": "Notes",
+    "steam": "Steam",
+    "clash": "Clash Verge",
+    "quark": "Quark",
+    "ollama": "Ollama",
+    "safari": "Safari",
+}
+
+SEARCH_URLS = {
+    "google": "https://www.google.com/search?q={}",
+    "谷歌": "https://www.google.com/search?q={}",
+    "bing": "https://www.bing.com/search?q={}",
+    "必应": "https://www.bing.com/search?q={}",
+    "duckduckgo": "https://duckduckgo.com/?q={}",
+    "baidu": "https://www.baidu.com/s?wd={}",
+    "百度": "https://www.baidu.com/s?wd={}",
+    "bilibili": "https://search.bilibili.com/all?keyword={}",
+    "b站": "https://search.bilibili.com/all?keyword={}",
+    "哔哩哔哩": "https://search.bilibili.com/all?keyword={}",
+    "youtube": "https://www.youtube.com/results?search_query={}",
+    "油管": "https://www.youtube.com/results?search_query={}",
+}
+
+SEARCH_EXCLUDE_DIRS = [
+    ".git", "node_modules", "target", "dist", "build", ".next",
+    "Library", ".cache", ".Trash", "__pycache__", ".venv", "venv",
+    "Pods", ".tox", ".idea", ".vscode",
+]
+
+CREATOR_SEARCH_URLS = {
+    "bilibili": "https://search.bilibili.com/upuser?keyword={}",
+    "b站": "https://search.bilibili.com/upuser?keyword={}",
+    "哔哩哔哩": "https://search.bilibili.com/upuser?keyword={}",
+    "youtube": "https://www.youtube.com/results?search_query={}&sp=EgIQAg%3D%3D",
+    "油管": "https://www.youtube.com/results?search_query={}&sp=EgIQAg%3D%3D",
+}

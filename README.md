@@ -1,157 +1,184 @@
 # Mac Agent
 
-A privacy-first, local AI assistant for your Mac, controlled from the terminal in plain language.
+[English](README.md) | [简体中文](README_zh.md)
 
-Mac Agent is a single-file Python program that talks to a local Qwen model through [Ollama](https://ollama.com). It can scan and organize files, read PDF/Word/RTF documents, convert formats, search your disk, work with the clipboard, control apps, open web pages, and resolve video creators/channels — all with natural-language commands. **Everything runs locally; your content is never uploaded to the cloud.**
+A privacy-first, modular local AI assistant for macOS, controlled from the terminal in natural language.
+
+Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) using zero external pip dependencies (Python 3 standard library + vendored `pypdf`). It can organize files, read PDF/Word/RTF documents, convert formats, search local scripts with automatic web fallback, fuzzy-resolve and open any website, control macOS apps, fetch clean web content, and look up YouTube/Bilibili creators — **all with local model inference so your private files never leave your machine.**
 
 ## Highlights
 
-- **100% local** — model inference, file contents, and search queries stay on your machine.
-- **30+ tools** — files, documents, images, clipboard, bookmarks, apps, browser, web search, video/creator lookup.
-- **Anti-hallucination guardrails** — the model is watched and corrected when it claims to have done something it hasn't; critical actions (opening pages, playing videos, resolving channels) are backed by real tool executions.
-- **Fast chat** — pure chat runs in a lightweight mode without tool definitions, close to raw Ollama speed; tool schemas are loaded by intent, and read-only tools run in parallel.
-- **English interface, language-following replies** — the UI is English; answers follow your language (Chinese in → Chinese out, English in → English out).
-- **Safe by default** — modifications require confirmation, deletions go to Trash, every change is audited.
-- **Proxy support** — optional HTTP proxy for restricted networks, with automatic detection of a local proxy.
+- **Local-first & zero pip dependencies** — runs entirely on Python stdlib + bundled `vendor/pypdf`; local file contents go only to your on-device Ollama instance.
+- **Modular architecture** — cleanly split into `qwen_agent/` (`config`, `schemas`, `ollama_client`, `paths`, `guards`, `core`, and `tools/{files,documents,system,web}`) with a thin CLI entrypoint (`agent.py`) and an offline `unittest` suite (`tests/`).
+- **Fuzzy official-site resolution** — open or fetch *any* website by name even if it is not hardcoded (e.g., `open Douban`, `open Luogu`, `open HuggingFace`, `open arXiv`). Uses relevance-checked web lookup + anti-clone/anti-encyclopedia scoring to find the real official homepage (~250 ms) and caches hits for 10 minutes.
+- **Real web search & local-to-web fallback** — `search_web` returns structured `{title, url, snippet}` results with unwrapped destination URLs (Bing + DuckDuckGo fallback), and `search_text` / `read_file` automatically fall back to web search (and optionally open the top result) when a requested script/file is not found locally.
+- **Low-latency optimizations** — zero-LLM fast-path (~20 ms for simple `open`/`close`/bookmarks/clipboard), 13 surgical intent-based tool groups (~60–70% fewer prompt tokens), streaming chat output, `keep_alive` model residency, parallel `os.scandir` + `rg`, parallel proxy probing, and a 120 s TTL cache.
+- **Anti-hallucination guardrails** — detects and corrects fabricated JSON, fake image links, unverified completion claims, system-directory read refusals, and half-finished multi-step plans.
+- **Safe by default** — every write/modify action shows a plan and waits for `y`, deletions move to Trash (`~/.Trash`), every mutation is recorded in `~/.local-file-agent/audit.log`, and arbitrary shell execution is never exposed.
+
+## Project Structure
+
+```text
+Mac_agent/
+├── agent.py                 # Lightweight CLI entry point & backward-compatible exports
+├── qwen_agent/              # Core modular package
+│   ├── __init__.py          # Public exports (Agent, main, constants)
+│   ├── config.py            # Environment variables, limits, aliases, surgical intent regexes
+│   ├── schemas.py           # 30 function-calling tool schemas
+│   ├── ollama_client.py     # Streaming Ollama HTTP client, keep_alive, auto-launcher
+│   ├── paths.py             # Path sandbox resolver, loose filename matching, confirmation, audit log
+│   ├── guards.py            # Chat/tool routing, anti-hallucination guards, pair-safe trimming
+│   ├── core.py              # Agent state machine, fast-path dispatch, run_turn loop, REPL
+│   └── tools/
+│       ├── __init__.py      # Tool handler registry & concurrent executor (PARALLEL_TOOLS)
+│       ├── files.py         # os.scandir scan, filename+content search w/ web fallback, zip, backup
+│       ├── documents.py     # PDF (pypdf), Word (native .docx + LibreOffice .doc), RTF, sips images
+│       ├── system.py        # Clipboard, persistent memory, macOS apps (with aliases), bookmarks
+│       └── web.py           # Fuzzy official-site resolver, real search_web, fetch_web, video/creator lookup
+├── tests/
+│   └── test_agent.py        # 19 stdlib unittest regression tests
+├── verify_network.py        # End-to-end live network verification script
+├── install.sh               # Installs package to ~/.local/share/qwen-agent & links ~/.local/bin/*
+├── run-agent                # `run` command wrapper
+├── vendor/                  # Vendored pypdf + typing_extensions
+├── README.md                # English documentation
+├── README_zh.md             # Chinese documentation
+└── LICENSE                  # MIT License
+```
 
 ## Requirements
 
 - macOS (tested on Apple Silicon) with Python 3.9+
-- [Ollama](https://ollama.com) with a Qwen model:
+- [Ollama](https://ollama.com) with a local Qwen model:
 
   ```zsh
   ollama pull qwen2.5:7b-instruct-q4_K_M
   ```
 
-- Optional but recommended:
-  - `yt-dlp` for YouTube/Bilibili video search (`pip3 install --user yt-dlp` or `brew install yt-dlp`)
-  - [LibreOffice](https://www.libreoffice.org) for document conversion (`.doc`, PDF↔Word, etc.)
-  - An HTTP proxy (optional) for networks with restricted outbound access
+- Optional (for extra capabilities):
+  - `yt-dlp` for YouTube/Bilibili video search & channel inspection (`brew install yt-dlp` or `pip3 install --user yt-dlp`)
+  - [LibreOffice](https://www.libreoffice.org) for `.doc` reading and PDF/Word/RTF/TXT conversion
+  - `ripgrep` (`rg`) for faster local full-text search (falls back to `grep` automatically)
 
 ## Installation
 
 ```zsh
+git clone https://github.com/kadaberu/Mac_agent.git
 cd Mac_agent
 ./install.sh
 ```
 
-The script installs the command to `~/.local/bin` and provides three entry points: `agent`, `qwen-agent`, and `run`. Ollama is started automatically if it is not running.
+`install.sh` installs the package cleanly into `~/.local/share/qwen-agent` and symlinks three commands into `~/.local/bin` (or `~/bin`): `agent`, `qwen-agent`, and `run`. If Ollama is not running when you start `agent`, it is launched automatically.
 
 ## Quick Start
 
-Start an interactive session:
+Start an interactive REPL session:
 
 ```zsh
 agent
 ```
 
-Run a single instruction without entering a session:
+Run a one-shot command:
 
 ```zsh
 agent --root ~/Projects "move all .md files in docs to archive/"
 ```
 
-The interface is English. Replies follow your language — for example, Chinese instructions get Chinese replies.
+The CLI prompts are in English; replies automatically match the language of your input (Chinese in → Chinese out, English in → English out).
 
-Common folder names are recognized directly: `Desktop`, `Downloads`, `Documents`, `Pictures`, `Movies` (mapped to your real home-directory folders). File names may be given without extensions; the agent matches the actual file automatically (when multiple candidates exist, it picks the one matching the reader — text files for `read_file`, PDFs for `read_pdf` — or lists candidates for confirmation).
-
-Multi-step tasks print progress (`[Round]`, `[tool]`) so you always know the agent is working, not stuck. Chat-only turns stay fast by trimming history aggressively.
-
-Examples:
+### Common Examples
 
 ```zsh
-agent "read report.pdf and summarize it"
-agent "convert contract.docx to PDF and save to Desktop"
-agent "search ~/Projects for files containing 'invoice'"
-agent "zip the Photos folder on Desktop into Downloads"
-agent "resize image.png to 50% and convert to jpg"
-agent "remember: I prefer dark mode"
+# Instant fast-path (no LLM wait, ~20 ms for known sites/apps; ~250 ms for fuzzy unlisted sites)
 agent "open YouTube"
 agent "open Safari"
+agent "close WeChat"
+agent "打开 洛谷"
+agent "打开 豆瓣"
+agent "打开 HuggingFace"
+
+# Local script/file search with automatic web fallback
+agent "find local clean_cache.py script; if not found, search online and open it"
+
+# Live web search & clean page summarization
+agent "search Python official docs and summarize the main sections"
+agent "fetch python.org and summarize"
+
+# Documents, files, archives, images, and memory
+agent "read report.pdf and summarize key points"
+agent "convert contract.docx to PDF and save to Desktop/contract.pdf"
+agent "zip Desktop/Photos into Downloads/photos.zip"
+agent "resize image.png to 50% and convert to jpg"
+agent "remember: I prefer concise bullet summaries"
+
+# Video & creator lookup
 agent "play the most-viewed piano videos on Bilibili"
-agent "go to MrBeast's homepage and show his recent posts"
+agent "go to MrBeast's homepage and show his recent videos"
 ```
 
-Opening, bookmarking, and closing are immediate actions (no confirmation). `close_app` never touches system-critical apps such as Finder or Dock. App nicknames are recognized automatically (Outlook, Word, PS, VSCode, WeChat, NetEase Music, ...).
+Common macOS folder names (`Desktop` / `桌面`, `Downloads` / `下载`, `Documents` / `文档`, `Pictures` / `图片`, `Movies` / `影片`) are mapped automatically to your home directory, and filenames without extensions are loosely matched against files in the target folder.
 
 ## Configuration
 
-All settings are environment variables:
+Configure via environment variables:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `QWEN_AGENT_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Ollama model name |
-| `QWEN_AGENT_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama server address |
-| `QWEN_AGENT_AUDIT` | `~/.local-file-agent/audit.log` | Audit log path |
-| `QWEN_AGENT_PROXY` | auto-detected | Optional HTTP proxy for restricted networks |
+| `QWEN_AGENT_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Ollama model name (e.g., `qwen2.5:14b-instruct-q4_K_M`) |
+| `QWEN_AGENT_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server address |
+| `QWEN_AGENT_KEEP_ALIVE` | `15m` | How long Ollama keeps the model warm in memory |
+| `QWEN_AGENT_PROXY` | auto-detected | Optional HTTP proxy (auto-probes local ports `7890/7897/7891/1080/8888/10809` in parallel) |
+| `QWEN_AGENT_AUDIT` | `~/.local-file-agent/audit.log` | JSONL audit log path |
+| `QWEN_AGENT_MEMORY` | `~/.local-file-agent/memory.md` | Persistent long-term memory file |
+| `QWEN_AGENT_BOOKMARKS` | `~/.local-file-agent/bookmarks.json` | Local bookmark store |
 
-`QWEN_AGENT_PROXY` is used by curl and yt-dlp for network tools (video search, creator lookup, web fetching). When unset, the agent auto-detects a local HTTP proxy and also honors `HTTPS_PROXY` / `ALL_PROXY`. Detection happens once at startup, so start your proxy before launching the agent.
+Domestic Chinese sites (such as `bilibili.com` and `cn.bing.com`) automatically prefer direct connections to avoid proxy IP blocks, falling back to your proxy only if direct access fails.
 
-## Tools
+## Tools (30 Built-in)
 
-| Tool | Description |
-| --- | --- |
-| `scan_folder` | List files and subdirectories with sizes and readability |
-| `read_file` | Read text files (≤ 512 KB, first 30,000 chars) |
-| `read_pdf` | Extract PDF text (bundled pypdf, no extra install) |
-| `read_word` | Read Word documents (`.docx` / `.doc`) |
-| `read_rtf` | Read RTF as plain text (macOS `textutil`) |
-| `convert_file` | Convert between PDF / Word / RTF / TXT (LibreOffice) |
-| `search_text` | Full-text search, Chinese-aware, skips heavy directories |
-| `create_archive` / `extract_archive` | Zip/unzip with path-traversal protection |
-| `read_clipboard` / `write_clipboard` | Clipboard read/write |
-| `process_image` | Resize / convert images (macOS `sips`) |
-| `backup_folder` | Timestamped folder backup |
-| `remember` | Persistent long-term memory (`~/.local-file-agent/memory.md`) |
-| `open_url` / `open_tab` | Open URLs or new tabs in the default browser |
-| `open_app` / `close_app` | Open / gracefully quit applications |
-| `add_bookmark` / `list_bookmarks` / `open_bookmark` | Local bookmark management |
-| `search_web` | Open search-engine result pages (Google/Bing/Baidu/Bilibili/YouTube) |
-| `search_video` | Search YouTube/Bilibili and open the chosen video (sort by views/newest) |
-| `search_creator` | Open a creator/channel search page |
-| `lookup_creator` | Fuzzy name → real channel handle/UID (e.g., "MrBeast" → `@MrBeast`) |
-| `fetch_web` | Fetch a page and extract readable text (YouTube/Bilibili via yt-dlp) |
-| `write_file` / `move_file` / `copy_file` / `delete_file` | File operations (deletions go to Trash) |
+| Category | Tools | Capabilities |
+| --- | --- | --- |
+| **Files & Backup** | `scan_folder`, `read_file`, `write_file`, `move_file`, `copy_file`, `delete_file`, `backup_folder` | Fast `os.scandir` listing, text read/write, safe move/copy (blocks self-nesting), Trash-only delete, timestamped backup |
+| **Search & Archive** | `search_text`, `create_archive`, `extract_archive` | Parallel filename + `rg`/`grep` full-text search with automatic web fallback (`fallback_web`, `open_first`); safe zip/unzip (blocks path traversal & self-archiving) |
+| **Documents & Images** | `read_pdf`, `read_word`, `read_rtf`, `convert_file`, `process_image` | Bundled `pypdf` extraction, native `.docx` XML parsing, `textutil` RTF, LibreOffice format conversion, macOS `sips` resize/convert |
+| **System & Memory** | `read_clipboard`, `write_clipboard`, `remember`, `open_app`, `close_app` | macOS clipboard, persistent memory, app launch & graceful AppleScript quit with alias support (blocks critical OS apps) |
+| **Bookmarks & Browser** | `open_url`, `open_tab`, `add_bookmark`, `list_bookmarks`, `open_bookmark` | Direct + fuzzy official-site resolution for any website name, local bookmark storage |
+| **Web & Video** | `search_web`, `fetch_web`, `search_video`, `search_creator`, `lookup_creator` | Real structured web search (`title`, `url`, `snippet`) with Bing/DDG URL unwrapping & `open_first`; charset-aware clean HTML extraction; Bilibili real BV/title resolution; YouTube/Bilibili creator lookup |
 
 ## Security Model
 
-- **Reads**: anywhere on disk (including system directories) — but contents go only to your local model.
-- **Writes** (create/move/copy/delete/convert): restricted to `--root` and your home directory; everything else is rejected.
-- **Confirmations**: every modification shows a plan and waits for your `y` before executing.
-- **Deletions**: only move to Trash, never permanent.
-- **Audit**: every mutation is appended to `~/.local-file-agent/audit.log`.
-- **No shell execution**: the agent performs file operations directly; it never runs arbitrary shell commands.
+- **Reads**: Allowed anywhere on disk (including `/etc` or system paths); file contents are only sent to your local Ollama model.
+- **Writes** (`write_file`, `move_file`, `copy_file` destination, `delete_file`, `convert_file`, `process_image`, archive/backup outputs): Strictly confined to `--root` and your home directory (`~/`).
+- **Interactive Confirmation**: Every file/directory mutation prints a plan and requires explicit `y` confirmation.
+- **Trash-only Deletion**: `delete_file` moves targets into `~/.Trash` (with timestamp disambiguation on collision) and never permanently removes files.
+- **Full Audit Trail**: All mutations and browser/app actions are appended to `~/.local-file-agent/audit.log`.
+- **No Arbitrary Shell**: The model cannot run arbitrary bash/zsh commands.
 
-## How It Works
+## Development & Testing
 
-- **Tool dispatch**: `main()` → `Agent` class → `run_turn()` loop; 30 tools are dispatched through a handler table.
-- **Path safety**: a resolver acts like an MMU — reads are open, writes are confined to allowed roots.
-- **Guardrails**: the model is monitored for fabricated tool results, unverified completion claims, refusals to read, and half-finished tasks. When a claimed action was never executed (opening a page, playing a video, opening a channel), the agent re-executes it deterministically.
-- **Speed**: intent-based tool subsets, parallel read-only tools, adaptive context trimming, and a tool-free chat mode keep latency low.
+Run the offline unit test suite (zero external dependencies):
+
+```zsh
+python3 -m unittest discover -s tests -v
+```
+
+Run live network checks (proxy detection, `search_web`, `fetch_web`, Bilibili BV & UP space titles, YouTube creator lookup):
+
+```zsh
+python3 verify_network.py
+```
+
+After making changes locally, redeploy to `~/.local/bin`:
+
+```zsh
+./install.sh
+```
 
 ## Troubleshooting
 
-**Creator lookups fail or resolve to the wrong channel**
-
-If creator lookups fail (for example behind a corporate firewall), make sure your proxy is running before launching the agent, or set it explicitly:
-
-```zsh
-export QWEN_AGENT_PROXY=http://127.0.0.1:<your-proxy-port>
-agent
-```
-
-With a working proxy, `lookup_creator` parses the platform's own search results and returns the real channel handle — it never relies on the model's memory for channel URLs.
-
-**The agent seems slow**
-
-Multi-step file tasks pay the cost of processing tool definitions on each round (a property of the 7B model, not a bug). Pure chat is lightweight and fast. Progress lines (`[Round]`, `[tool]`) show what is happening; a `thinking...` line means the model is generating, not hung.
-
-## Limitations
-
-- The 7B model occasionally misunderstands complex multi-step instructions; the agent self-corrects when tools return errors.
-- Single-file reads are capped at 512 KB / 30,000 chars; per-round context is trimmed adaptively.
-- Scanned/image-only PDFs have no text layer and cannot be extracted (OCR is not yet supported).
-- PDF→Word conversion preserves text and paragraphs, but complex layouts (tables, image positions) may not be perfect.
+- **Slow first response**: First call loads the 7B model into memory; subsequent turns stay fast thanks to `QWEN_AGENT_KEEP_ALIVE=15m`, surgical tool routing, streaming chat, and the zero-LLM fast-path.
+- **YouTube or international searches fail**: Ensure your local proxy is running before launching `agent`, or set `export QWEN_AGENT_PROXY=http://127.0.0.1:<port>`.
+- **Scanned PDFs return empty text**: Image-only PDFs have no text layer; OCR is not yet bundled.
 
 ## License
 
