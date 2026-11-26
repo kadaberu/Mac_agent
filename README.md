@@ -1,17 +1,15 @@
 # Mac Agent
 
-[English](README.md) | [简体中文](README_zh.md)
-
 A privacy-first, modular local AI assistant for macOS, controlled from the terminal in natural language.
 
-Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) using zero external pip dependencies (Python 3 standard library + vendored `pypdf`). It can organize files, read PDF/Word/RTF documents, convert formats, search local scripts with automatic web fallback, fuzzy-resolve and open any website, control macOS apps, fetch clean web content, and look up YouTube/Bilibili creators — **all with local model inference so your private files never leave your machine.**
+Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) with zero external pip dependencies (Python 3 standard library + vendored `pypdf`). It can organize files, read PDF/Word/RTF documents, convert formats, search local scripts with automatic web fallback, fuzzy-resolve and open any website, control macOS apps, fetch clean web content, and look up video channels — **all with local model inference so your private files never leave your machine.**
 
 ## Highlights
 
 - **Local-first & zero pip dependencies** — runs entirely on Python stdlib + bundled `vendor/pypdf`; local file contents go only to your on-device Ollama instance.
-- **Modular architecture** — cleanly split into `qwen_agent/` (`config`, `schemas`, `ollama_client`, `paths`, `guards`, `core`, and `tools/{files,documents,system,web}`) with a thin CLI entrypoint (`agent.py`) and an offline `unittest` suite (`tests/`).
-- **Fuzzy official-site resolution** — open or fetch *any* website by name even if it is not hardcoded (e.g., `open Douban`, `open Luogu`, `open HuggingFace`, `open arXiv`). Uses relevance-checked web lookup + anti-clone/anti-encyclopedia scoring to find the real official homepage (~250 ms) and caches hits for 10 minutes.
-- **Real web search & local-to-web fallback** — `search_web` returns structured `{title, url, snippet}` results with unwrapped destination URLs (Bing + DuckDuckGo fallback), and `search_text` / `read_file` automatically fall back to web search (and optionally open the top result) when a requested script/file is not found locally.
+- **Modular architecture** — cleanly split into `qwen_agent/` (`config`, `schemas`, `ollama_client`, `paths`, `guards`, `core`, and `tools/{files,documents,system,web}`) with a thin CLI entry point (`agent.py`) and an offline `unittest` suite (`tests/`).
+- **Fuzzy official-site resolution** — open or fetch *any* website by name even if it is not hardcoded (e.g., `open HuggingFace`, `open arXiv`, `open StackOverflow`, `open MDN`). Uses relevance-checked web lookup + anti-encyclopedia/anti-clone scoring to find the real official homepage (~250 ms) and caches hits for 10 minutes.
+- **Real web search & local-to-web fallback** — `search_web` returns structured `{title, url, snippet}` results with unwrapped destination URLs (Bing + DuckDuckGo fallback), and `search_text` / `read_file` automatically fall back to web search (and optionally open the top result) when a requested script or file is not found locally.
 - **Low-latency optimizations** — zero-LLM fast-path (~20 ms for simple `open`/`close`/bookmarks/clipboard), 13 surgical intent-based tool groups (~60–70% fewer prompt tokens), streaming chat output, `keep_alive` model residency, parallel `os.scandir` + `rg`, parallel proxy probing, and a 120 s TTL cache.
 - **Anti-hallucination guardrails** — detects and corrects fabricated JSON, fake image links, unverified completion claims, system-directory read refusals, and half-finished multi-step plans.
 - **Safe by default** — every write/modify action shows a plan and waits for `y`, deletions move to Trash (`~/.Trash`), every mutation is recorded in `~/.local-file-agent/audit.log`, and arbitrary shell execution is never exposed.
@@ -41,8 +39,7 @@ Mac_agent/
 ├── install.sh               # Installs package to ~/.local/share/qwen-agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper
 ├── vendor/                  # Vendored pypdf + typing_extensions
-├── README.md                # English documentation
-├── README_zh.md             # Chinese documentation
+├── README.md                # Documentation
 └── LICENSE                  # MIT License
 ```
 
@@ -56,7 +53,7 @@ Mac_agent/
   ```
 
 - Optional (for extra capabilities):
-  - `yt-dlp` for YouTube/Bilibili video search & channel inspection (`brew install yt-dlp` or `pip3 install --user yt-dlp`)
+  - `yt-dlp` for video search & channel inspection (`brew install yt-dlp` or `pip3 install --user yt-dlp`)
   - [LibreOffice](https://www.libreoffice.org) for `.doc` reading and PDF/Word/RTF/TXT conversion
   - `ripgrep` (`rg`) for faster local full-text search (falls back to `grep` automatically)
 
@@ -84,18 +81,19 @@ Run a one-shot command:
 agent --root ~/Projects "move all .md files in docs to archive/"
 ```
 
-The CLI prompts are in English; replies automatically match the language of your input (Chinese in → Chinese out, English in → English out).
+The CLI prompts are in English; replies automatically match the language of your input (English in → English out, Chinese in → Chinese out).
 
 ### Common Examples
 
 ```zsh
-# Instant fast-path (no LLM wait, ~20 ms for known sites/apps; ~250 ms for fuzzy unlisted sites)
+# Instant fast-path (~20 ms for known sites/apps; ~250 ms for fuzzy unlisted sites)
 agent "open YouTube"
+agent "open GitHub"
 agent "open Safari"
-agent "close WeChat"
-agent "打开 洛谷"
-agent "打开 豆瓣"
-agent "打开 HuggingFace"
+agent "close Safari"
+agent "open HuggingFace"
+agent "open arXiv"
+agent "open StackOverflow"
 
 # Local script/file search with automatic web fallback
 agent "find local clean_cache.py script; if not found, search online and open it"
@@ -112,11 +110,11 @@ agent "resize image.png to 50% and convert to jpg"
 agent "remember: I prefer concise bullet summaries"
 
 # Video & creator lookup
-agent "play the most-viewed piano videos on Bilibili"
+agent "play the most-viewed piano tutorials on YouTube"
 agent "go to MrBeast's homepage and show his recent videos"
 ```
 
-Common macOS folder names (`Desktop` / `桌面`, `Downloads` / `下载`, `Documents` / `文档`, `Pictures` / `图片`, `Movies` / `影片`) are mapped automatically to your home directory, and filenames without extensions are loosely matched against files in the target folder.
+Common macOS folder names (`Desktop`, `Downloads`, `Documents`, `Pictures`, `Movies`) are mapped automatically to your home directory, and filenames without extensions are loosely matched against files in the target folder.
 
 ## Configuration
 
@@ -132,8 +130,6 @@ Configure via environment variables:
 | `QWEN_AGENT_MEMORY` | `~/.local-file-agent/memory.md` | Persistent long-term memory file |
 | `QWEN_AGENT_BOOKMARKS` | `~/.local-file-agent/bookmarks.json` | Local bookmark store |
 
-Domestic Chinese sites (such as `bilibili.com` and `cn.bing.com`) automatically prefer direct connections to avoid proxy IP blocks, falling back to your proxy only if direct access fails.
-
 ## Tools (30 Built-in)
 
 | Category | Tools | Capabilities |
@@ -143,7 +139,7 @@ Domestic Chinese sites (such as `bilibili.com` and `cn.bing.com`) automatically 
 | **Documents & Images** | `read_pdf`, `read_word`, `read_rtf`, `convert_file`, `process_image` | Bundled `pypdf` extraction, native `.docx` XML parsing, `textutil` RTF, LibreOffice format conversion, macOS `sips` resize/convert |
 | **System & Memory** | `read_clipboard`, `write_clipboard`, `remember`, `open_app`, `close_app` | macOS clipboard, persistent memory, app launch & graceful AppleScript quit with alias support (blocks critical OS apps) |
 | **Bookmarks & Browser** | `open_url`, `open_tab`, `add_bookmark`, `list_bookmarks`, `open_bookmark` | Direct + fuzzy official-site resolution for any website name, local bookmark storage |
-| **Web & Video** | `search_web`, `fetch_web`, `search_video`, `search_creator`, `lookup_creator` | Real structured web search (`title`, `url`, `snippet`) with Bing/DDG URL unwrapping & `open_first`; charset-aware clean HTML extraction; Bilibili real BV/title resolution; YouTube/Bilibili creator lookup |
+| **Web & Video** | `search_web`, `fetch_web`, `search_video`, `search_creator`, `lookup_creator` | Real structured web search (`title`, `url`, `snippet`) with redirect unwrapping & `open_first`; charset-aware clean HTML extraction; video search & creator channel lookup |
 
 ## Security Model
 
@@ -162,7 +158,7 @@ Run the offline unit test suite (zero external dependencies):
 python3 -m unittest discover -s tests -v
 ```
 
-Run live network checks (proxy detection, `search_web`, `fetch_web`, Bilibili BV & UP space titles, YouTube creator lookup):
+Run live network checks (proxy detection, `search_web`, `fetch_web`, video & creator lookup):
 
 ```zsh
 python3 verify_network.py
@@ -177,7 +173,7 @@ After making changes locally, redeploy to `~/.local/bin`:
 ## Troubleshooting
 
 - **Slow first response**: First call loads the 7B model into memory; subsequent turns stay fast thanks to `QWEN_AGENT_KEEP_ALIVE=15m`, surgical tool routing, streaming chat, and the zero-LLM fast-path.
-- **YouTube or international searches fail**: Ensure your local proxy is running before launching `agent`, or set `export QWEN_AGENT_PROXY=http://127.0.0.1:<port>`.
+- **Network searches fail behind a firewall**: Ensure your local proxy is running before launching `agent`, or set `export QWEN_AGENT_PROXY=http://127.0.0.1:<port>`.
 - **Scanned PDFs return empty text**: Image-only PDFs have no text layer; OCR is not yet bundled.
 
 ## License
