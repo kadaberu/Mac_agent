@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""qwen-agent 联网功能验证脚本：在用户自己的终端运行（需要有网络）。
+"""Mac Agent 联网功能验证脚本：在用户自己的终端运行（需要有网络）。
 用法：python3 verify_network.py
 """
 

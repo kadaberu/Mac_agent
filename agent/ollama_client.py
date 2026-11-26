@@ -98,7 +98,7 @@ class OllamaMixin:
             if os.path.isdir("/Applications/Ollama.app"):
                 subprocess.Popen(["open", "-a", "Ollama"], start_new_session=True)
             else:
-                with open("/tmp/qwen-agent-ollama.log", "a") as fh:
+                with open("/tmp/mac-agent-ollama.log", "a") as fh:
                     subprocess.Popen(
                         ["ollama", "serve"], stdout=fh, stderr=fh, start_new_session=True
                     )

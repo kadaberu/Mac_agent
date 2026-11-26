@@ -459,7 +459,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         return "(Max tool rounds reached; task incomplete. Try a simpler phrasing.)"
 
     def repl(self):
-        print("Local AI assistant (qwen-agent)")
+        print("Local AI assistant (mac-agent)")
         print(f"Model: {self.model}")
         print(f"Working dir: {self.root}")
         print("Type exit / quit or Ctrl-D to leave\n")
@@ -482,7 +482,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Local terminal file & web assistant (qwen-agent)")
+    parser = argparse.ArgumentParser(description="Local terminal file & web assistant (mac-agent)")
     parser.add_argument("--root", default=".", help="working dir; agent may only modify files inside it (default: current dir)")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model name (default: {DEFAULT_MODEL})")
     parser.add_argument("--trash-dir", default=None, help="trash dir (default: ~/.Trash)")

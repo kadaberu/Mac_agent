@@ -1,9 +1,9 @@
 #!/bin/zsh
-# run 命令包装器：`run agent ...` 启动本地 qwen 文件助手
-# （单独敲 `run` 也会启动；第一个参数是 agent 时会被忽略）
-AGENT="${HOME}/.local/bin/qwen-agent"
+# `run` wrapper: `run agent ...` launches the local Mac Agent assistant
+# (running `run` alone also launches it; a leading `agent` arg is stripped)
+AGENT="${HOME}/.local/bin/agent"
 if [ ! -x "${AGENT}" ]; then
-  AGENT="${HOME}/bin/qwen-agent"
+  AGENT="${HOME}/bin/agent"
 fi
 if [ "$1" = "agent" ]; then
   shift

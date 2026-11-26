@@ -7,7 +7,7 @@ Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) wi
 ## Highlights
 
 - **Local-first & zero pip dependencies** — runs entirely on Python stdlib + bundled `vendor/pypdf`; local file contents go only to your on-device Ollama instance.
-- **Modular architecture** — cleanly split into `qwen_agent/` (`config`, `schemas`, `ollama_client`, `paths`, `guards`, `core`, and `tools/{files,documents,system,web}`) with a thin CLI entry point (`agent.py`) and an offline `unittest` suite (`tests/`).
+- **Modular architecture** — cleanly split into `agent/` (`config`, `schemas`, `ollama_client`, `paths`, `guards`, `core`, and `tools/{files,documents,system,web}`) with a thin CLI entry point (`agent.py`) and an offline `unittest` suite (`tests/`).
 - **Fuzzy official-site resolution** — open or fetch *any* website by name even if it is not hardcoded (e.g., `open HuggingFace`, `open arXiv`, `open StackOverflow`, `open MDN`). Uses relevance-checked web lookup + anti-encyclopedia/anti-clone scoring to find the real official homepage (~250 ms) and caches hits for 10 minutes.
 - **Real web search & local-to-web fallback** — `search_web` returns structured `{title, url, snippet}` results with unwrapped destination URLs (Bing + DuckDuckGo fallback), and `search_text` / `read_file` automatically fall back to web search (and optionally open the top result) when a requested script or file is not found locally.
 - **Low-latency optimizations** — zero-LLM fast-path (~20 ms for simple `open`/`close`/bookmarks/clipboard), 13 surgical intent-based tool groups (~60–70% fewer prompt tokens), streaming chat output, `keep_alive` model residency, parallel `os.scandir` + `rg`, parallel proxy probing, and a 120 s TTL cache.
@@ -18,9 +18,10 @@ Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) wi
 
 ```text
 Mac_agent/
-├── agent.py                 # Lightweight CLI entry point & backward-compatible exports
-├── qwen_agent/              # Core modular package
+├── agent.py                 # Lightweight CLI entry point
+├── agent/                   # Core modular package
 │   ├── __init__.py          # Public exports (Agent, main, constants)
+│   ├── __main__.py          # Allows `python3 -m agent`
 │   ├── config.py            # Environment variables, limits, aliases, surgical intent regexes
 │   ├── schemas.py           # 30 function-calling tool schemas
 │   ├── ollama_client.py     # Streaming Ollama HTTP client, keep_alive, auto-launcher
@@ -36,7 +37,7 @@ Mac_agent/
 ├── tests/
 │   └── test_agent.py        # 19 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
-├── install.sh               # Installs package to ~/.local/share/qwen-agent & links ~/.local/bin/*
+├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper
 ├── vendor/                  # Vendored pypdf + typing_extensions
 ├── README.md                # Documentation
@@ -65,7 +66,7 @@ cd Mac_agent
 ./install.sh
 ```
 
-`install.sh` installs the package cleanly into `~/.local/share/qwen-agent` and symlinks three commands into `~/.local/bin` (or `~/bin`): `agent`, `qwen-agent`, and `run`. If Ollama is not running when you start `agent`, it is launched automatically.
+`install.sh` installs the package cleanly into `~/.local/share/agent` and installs two commands into `~/.local/bin` (or `~/bin`): `agent` and `run`. If Ollama is not running when you start `agent`, it is launched automatically.
 
 ## Quick Start
 

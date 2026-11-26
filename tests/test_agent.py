@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Offline unit & regression tests for qwen-agent (stdlib unittest only)."""
+"""Offline unit & regression tests for Mac Agent (stdlib unittest only)."""
 
 import base64
 import json
@@ -19,7 +19,7 @@ import agent as ag  # noqa: E402
 
 class TestWebAndRouting(unittest.TestCase):
     def setUp(self):
-        self.tmpdir = tempfile.mkdtemp(prefix="qwen-agent-test-")
+        self.tmpdir = tempfile.mkdtemp(prefix="mac-agent-test-")
         self.a = ag.Agent(self.tmpdir)
 
     def test_intent_and_tool_routing_for_web_search(self):
@@ -106,7 +106,7 @@ class TestWebAndRouting(unittest.TestCase):
 
 class TestCoreAndFileSafety(unittest.TestCase):
     def setUp(self):
-        self.tmpdir = tempfile.mkdtemp(prefix="qwen-agent-fs-")
+        self.tmpdir = tempfile.mkdtemp(prefix="mac-agent-fs-")
         self.a = ag.Agent(self.tmpdir)
 
     def test_trim_keeps_tool_call_pairs_intact(self):

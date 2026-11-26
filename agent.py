@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-qwen-agent — 终端本地文件与联网助手（CLI 入口）
+Mac Agent — Local terminal file & web assistant (CLI entry point).
 
-核心实现已模块化拆分至 qwen_agent/ 包内，本文件保留作为轻量入口与向后兼容导出。
-用法：
-    python3 agent.py --root ~/项目 "把 work 里的 .md 文件移到 docs/"
-    python3 agent.py --root ~/项目          # 进入交互模式
+Core implementation lives in the `agent/` package; this file serves as the
+lightweight executable entry point.
+Usage:
+    python3 agent.py --root ~/Projects "move all .md files in docs to archive/"
+    python3 agent.py --root ~/Projects          # interactive mode
 """
 
 import os
@@ -19,18 +20,22 @@ if os.path.isdir(_VENDOR_DIR) and _VENDOR_DIR not in sys.path:
 if _BASE_DIR not in sys.path:
     sys.path.insert(0, _BASE_DIR)
 
-from qwen_agent import (  # noqa: E402
+from agent import (  # noqa: E402
     AUDIT_LOG,
     BOOKMARKS_FILE,
+    COMMON_SITES,
     DEFAULT_MODEL,
     MEMORY_FILE,
     OLLAMA_URL,
+    SEARCH_URLS,
+    TOOL_GROUP_RE,
+    TOOL_GROUPS,
+    TOOL_INTENT_RE,
+    TOOLS,
     TRASH_DEFAULT,
     Agent,
     main,
 )
-from qwen_agent.config import COMMON_SITES, SEARCH_URLS, TOOL_GROUP_RE, TOOL_GROUPS, TOOL_INTENT_RE  # noqa: E402
-from qwen_agent.schemas import TOOLS  # noqa: E402
 
 __all__ = [
     "Agent",
