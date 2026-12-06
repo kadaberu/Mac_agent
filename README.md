@@ -15,7 +15,7 @@ Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) wi
 - **Local-first & zero pip dependencies** — runs entirely on Python stdlib + bundled `vendor/pypdf` + native macOS frameworks (`QuickLook`, `WebKit`, `PDFKit`, `Vision`, `textutil`, `mdfind`, `sips`); local file contents go only to your on-device Ollama instance.
 - **Native document conversion, OCR & PDF toolkit** — convert `.ppt`/`.pptx`/`.docx`/`.doc`/`.rtf`/`.html`/`.txt` to vector PDF without LibreOffice (with automatic Symbol/Wingdings math glyph repair), extract `.pptx`/`.ppt`/`.xlsx` natively, run offline Apple Vision OCR on images & scanned PDFs, and merge/split/images-to-PDF.
 - **Spotlight instant search, full regex & local-to-web fallback** — search across your Mac in milliseconds with `spotlight_search` (`mdfind` + optional Python regex), run regex searches/line snippets (`search_text`), batch regex text replace or file rename (`regex_replace`), filter/extract web results by regex (`search_web`/`fetch_web`), and fall back to web search when a local script is missing.
-- **Modular architecture** — cleanly split into `agent/` (`config`, `schemas`, `ollama_client`, `paths`, `guards`, `core`, and `tools/{files,documents,macos_native,system,web}`) with a thin CLI entry point (`agent.py`) and an offline `unittest` suite (`tests/`).
+- **Modular architecture** — cleanly split into `agent/` (`config`, `schemas`, `ollama_client`, `paths`, `guards`, `core`, and `tools/{files,documents,macos_native,system,web_search,video}`) with a thin CLI entry point (`agent.py`) and an offline `unittest` suite (`tests/`).
 - **Fuzzy official-site resolution & instant URL direct-open** — paste a bare URL or domain (`https://github.com/kadaberu/Mac_agent`, `arxiv.org/abs/2303.08774`) for instant ~15 ms direct opening, or open/fetch *any* unlisted website by name (`open HuggingFace`, `open arXiv`, `open StackOverflow`, `open MDN`) via relevance-checked web lookup (~250 ms, 10-minute cache).
 - **Low-latency optimizations** — bilingual (English + Chinese) zero-LLM fast-path (~20 ms for simple `open`/`close`/bookmarks/clipboard), 16 surgical intent-based tool groups (~60–70% fewer prompt tokens), streaming chat output, `keep_alive` model residency, parallel `os.scandir` + `rg`, parallel proxy probing, and a 120 s TTL cache.
 - **Anti-hallucination guardrails** — detects and corrects fabricated JSON, fake image links, unverified completion claims, system-directory read refusals, and half-finished multi-step plans.
@@ -55,9 +55,10 @@ Mac_agent/
 │       ├── documents.py     # PDF/Word/RTF/PPT/Excel readers, Vision OCR, native conversion, PDF toolkit, sips images
 │       ├── macos_native.py  # Cached Swift WebKit/PDFKit/Vision helpers & QuickLook Symbol glyph repair
 │       ├── system.py        # Clipboard, persistent memory, macOS apps (with aliases), bookmarks
-│       └── web.py           # Fuzzy official-site resolver, real search_web, fetch_web, video/creator lookup
+│       ├── web_search.py    # Fuzzy official-site resolver, real search_web, fetch_web, browser opening
+│       └── video.py         # YouTube & Bilibili video search, creator lookup, media metadata
 ├── tests/
-│   └── test_agent.py        # 30 stdlib unittest regression tests
+│   └── test_agent.py        # 33 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
 ├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper
@@ -95,7 +96,7 @@ cd Mac_agent
 
 ## Quick Start
 
-Start an interactive REPL session:
+Start an interactive REPL session (with persistent command history and built-in slash commands `/clear`, `/model`, `/root`, `/memory`, `/undo`, `/help`):
 
 ```zsh
 agent
@@ -153,17 +154,18 @@ Common macOS folder names (`Desktop`, `Downloads`, `Documents`, `Pictures`, `Mov
 
 ## Configuration
 
-Configure via environment variables:
+Configure via `MAC_AGENT_*` environment variables (legacy `QWEN_AGENT_*` names remain supported as fallback):
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `QWEN_AGENT_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Ollama model name (e.g., `qwen2.5:14b-instruct-q4_K_M`) |
-| `QWEN_AGENT_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server address |
-| `QWEN_AGENT_KEEP_ALIVE` | `15m` | How long Ollama keeps the model warm in memory |
-| `QWEN_AGENT_PROXY` | auto-detected | Optional HTTP proxy (auto-probes local ports `7890/7897/7891/1080/8888/10809` in parallel) |
-| `QWEN_AGENT_AUDIT` | `~/.local-file-agent/audit.log` | JSONL audit log path |
-| `QWEN_AGENT_MEMORY` | `~/.local-file-agent/memory.md` | Persistent long-term memory file |
-| `QWEN_AGENT_BOOKMARKS` | `~/.local-file-agent/bookmarks.json` | Local bookmark store |
+| `MAC_AGENT_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Ollama model name (e.g., `qwen2.5:14b-instruct-q4_K_M`) |
+| `MAC_AGENT_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server address |
+| `MAC_AGENT_KEEP_ALIVE` | `15m` | How long Ollama keeps the model warm in memory |
+| `MAC_AGENT_PROXY` | auto-detected | Optional HTTP proxy (auto-probes local ports `7890/7897/7891/1080/8888/10809` in parallel) |
+| `MAC_AGENT_AUDIT` | `~/.local-file-agent/audit.log` | JSONL audit log path (also powers `/undo`) |
+| `MAC_AGENT_MEMORY` | `~/.local-file-agent/memory.md` | Persistent long-term memory file |
+| `MAC_AGENT_BOOKMARKS` | `~/.local-file-agent/bookmarks.json` | Local bookmark store |
+| `MAC_AGENT_HISTORY` | `~/.local-file-agent/history` | Persistent REPL command history |
 
 ## Tools (36 Built-in)
 

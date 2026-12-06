@@ -154,7 +154,7 @@ class FileToolsMixin:
         os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
         shutil.move(src, dst)
         result = {"ok": True, "action": f"已移动 {rel_src} → {rel_dst}"}
-        self._audit("move_file", args, result, True)
+        self._audit("move_file", args, result, True, undo={"type": "move", "from": src, "to": dst})
         return result
 
     def _tool_copy(self, args):
@@ -194,7 +194,7 @@ class FileToolsMixin:
             trash_path = os.path.join(self.trash_dir, f"{base}.{stamp}")
         shutil.move(real, trash_path)
         result = {"ok": True, "action": f"已删除 {rel}，移入废纸篓"}
-        self._audit("delete_file", args, result, True)
+        self._audit("delete_file", args, result, True, undo={"type": "delete", "original": real, "trash": trash_path})
         return result
 
     @staticmethod
@@ -669,7 +669,8 @@ class FileToolsMixin:
                 "renamed": preview[:50],
                 "action": f"已按正则批量重命名 {len(planned)} 项",
             }
-            self._audit("regex_replace", args, result, True)
+            undo_pairs = [[src_p, dst_p] for src_p, dst_p, _, _ in planned]
+            self._audit("regex_replace", args, result, True, undo={"type": "batch_rename", "pairs": undo_pairs})
             return result
 
         # mode == "content"

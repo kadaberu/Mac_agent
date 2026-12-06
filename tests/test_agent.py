@@ -593,6 +593,67 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertTrue(ext["ok"])
         self.assertEqual(ext["matches"], ["Python 3.13.2", "Python 3.12.9"])
 
+    def test_env_var_mac_agent_priority_and_qwen_fallback(self):
+        from agent.config import _env
+        with patch.dict(os.environ, {"QWEN_AGENT_MODEL": "old-model", "MAC_AGENT_MODEL": "new-model"}, clear=False):
+            self.assertEqual(_env("MODEL", "def"), "new-model")
+        with patch.dict(os.environ, {"QWEN_AGENT_MODEL": "old-model"}, clear=True):
+            self.assertEqual(_env("MODEL", "def"), "old-model")
+
+    def test_repl_slash_commands(self):
+        self.a.messages.append({"role": "user", "content": "hi"})
+        self.assertIn("/undo", self.a._handle_slash_command("/help"))
+        self.assertEqual(self.a._handle_slash_command("/clear"), "Context cleared.")
+        self.assertEqual(len(self.a.messages), 1)
+
+        with patch.object(self.a, "_list_models", return_value=["qwen2.5:7b", "qwen2.5:14b"]):
+            self.assertIn("qwen2.5:14b", self.a._handle_slash_command("/model qwen2.5:14b"))
+            self.assertEqual(self.a.model, "qwen2.5:14b")
+            self.assertIn("not found", self.a._handle_slash_command("/model nonexistent"))
+
+        sub = os.path.join(self.tmpdir, "sub")
+        os.makedirs(sub)
+        self.assertIn("changed", self.a._handle_slash_command(f"/root {sub}"))
+        self.assertEqual(self.a.root, os.path.realpath(sub))
+
+    def test_undo_move_delete_and_batch_rename(self):
+        self.a.audit_log = os.path.join(self.tmpdir, "audit.log")
+        self.a.trash_dir = os.path.join(self.tmpdir, "trash")
+        src = os.path.join(self.tmpdir, "note.txt")
+        dst = os.path.join(self.tmpdir, "moved.txt")
+        with open(src, "w", encoding="utf-8") as fh:
+            fh.write("hello")
+
+        with patch.object(self.a, "_ask", return_value=True):
+            self.assertTrue(self.a.execute_tool("move_file", {"src": "note.txt", "dst": "moved.txt"})["ok"])
+            self.assertTrue(self.a.execute_tool("delete_file", {"path": "moved.txt"})["ok"])
+            self.assertFalse(os.path.exists(dst))
+
+            # First /undo restores deleted moved.txt from trash
+            u1 = self.a._handle_slash_command("/undo")
+            self.assertIn("已撤销", u1)
+            self.assertTrue(os.path.isfile(dst))
+
+            # Second /undo reverses move_file back to note.txt
+            u2 = self.a._handle_slash_command("/undo")
+            self.assertIn("已撤销", u2)
+            self.assertTrue(os.path.isfile(src))
+            self.assertFalse(os.path.exists(dst))
+
+            # Batch rename + /undo
+            rdir = os.path.join(self.tmpdir, "ren")
+            os.makedirs(rdir)
+            open(os.path.join(rdir, "a1.txt"), "w").close()
+            open(os.path.join(rdir, "a2.txt"), "w").close()
+            self.assertTrue(self.a.execute_tool("regex_replace", {
+                "path": "ren", "mode": "rename", "pattern": r"^a(\d+)\.txt$", "replacement": r"b\1.txt",
+            })["ok"])
+            self.assertTrue(os.path.isfile(os.path.join(rdir, "b1.txt")))
+            u3 = self.a._handle_slash_command("/undo")
+            self.assertIn("已撤销批量重命名", u3)
+            self.assertTrue(os.path.isfile(os.path.join(rdir, "a1.txt")))
+            self.assertFalse(os.path.exists(os.path.join(rdir, "b1.txt")))
+
 
 if __name__ == "__main__":
     unittest.main()

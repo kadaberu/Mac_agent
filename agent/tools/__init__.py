@@ -5,7 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 from .documents import DocumentToolsMixin
 from .files import FileToolsMixin
 from .system import SystemToolsMixin
-from .web import WebToolsMixin
+from .video import VideoToolsMixin
+from .web_search import WebSearchMixin
+
+
+class WebToolsMixin(WebSearchMixin, VideoToolsMixin):
+    """Backward-compatible combined mixin for web search and video/creator tools."""
 
 PARALLEL_TOOLS = {
     "scan_folder", "read_file", "read_pdf", "read_word", "read_rtf",
@@ -97,5 +102,7 @@ __all__ = [
     "FileToolsMixin",
     "DocumentToolsMixin",
     "SystemToolsMixin",
+    "WebSearchMixin",
+    "VideoToolsMixin",
     "WebToolsMixin",
 ]

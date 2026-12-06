@@ -8,15 +8,16 @@ import re
 import sys
 
 try:
-    import readline  # noqa: F401  让 input() 支持方向键和行编辑
+    import readline  # 让 input() 支持方向键、行编辑与历史记录持久化
 except ImportError:
-    pass
+    readline = None
 
 from .config import (
     APP_ALIASES,
     COMMON_SITES,
     DEFAULT_MODEL,
     EVIDENCE_TOOLS,
+    HISTORY_FILE,
     MAX_TOOL_RESULT_CHARS,
     MAX_TOOL_ROUNDS,
     SITE_NAMES,
@@ -558,27 +559,116 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             self._trim()
         return "(Max tool rounds reached; task incomplete. Try a simpler phrasing.)"
 
+    def _handle_slash_command(self, text):
+        """处理 REPL 内置斜杠命令；返回回复字符串，非斜杠命令返回 None。"""
+        if not text.startswith("/"):
+            return None
+        parts = text.split(None, 1)
+        cmd = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd in ("/help", "/?"):
+            return (
+                "Built-in commands:\n"
+                "  /clear          Reset conversation context\n"
+                "  /model [name]   Show or switch local Ollama model\n"
+                "  /root [dir]     Show or change working directory\n"
+                "  /memory         Show saved long-term memories\n"
+                "  /undo           Undo last file move, delete, or batch rename\n"
+                "  /help           Show this help"
+            )
+
+        if cmd == "/clear":
+            self.memory = self._load_memory()
+            self.messages = [{"role": "system", "content": self._system_prompt()}]
+            self._failed_lookups.clear()
+            return "Context cleared."
+
+        if cmd == "/model":
+            models = self._list_models()
+            if not arg:
+                lines = [f"Current model: {self.model}"]
+                if models:
+                    lines.append("Available: " + ", ".join(models))
+                return "\n".join(lines)
+            if models is not None and arg not in models and not any(m.startswith(arg + ":") for m in models):
+                avail = ", ".join(models) if models else "(none)"
+                return f"Model not found in Ollama: {arg}\nAvailable: {avail}"
+            self.model = arg
+            return f"Switched model to: {self.model}"
+
+        if cmd == "/root":
+            if not arg:
+                return f"Working dir: {self.root}"
+            new_root = os.path.realpath(os.path.expanduser(arg))
+            if not os.path.isdir(new_root):
+                return f"Directory not found: {arg}"
+            self.root = new_root
+            self.allowed_roots = [self.root, os.path.realpath(os.path.expanduser("~"))]
+            if self.messages and self.messages[0].get("role") == "system":
+                self.messages[0]["content"] = self._system_prompt()
+            return f"Working dir changed to: {self.root}"
+
+        if cmd == "/memory":
+            self.memory = self._load_memory()
+            return self.memory if self.memory else "No saved memories yet."
+
+        if cmd == "/undo":
+            res = self._undo_last(confirm=True)
+            return res.get("action") or res.get("error") or "Nothing to undo."
+
+        return f"Unknown command: {cmd} (type /help for commands)"
+
+    @staticmethod
+    def _load_history():
+        if readline is None:
+            return
+        try:
+            readline.set_history_length(500)
+            if os.path.isfile(HISTORY_FILE):
+                readline.read_history_file(HISTORY_FILE)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _save_history():
+        if readline is None:
+            return
+        try:
+            os.makedirs(os.path.dirname(HISTORY_FILE), exist_ok=True)
+            readline.write_history_file(HISTORY_FILE)
+        except Exception:
+            pass
+
     def repl(self):
+        self._load_history()
         print("Local AI assistant (mac-agent)")
         print(f"Model: {self.model}")
         print(f"Working dir: {self.root}")
-        print("Type exit / quit or Ctrl-D to leave\n")
-        while True:
-            try:
-                text = input("You> ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                break
-            if not text:
-                continue
-            if text.lower() in ("exit", "quit", "退出"):
-                break
-            try:
-                reply = self.run_turn(text, stream=True)
-                if not getattr(self, "_last_streamed", False):
-                    print("Agent>", reply)
-            except Exception as exc:
-                print(f"Error: {exc}")
+        print("Type /help for commands, exit / quit or Ctrl-D to leave\n")
+        try:
+            while True:
+                try:
+                    text = input("You> ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    break
+                if not text:
+                    continue
+                if text.lower() in ("exit", "quit", "退出"):
+                    break
+                slash_reply = self._handle_slash_command(text)
+                if slash_reply is not None:
+                    print(slash_reply)
+                    continue
+                try:
+                    reply = self.run_turn(text, stream=True)
+                    if not getattr(self, "_last_streamed", False):
+                        print("Agent>", reply)
+                except Exception as exc:
+                    print(f"Error: {exc}")
+        finally:
+            self._save_history()
 
 
 def main():

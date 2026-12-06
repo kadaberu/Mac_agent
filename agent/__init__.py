@@ -13,6 +13,7 @@ from .config import (  # noqa: E402
     BOOKMARKS_FILE,
     COMMON_SITES,
     DEFAULT_MODEL,
+    HISTORY_FILE,
     MEMORY_FILE,
     OLLAMA_URL,
     SEARCH_URLS,
@@ -38,5 +39,6 @@ __all__ = [
     "AUDIT_LOG",
     "MEMORY_FILE",
     "BOOKMARKS_FILE",
+    "HISTORY_FILE",
     "TRASH_DEFAULT",
 ]
