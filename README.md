@@ -8,9 +8,9 @@ Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) wi
 
 - **Local-first & zero pip dependencies** — runs entirely on Python stdlib + bundled `vendor/pypdf` + native macOS frameworks (`QuickLook`, `WebKit`, `PDFKit`, `Vision`, `textutil`, `mdfind`, `sips`); local file contents go only to your on-device Ollama instance.
 - **Native document conversion, OCR & PDF toolkit** — convert `.ppt`/`.pptx`/`.docx`/`.doc`/`.rtf`/`.html`/`.txt` to vector PDF without LibreOffice (with automatic Symbol/Wingdings math glyph repair), extract `.pptx`/`.ppt`/`.xlsx` natively, run offline Apple Vision OCR on images & scanned PDFs, and merge/split/images-to-PDF.
-- **Spotlight instant search & local-to-web fallback** — search across your Mac in milliseconds with `spotlight_search` (`mdfind`, filtering by filename/content, extension, and modified days), plus `search_text` / `read_file` automatic web fallback when a requested script or file is missing locally.
+- **Spotlight instant search, full regex & local-to-web fallback** — search across your Mac in milliseconds with `spotlight_search` (`mdfind` + optional Python regex), run regex searches/line snippets (`search_text`), batch regex text replace or file rename (`regex_replace`), filter/extract web results by regex (`search_web`/`fetch_web`), and fall back to web search when a local script is missing.
 - **Modular architecture** — cleanly split into `agent/` (`config`, `schemas`, `ollama_client`, `paths`, `guards`, `core`, and `tools/{files,documents,macos_native,system,web}`) with a thin CLI entry point (`agent.py`) and an offline `unittest` suite (`tests/`).
-- **Fuzzy official-site resolution** — open or fetch *any* website by name even if it is not hardcoded (e.g., `open HuggingFace`, `open arXiv`, `open StackOverflow`, `open MDN`). Uses relevance-checked web lookup + anti-encyclopedia/anti-clone scoring to find the real official homepage (~250 ms) and caches hits for 10 minutes.
+- **Fuzzy official-site resolution & instant URL direct-open** — paste a bare URL or domain (`https://github.com/kadaberu/Mac_agent`, `arxiv.org/abs/2303.08774`) for instant ~15 ms direct opening, or open/fetch *any* unlisted website by name (`open HuggingFace`, `open arXiv`, `open StackOverflow`, `open MDN`) via relevance-checked web lookup (~250 ms, 10-minute cache).
 - **Low-latency optimizations** — bilingual (English + Chinese) zero-LLM fast-path (~20 ms for simple `open`/`close`/bookmarks/clipboard), 16 surgical intent-based tool groups (~60–70% fewer prompt tokens), streaming chat output, `keep_alive` model residency, parallel `os.scandir` + `rg`, parallel proxy probing, and a 120 s TTL cache.
 - **Anti-hallucination guardrails** — detects and corrects fabricated JSON, fake image links, unverified completion claims, system-directory read refusals, and half-finished multi-step plans.
 - **Safe by default** — every write/modify action shows a plan and waits for `y`, deletions move to Trash (`~/.Trash`), every mutation is recorded in `~/.local-file-agent/audit.log`, and arbitrary shell execution is never exposed.
@@ -24,20 +24,20 @@ Mac_agent/
 │   ├── __init__.py          # Public exports (Agent, main, constants)
 │   ├── __main__.py          # Allows `python3 -m agent`
 │   ├── config.py            # Environment variables, limits, aliases, surgical intent regexes
-│   ├── schemas.py           # 35 function-calling tool schemas
+│   ├── schemas.py           # 36 function-calling tool schemas
 │   ├── ollama_client.py     # Streaming Ollama HTTP client, keep_alive, auto-launcher
 │   ├── paths.py             # Path sandbox resolver, loose filename matching, confirmation, audit log
 │   ├── guards.py            # Chat/tool routing, anti-hallucination guards, pair-safe trimming
 │   ├── core.py              # Agent state machine, bilingual fast-path dispatch, run_turn loop, REPL
 │   └── tools/
 │       ├── __init__.py      # Tool handler registry & concurrent executor (PARALLEL_TOOLS)
-│       ├── files.py         # os.scandir scan, Spotlight (mdfind), filename+content search w/ web fallback, zip, backup
+│       ├── files.py         # os.scandir scan, Spotlight (mdfind), regex search/replace/rename, zip, backup
 │       ├── documents.py     # PDF/Word/RTF/PPT/Excel readers, Vision OCR, native conversion, PDF toolkit, sips images
 │       ├── macos_native.py  # Cached Swift WebKit/PDFKit/Vision helpers & QuickLook Symbol glyph repair
 │       ├── system.py        # Clipboard, persistent memory, macOS apps (with aliases), bookmarks
 │       └── web.py           # Fuzzy official-site resolver, real search_web, fetch_web, video/creator lookup
 ├── tests/
-│   └── test_agent.py        # 26 stdlib unittest regression tests
+│   └── test_agent.py        # 30 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
 ├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper
@@ -90,14 +90,19 @@ The CLI prompts are in English; replies automatically match the language of your
 ### Common Examples
 
 ```zsh
-# Instant fast-path (~20 ms for known sites/apps; ~250 ms for fuzzy unlisted sites)
+# Instant fast-path (~15-20 ms for bare URLs, known sites/apps; ~250 ms for fuzzy unlisted sites)
+agent "https://github.com/kadaberu/Mac_agent"
+agent "arxiv.org/abs/2303.08774"
 agent "open YouTube"
-agent "open GitHub"
 agent "open Safari"
 agent "close Safari"
 agent "open HuggingFace"
-agent "open arXiv"
 agent "open StackOverflow"
+
+# Regex search, batch replace/rename, and web regex extraction
+agent "regex search '^def\s+test_\d+' in tests/ and show matching lines"
+agent "batch rename IMG_(\d+).jpg to photo_\1.jpg in Desktop/Photos"
+agent "fetch https://www.python.org and extract versions matching 'Python 3\.\d+\.\d+'"
 
 # Local script/file search with automatic web fallback
 agent "find local clean_cache.py script; if not found, search online and open it"
@@ -138,16 +143,16 @@ Configure via environment variables:
 | `QWEN_AGENT_MEMORY` | `~/.local-file-agent/memory.md` | Persistent long-term memory file |
 | `QWEN_AGENT_BOOKMARKS` | `~/.local-file-agent/bookmarks.json` | Local bookmark store |
 
-## Tools (35 Built-in)
+## Tools (36 Built-in)
 
 | Category | Tools | Capabilities |
 | --- | --- | --- |
-| **Files & Backup** | `scan_folder`, `read_file`, `write_file`, `move_file`, `copy_file`, `delete_file`, `backup_folder` | Fast `os.scandir` listing, text read/write, safe move/copy (blocks self-nesting), Trash-only delete, timestamped backup |
-| **Search & Archive** | `search_text`, `spotlight_search`, `create_archive`, `extract_archive` | Parallel filename + `rg`/`grep` full-text search w/ web fallback; macOS Spotlight (`mdfind`) millisecond search by keyword/type/modified days; safe zip/unzip |
+| **Files & Backup** | `scan_folder`, `read_file`, `write_file`, `move_file`, `copy_file`, `delete_file`, `regex_replace`, `backup_folder` | Fast `os.scandir` listing, text read/write, safe move/copy, Trash-only delete, batch regex text replace & collision-safe batch file rename (`dry_run` preview + single confirmation), timestamped backup |
+| **Search & Archive** | `search_text`, `spotlight_search`, `create_archive`, `extract_archive` | Parallel filename + content search with full Python regex & line numbers (`show_lines`) and web fallback; macOS Spotlight (`mdfind`) millisecond search + regex filtering; safe zip/unzip |
 | **Documents, OCR & PDF** | `read_pdf`, `read_word`, `read_rtf`, `read_slides`, `read_excel`, `ocr_image`, `pdf_tools`, `convert_file`, `process_image` | Bundled `pypdf` + automatic offline Apple Vision OCR for scanned PDFs/images, native `.docx`/`.pptx`/`.xlsx` XML readers, native macOS PPT/Word/RTF/HTML → PDF conversion (no LibreOffice needed), PDF `info`/`merge`/`split`/`images_to_pdf`, macOS `sips` images |
 | **System & Memory** | `read_clipboard`, `write_clipboard`, `remember`, `open_app`, `close_app` | macOS clipboard, persistent memory, app launch & graceful AppleScript quit with alias support (blocks critical OS apps) |
 | **Bookmarks & Browser** | `open_url`, `open_tab`, `add_bookmark`, `list_bookmarks`, `open_bookmark` | Direct + fuzzy official-site resolution for any website name, local bookmark storage |
-| **Web & Video** | `search_web`, `fetch_web`, `search_video`, `search_creator`, `lookup_creator` | Real structured web search (`title`, `url`, `snippet`) with redirect unwrapping & `open_first`; charset-aware clean HTML extraction; video search & creator channel lookup |
+| **Web & Video** | `search_web`, `fetch_web`, `search_video`, `search_creator`, `lookup_creator` | Real structured web search (`title`, `url`, `snippet`) with full-URL short-circuit, regex filtering & `open_first`; charset-aware clean HTML extraction with optional regex extraction; video search & creator channel lookup |
 
 ## Security Model
 

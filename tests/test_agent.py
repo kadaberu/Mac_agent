@@ -440,6 +440,158 @@ class TestCoreAndFileSafety(unittest.TestCase):
         sel_ppt = {t["function"]["name"] for t in self.a._select_tools("把 桌面/课件.ppt 转为 PDF")}
         self.assertIn("convert_file", sel_ppt)
         self.assertIn("read_slides", sel_ppt)
+        sel_rx = {t["function"]["name"] for t in self.a._select_tools("用正则批量替换 docs 里的版本号")}
+        self.assertIn("regex_replace", sel_rx)
+
+    def test_search_text_regex_filename_and_content_with_lines(self):
+        p1 = os.path.join(self.tmpdir, "week03_lab.py")
+        p2 = os.path.join(self.tmpdir, "notes.txt")
+        with open(p1, "w", encoding="utf-8") as fh:
+            fh.write("def solve_42():\n    return 42\n")
+        with open(p2, "w", encoding="utf-8") as fh:
+            fh.write("Release v3.12.4 is out\nNo match here\n")
+
+        # Regex filename + content with line numbers (also works without rg via Python fallback)
+        with patch("shutil.which", return_value=None):
+            res = self.a.execute_tool("search_text", {
+                "query": r"v\d+\.\d+\.\d+",
+                "regex": True,
+                "show_lines": True,
+            })
+        self.assertTrue(res["local_found"])
+        self.assertIn("notes.txt", res["matches"])
+        self.assertTrue(any("notes.txt:1:" in ln for ln in res.get("lines", [])))
+
+        res_fn = self.a.execute_tool("search_text", {"query": r"^week\d+_.*\.py$", "regex": True})
+        self.assertIn("week03_lab.py", res_fn["matches"])
+
+        # Invalid regex returns clear error
+        bad = self.a.execute_tool("search_text", {"query": "[unclosed", "regex": True})
+        self.assertIn("正则表达式语法错误", bad["error"])
+
+        # Regex search with zero hits should NOT spam web fallback by default
+        with patch.object(self.a, "_tool_search_web", side_effect=AssertionError("Should not web-fallback on regex")):
+            miss = self.a.execute_tool("search_text", {"query": r"^no_such_\d+$", "regex": True})
+        self.assertFalse(miss["local_found"])
+
+    def test_spotlight_search_with_regex_filter(self):
+        f1 = os.path.join(self.tmpdir, "week01_a.c")
+        f2 = os.path.join(self.tmpdir, "readme.md")
+        for f in (f1, f2):
+            with open(f, "w") as fh:
+                fh.write("x")
+        with patch("shutil.which", return_value="/usr/bin/mdfind"), \
+             patch("subprocess.run", return_value=unittest.mock.MagicMock(returncode=0, stdout=f"{f1}\n{f2}\n", stderr="")):
+            res = self.a.execute_tool("spotlight_search", {
+                "path": self.tmpdir,
+                "regex": r"^week\d+_.*\.c$",
+            })
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["total"], 1)
+        self.assertEqual(res["matches"][0]["path"], "week01_a.c")
+
+    def test_regex_replace_content_and_batch_rename(self):
+        doc = os.path.join(self.tmpdir, "config.md")
+        with open(doc, "w", encoding="utf-8") as fh:
+            fh.write("link: http://example.com/a\nlink: http://example.com/b\n")
+
+        dry = self.a.execute_tool("regex_replace", {
+            "path": "config.md",
+            "pattern": r"http://(\S+)",
+            "replacement": r"https://\1",
+            "dry_run": True,
+        })
+        self.assertTrue(dry["dry_run"])
+        self.assertEqual(dry["replacements"], 2)
+
+        with patch.object(self.a, "_ask", return_value=True):
+            done = self.a.execute_tool("regex_replace", {
+                "path": "config.md",
+                "pattern": r"http://(\S+)",
+                "replacement": r"https://\1",
+            })
+        self.assertTrue(done["ok"])
+        self.assertEqual(done["replacements"], 2)
+        with open(doc, encoding="utf-8") as fh:
+            self.assertIn("https://example.com/b", fh.read())
+
+        ren_dir = os.path.join(self.tmpdir, "photos")
+        os.makedirs(ren_dir)
+        for n in ("IMG_001.jpg", "IMG_002.jpg", "keep.txt"):
+            open(os.path.join(ren_dir, n), "w").close()
+
+        with patch.object(self.a, "_ask", return_value=True):
+            rres = self.a.execute_tool("regex_replace", {
+                "path": "photos",
+                "mode": "rename",
+                "pattern": r"^IMG_(\d+)\.jpg$",
+                "replacement": r"photo_\1.jpg",
+            })
+        self.assertTrue(rres["ok"])
+        self.assertEqual(rres["changed"], 2)
+        self.assertTrue(os.path.isfile(os.path.join(ren_dir, "photo_001.jpg")))
+        self.assertTrue(os.path.isfile(os.path.join(ren_dir, "photo_002.jpg")))
+        self.assertTrue(os.path.isfile(os.path.join(ren_dir, "keep.txt")))
+
+        # Collision detection must abort safely
+        col = self.a.execute_tool("regex_replace", {
+            "path": "photos",
+            "mode": "rename",
+            "pattern": r"^photo_\d+\.jpg$",
+            "replacement": "same.jpg",
+        })
+        self.assertIn("重名冲突", col["error"])
+
+    def test_web_regex_filter_extract_and_instant_url_fast_path(self):
+        # 1) Bare URL & short embedded URL bypass LLM completely
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")):
+            r1 = self.a.run_turn("https://github.com/kadaberu/Mac_agent")
+            r2 = self.a.run_turn("arxiv.org/abs/2303.08774")
+            r3 = self.a.run_turn("帮我打开这个链接 https://docs.python.org/3/")
+        self.assertEqual(r1, "Opened https://github.com/kadaberu/Mac_agent")
+        self.assertEqual(r2, "Opened https://arxiv.org/abs/2303.08774")
+        self.assertIn("https://docs.python.org/3/", r3)
+
+        # Mixed open + summarize request must NOT be hijacked by fast path
+        self.assertIsNone(self.a._try_fast_path("帮我看看并打开 https://www.python.org 顺便介绍一下"))
+        self.assertIsNone(self.a._try_fast_path("open https://www.python.org and summarize"))
+
+        # 2) search_web short-circuits full URL directly without hitting Bing/DDG
+        with patch.object(self.a, "_race_search", side_effect=AssertionError("Should not search web for direct URL")), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")):
+            dres = self.a.execute_tool("search_web", {
+                "query": "https://www.python.org/downloads/",
+                "open_first": True,
+            })
+        self.assertEqual(dres["engine"], "direct_url")
+        self.assertTrue(dres["opened_in_browser"])
+        self.assertEqual(dres["opened_url"], "https://www.python.org/downloads/")
+
+        # 3) search_web regex filters results and opens first regex hit
+        fake_results = [
+            {"title": "Blog post", "url": "https://blog.example.com/py", "snippet": "news"},
+            {"title": "Python Releases", "url": "https://github.com/python/cpython/releases", "snippet": "v3.13"},
+        ]
+        with patch.object(self.a, "_race_search", return_value=("bing_cn", fake_results)), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")):
+            fres = self.a.execute_tool("search_web", {
+                "query": "python releases",
+                "regex": r"github\.com/.+/releases",
+                "open_first": True,
+            })
+        self.assertEqual(fres["count"], 1)
+        self.assertEqual(fres["opened_url"], "https://github.com/python/cpython/releases")
+
+        # 4) fetch_web regex extracts exact matches from fetched page
+        fake_html = "<html><body><p>Latest: Python 3.13.2 and Python 3.12.9</p></body></html>"
+        with patch.object(self.a, "_fetch_html", return_value=fake_html):
+            ext = self.a.execute_tool("fetch_web", {
+                "url": "https://www.python.org",
+                "regex": r"Python 3\.\d+\.\d+",
+            })
+        self.assertTrue(ext["ok"])
+        self.assertEqual(ext["matches"], ["Python 3.13.2", "Python 3.12.9"])
 
 
 if __name__ == "__main__":

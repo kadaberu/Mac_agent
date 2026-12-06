@@ -774,8 +774,39 @@ class WebToolsMixin:
         query = (args.get("query") or "").strip()
         open_first = bool(args.get("open_first", False))
         open_browser = bool(args.get("open_browser", False))
+        regex_str = (args.get("regex") or "").strip()
         if not query:
             return {"error": "搜索关键词不能为空"}
+
+        compiled_rx = None
+        if regex_str:
+            try:
+                compiled_rx = re.compile(regex_str, re.I)
+            except re.error as exc:
+                return {"error": f"正则表达式语法错误：{exc}"}
+
+        # 若 query 本身已是完整 URL（http(s):// 或 www.），无需走搜索引擎，毫秒级直达
+        if not compiled_rx and re.match(r"^(?:https?://|www\.)\S+$", query, re.I):
+            direct_url = query if re.match(r"^https?://", query, re.I) else "https://" + query
+            opened = False
+            if open_first or open_browser:
+                ok, err = self._open_url_in_browser(direct_url)
+                if not ok:
+                    return {"error": f"打开网址失败：{err}"}
+                opened = True
+            direct_res = {
+                "ok": True,
+                "site": "direct",
+                "query": query,
+                "engine": "direct_url",
+                "results": [{"title": direct_url, "url": direct_url, "snippet": "完整网址直达"}],
+                "count": 1,
+                "opened_in_browser": opened,
+                "opened_url": direct_url if opened else "",
+                "action": f"已直达完整网址：{direct_url}" if opened else f"已识别完整网址：{direct_url}",
+            }
+            self._audit("search_web", args, {"ok": True, "count": 1, "opened": opened, "direct": True}, True)
+            return direct_res
 
         template = SEARCH_URLS.get(site) or SEARCH_URLS["bing"]
         search_url = template.format(urllib.parse.quote(query))
@@ -832,6 +863,13 @@ class WebToolsMixin:
                     self._search_cache.clear()
                 self._search_cache[cache_key] = (now, (engine_used, results))
 
+        unfiltered_count = len(results)
+        if compiled_rx is not None and results:
+            results = [
+                it for it in results
+                if compiled_rx.search(f"{it.get('title', '')} {it.get('url', '')} {it.get('snippet', '')}")
+            ]
+
         opened_url = ""
         opened = False
         if open_first and results:
@@ -840,7 +878,7 @@ class WebToolsMixin:
             if ok:
                 opened = True
                 opened_url = first_url
-        elif open_browser or not results:
+        elif open_browser or (not results and compiled_rx is None):
             ok, err = self._open_url_in_browser(search_url)
             opened = ok
             if ok:
@@ -848,11 +886,15 @@ class WebToolsMixin:
             elif not results:
                 return {"error": f"联网检索失败且无法打开浏览器：{err}"}
 
-        action = (
-            f"已检索「{query}」，找到 {len(results)} 条结果"
-            + (f"，并已打开 {opened_url}" if opened else "")
-            if results else f"已在浏览器打开 {site} 搜索页：{query}"
-        )
+        if compiled_rx is not None and not results:
+            action = f"已检索「{query}」（共 {unfiltered_count} 条），但没有结果匹配正则 {regex_str!r}"
+        else:
+            action = (
+                f"已检索「{query}」，找到 {len(results)} 条结果"
+                + (f"（正则 {regex_str!r} 过滤自 {unfiltered_count} 条）" if compiled_rx is not None else "")
+                + (f"，并已打开 {opened_url}" if opened else "")
+                if results else f"已在浏览器打开 {site} 搜索页：{query}"
+            )
         result = {
             "ok": True,
             "site": site,
@@ -865,6 +907,8 @@ class WebToolsMixin:
             "opened_url": opened_url,
             "action": action,
         }
+        if regex_str:
+            result["regex"] = regex_str
         self._audit("search_web", args, {"ok": True, "count": len(results), "opened": opened}, True)
         return result
 
@@ -1224,11 +1268,19 @@ class WebToolsMixin:
         raw = (args.get("url") or "").strip()
         if not raw:
             return {"error": "url 不能为空"}
+        regex_str = (args.get("regex") or "").strip()
+        compiled_rx = None
+        if regex_str:
+            try:
+                compiled_rx = re.compile(regex_str, re.I)
+            except re.error as exc:
+                return {"error": f"正则表达式语法错误：{exc}"}
         normalized, _, _ = self._resolve_site_url(raw)
         if not normalized:
             return {"error": f"无法识别或搜到网站：{raw}（例如 https://www.python.org、少数派 或 github.com/openai/codex）"}
         target = self._normalize_media_url(normalized)
         yt = shutil.which("yt-dlp")
+        raw_html_text = ""
         try:
             if yt and ("youtube.com" in target or "youtu.be" in target or "bilibili.com" in target):
                 is_channel = (
@@ -1305,16 +1357,50 @@ class WebToolsMixin:
                 if not content.strip():
                     return {"error": "没能从该页面提取到内容（站点反爬或页面结构变化）"}
             else:
-                html_text = self._fetch_html(target)
-                if not html_text:
+                raw_html_text = self._fetch_html(target) or ""
+                if not raw_html_text:
                     return {"error": f"抓取失败：{target}（网络不通、HTTP 错误或站点拦截）"}
-                content = self._html_to_text(html_text)
-                if not content.strip():
+                content = self._html_to_text(raw_html_text)
+                if not content.strip() and compiled_rx is None:
                     return {"error": "页面没有提取到文字（可能是纯 JS 渲染）"}
         except subprocess.TimeoutExpired:
             return {"error": "抓取超时（页面过大或网络慢）"}
         except Exception as exc:
             return {"error": f"抓取失败：{exc}"}
+
+        if compiled_rx is not None:
+            matched_values = []
+            seen_vals = set()
+            matched_lines = []
+            for ln in content.splitlines():
+                found = False
+                for m in compiled_rx.finditer(ln):
+                    found = True
+                    val = m.group(0).strip()
+                    if val and val not in seen_vals:
+                        seen_vals.add(val)
+                        matched_values.append(val)
+                if found and len(matched_lines) < 50:
+                    matched_lines.append(ln.strip()[:220])
+            # 若正文无命中（如提取 href 中的链接），自动在原始 HTML 属性中也匹配一次
+            if not matched_values and raw_html_text:
+                for m in compiled_rx.finditer(raw_html_text):
+                    val = _html.unescape(m.group(0)).strip()
+                    if val and val not in seen_vals:
+                        seen_vals.add(val)
+                        matched_values.append(val)
+                        if len(matched_values) >= 50:
+                            break
+            return {
+                "ok": True,
+                "url": target,
+                "regex": regex_str,
+                "match_count": len(matched_values),
+                "matches": matched_values[:50],
+                "matched_lines": matched_lines[:50],
+                "content": "\n".join(matched_lines[:50])[:MAX_READ_CHARS] if matched_lines else content[:4000],
+            }
+
         truncated = len(content) > MAX_READ_CHARS
         return {
             "url": target,

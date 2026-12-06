@@ -1,4 +1,4 @@
-"""Ollama / OpenAI function-calling tool schemas (35 tools)."""
+"""Ollama / OpenAI function-calling tool schemas (36 tools)."""
 
 TOOLS = [
     {
@@ -219,15 +219,18 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "search_text",
-            "description": "在本地目录按文件名和全文内容搜索脚本/文件；若本地未找到且 fallback_web=true（默认），会自动联网检索并返回相关网页结果，open_first=true 时自动打开第 1 条结果。",
+            "description": "在本地目录按文件名和全文内容搜索脚本/文件，支持正则表达式（regex=true）和返回命中行号（show_lines=true）；非正则模式下若本地未找到且 fallback_web=true，会自动联网检索并返回相关网页结果。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "要搜索的脚本名、文件名或关键词"},
+                    "query": {"type": "string", "description": "要搜索的脚本名、文件名、关键词或正则表达式"},
                     "path": {"type": "string", "description": "本地搜索目录（默认 '.'）"},
                     "max_results": {"type": "integer", "description": "最多返回文件数（默认 30）"},
                     "file_type": {"type": "string", "description": "可选文件后缀，如 'py,sh' 或 'md'"},
-                    "fallback_web": {"type": "boolean", "description": "本地无结果时是否自动联网搜索（默认 true）"},
+                    "regex": {"type": "boolean", "description": "是否把 query 当作正则表达式匹配文件名与正文（默认 false）"},
+                    "case_sensitive": {"type": "boolean", "description": "是否区分大小写（默认 false）"},
+                    "show_lines": {"type": "boolean", "description": "是否返回带行号的命中内容片段（默认 false）"},
+                    "fallback_web": {"type": "boolean", "description": "本地无结果时是否自动联网搜索（普通搜索默认 true，正则搜索默认 false）"},
                     "open_first": {"type": "boolean", "description": "触发联网回退时是否自动在浏览器打开第 1 条结果（默认 false）"},
                 },
                 "required": ["query"],
@@ -238,18 +241,40 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "spotlight_search",
-            "description": "使用 macOS 原生 Spotlight（mdfind）毫秒级检索电脑中的文件，支持按关键词（文件名+全文）、文件扩展名、目录范围和最近修改天数筛选，并按最新修改时间排序。",
+            "description": "使用 macOS 原生 Spotlight（mdfind）毫秒级检索电脑中的文件，支持关键词、扩展名、目录范围、最近修改天数及可选 Python 正则（regex）二次过滤文件名。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "搜索关键词（可选，配合 file_type 或 modified_days 可留空）"},
+                    "query": {"type": "string", "description": "搜索关键词（可选，配合 regex / file_type / modified_days 可留空）"},
+                    "regex": {"type": "string", "description": "可选 Python 正则表达式，对 Spotlight 返回的文件名精确过滤（如 '^week\\d+_.*\\.c$'）"},
                     "path": {"type": "string", "description": "限定目录（默认主目录 ~，传 'all' 查全盘）"},
                     "file_type": {"type": "string", "description": "可选文件后缀过滤，如 'pdf' 或 'ppt,pptx'"},
                     "modified_days": {"type": "integer", "description": "可选：只查最近 N 天内修改过的文件，如 7"},
                     "name_only": {"type": "boolean", "description": "是否仅按文件名匹配（默认 false，同时搜内容）"},
+                    "case_sensitive": {"type": "boolean", "description": "regex 是否区分大小写（默认 false）"},
                     "max_results": {"type": "integer", "description": "最多返回条数（默认 30）"},
                 },
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "regex_replace",
+            "description": "安全的正则表达式批量替换工具：mode='content' 替换文件/目录中匹配的文本内容（支持反向引用 \\1），mode='rename' 按正则批量重命名目录内文件。支持 dry_run 预览，实际修改前会打印完整清单并请求确认。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "目标文件或目录路径（必须在 root 或主目录内）"},
+                    "pattern": {"type": "string", "description": "Python 正则表达式，例如 'IMG_(\\d+)\\.jpg' 或 'http://(\\S+)'"},
+                    "replacement": {"type": "string", "description": "替换模板（支持捕获组反向引用如 'photo_\\1.jpg'）"},
+                    "mode": {"type": "string", "description": "'content'（默认，文本内容替换）或 'rename'（目录内文件批量重命名）"},
+                    "file_type": {"type": "string", "description": "content 模式可选后缀过滤，如 'md,txt'"},
+                    "case_sensitive": {"type": "boolean", "description": "是否区分大小写（content 默认 true，rename 默认 false）"},
+                    "dry_run": {"type": "boolean", "description": "true 时仅返回预览清单，不修改磁盘（默认 false）"},
+                },
+                "required": ["path", "pattern", "replacement"],
             },
         },
     },
@@ -448,8 +473,9 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "搜索关键词"},
+                    "query": {"type": "string", "description": "搜索关键词（若本身是完整 https:// 或 www. 网址则毫秒级直达）"},
                     "site": {"type": "string", "description": "可选引擎：bing（默认）/ google / baidu / duckduckgo / bilibili / youtube"},
+                    "regex": {"type": "string", "description": "可选正则表达式，用于按标题/网址/摘要精确过滤搜索结果（如 'github\\.com/.+/releases'）"},
                     "open_first": {"type": "boolean", "description": "是否自动在浏览器打开第 1 条真实结果（默认 false）"},
                     "open_browser": {"type": "boolean", "description": "是否在浏览器打开搜索引擎结果页（默认 false）"},
                 },
@@ -508,11 +534,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fetch_web",
-            "description": "抓取网页内容并提取标题与正文文字，供分析和汇报。支持完整网址、域名（如 python.org）或常见网站名；YouTube/B站自动提取视频/频道结构化信息。",
+            "description": "抓取网页内容并提取标题与正文文字，供分析和汇报；提供 regex 时直接按正则精准提取匹配片段与所在行。支持完整网址、域名（如 python.org）或常见网站名；YouTube/B站自动提取视频/频道结构化信息。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "url": {"type": "string", "description": "要抓取的网址或域名，例如 https://www.python.org 或 github.com/openai/codex"},
+                    "regex": {"type": "string", "description": "可选正则表达式，直接从抓取的网页正文或链接中提取全部匹配项"},
                 },
                 "required": ["url"],
             },

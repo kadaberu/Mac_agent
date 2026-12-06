@@ -53,6 +53,21 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         r"|(?:please\s+)?(?:read|show|get|view|check)\s+(?:my\s+|the\s+)?clipboard\s*[.!]?)$",
         re.I,
     )
+    _FAST_BARE_URL_RE = re.compile(
+        r"^(?:https?://\S+"
+        r"|www\.[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:/\S*)?"
+        r"|[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.(?:com|cn|org|net|io|edu|gov|dev|ai|co|app|me|tv|jp|uk|de|fr|gg|xyz|cc|info)(?:/\S*)?)$",
+        re.I,
+    )
+    _FAST_EMBEDDED_URL_RE = re.compile(
+        r"(https?://[^\s，。、；！？]+|www\.[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:/[^\s，。、；！？]*)?)",
+        re.I,
+    )
+    _FAST_URL_NO_FAST_RE = re.compile(
+        r"看看|介绍|总结|概括|抓取|读取|分析|提取|查|搜|正则|顺便|并|一下里面|内容|什么|"
+        r"\b(?:and|summarize|summary|fetch|read|extract|regex|analyze|check|about|what|scrape)\b",
+        re.I,
+    )
     _EN_COMPLEX_WORDS = frozenset({
         "and", "then", "to", "for", "with", "from", "in", "on", "of", "the", "my",
         "a", "an", "this", "that", "summarize", "summary", "read", "search", "find",
@@ -82,9 +97,9 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             "核心规则：\n"
             "1. 闲聊/写作/翻译直接回复，不调工具；涉及文件/脚本/网站/应用操作必须真实调用工具，严禁编造 JSON、图片链接或未执行的“已完成/已打开”。\n"
             "2. 路径：桌面/下载/文档/图片/影片自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
-            "3. 本地检索与联网回退：目录内检索用 search_text（本地未找到会自动联网回退，要打开首条设 open_first=true）；跨目录/按最近修改天数秒搜本机文件用 spotlight_search（macOS mdfind）。\n"
+            "3. 本地检索与联网回退：目录内检索用 search_text（支持 regex=true 正则匹配文件名与正文、show_lines=true 返回命中行；非正则且本地未找到会自动联网回退）；跨目录/按最近修改天数秒搜本机文件用 spotlight_search（支持 regex 二次过滤）；批量正则替换文本或批量正则重命名文件用 regex_replace。\n"
             "4. 文档与 PDF：PDF/Word/RTF/PPT/Excel 分别用 read_pdf（扫描件自动离线 Vision OCR）/ read_word / read_rtf / read_slides / read_excel；图片文字识别用 ocr_image；格式转换（含 PPT/Word/HTML 转 PDF）用 convert_file（零 LibreOffice 依赖）；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
-            "5. 网页与应用：search_web 返回真实标题/网址/摘要（要打开首条设 open_first=true，打开搜索页设 open_browser=true）；fetch_web 抓正文总结；open_url/open_tab/open_app/close_app 直接执行无需确认。\n"
+            "5. 网页与应用：search_web 返回真实标题/网址/摘要（支持 regex 过滤结果、完整 URL 直达、open_first=true 打开首条）；fetch_web 抓正文总结（支持 regex 精准提取匹配片段）；open_url/open_tab/open_app/close_app 直接执行无需确认。\n"
             "6. 视频与创作者：播视频用 search_video（支持 sort='播放量'/'最新'）；查中文博主主页先用 lookup_creator 拿真实句柄/UID，禁止硬拼 youtube.com/@中文 或 space.bilibili.com/中文。\n"
             "7. 多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English）。\n"
         )
@@ -103,11 +118,41 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         return prompt
 
     def _try_fast_path(self, user_text):
-        """对极简、零歧义的中英文只读/开关命令走零模型直连快车道（~20ms 响应）。"""
+        """对极简、零歧义的中英文只读/开关命令与完整网址走零模型直连快车道（~15~20ms 响应）。"""
         text = user_text.strip()
-        if len(text) > 80:
+        if not text:
             return None
         is_en = not bool(re.search(r"[\u4e00-\u9fff]", text))
+
+        # 0) 纯完整网址 / 域名直达（允许较长 URL，不走大模型也不走搜索引擎）
+        stripped_url = text.rstrip(")>].,;:'\"!?。！；】》」』")
+        if (
+            len(stripped_url) <= 2048
+            and " " not in stripped_url
+            and self._FAST_BARE_URL_RE.match(stripped_url)
+            and not os.path.exists(os.path.join(self.root, stripped_url))
+        ):
+            norm_url = self._normalize_url(stripped_url)
+            if norm_url:
+                res = self.execute_tool("open_url", {"url": norm_url})
+                if res.get("ok") and is_en:
+                    return f"Opened {norm_url}"
+                return res.get("action") or res.get("error")
+
+        # 0.5) 含完整 http(s):// 或 www. 网址的简短纯打开句（如“帮我打开这个链接 https://...”）
+        if len(text) <= 300 and not self._FAST_URL_NO_FAST_RE.search(text):
+            emb = self._FAST_EMBEDDED_URL_RE.search(text)
+            if emb and re.search(r"打开|访问|进入|直达|跳转|\b(?:open|visit|go\s+to|launch)\b", text, re.I):
+                raw_u = emb.group(1).rstrip(")>].,;:'\"!?。！；】》」』")
+                norm_url = self._normalize_url(raw_u)
+                if norm_url:
+                    res = self.execute_tool("open_url", {"url": norm_url})
+                    if res.get("ok") and is_en:
+                        return f"Opened {norm_url}"
+                    return res.get("action") or res.get("error")
+
+        if len(text) > 80:
+            return None
 
         m = self._FAST_OPEN_RE.match(text)
         if m:

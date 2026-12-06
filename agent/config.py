@@ -123,14 +123,14 @@ EVIDENCE_TOOLS = {
 
 TOOL_INTENT_RE = re.compile(
     r"扫描|读取|阅读|查看|创建|新建|写入|保存|移动|移到|复制|删除|整理|打包|解压|转换|转化|转成|转为|备份|"
-    r"合并|拆分|提取|识别|ocr|spotlight|mdfind|全盘|课件|表格|幻灯片|扫描件|"
+    r"合并|拆分|提取|识别|ocr|spotlight|mdfind|全盘|课件|表格|幻灯片|扫描件|正则|匹配|替换|批量|"
     r"搜索|检索|搜一下|搜|查找|找一下|找个|找一个|查一下|查查|查询|剪贴板|记住|收藏|书签|重命名|关闭|打开|访问|上网|联网|"
     r"桌面|下载|文档|图片|影片|文件|目录|文件夹|脚本|代码|网页|网站|官网|网址|链接|浏览器|视频|频道|博主|UP主|主页|首页|空间|"
     r"百度|必应|谷歌|知乎|微博|抖音|淘宝|京东|油管|b站|p站|"
     r"google|bing|baidu|duckduckgo|youtube|bilibili|github|zhihu|weibo|pixiv|twitter|reddit|deepseek|chatgpt|steam|"
     r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai|py|sh|js|ts|md|txt|pdf|docx|doc|rtf|ppt|pptx|xlsx|html|zip|png|jpg|jpeg|heic)\b|"
     r"scan|read|write|create|move|copy|delete|search|find|open|close|quit|launch|visit|convert|backup|archive|"
-    r"merge|split|extract|slide|excel|spreadsheet|bookmark|clipboard|remember|rename|file|folder|directory|script|fetch|lookup|website|url|link",
+    r"regex|regexp|replace|match|merge|split|extract|slide|excel|spreadsheet|bookmark|clipboard|remember|rename|file|folder|directory|script|fetch|lookup|website|url|link",
     re.I,
 )
 
@@ -138,7 +138,7 @@ TOOL_INTENT_RE = re.compile(
 TOOL_GROUPS = {
     "file_read": ["scan_folder", "read_file", "search_text"],
     "spotlight": ["spotlight_search", "search_text"],
-    "file_write": ["write_file", "move_file", "copy_file", "delete_file"],
+    "file_write": ["write_file", "move_file", "copy_file", "delete_file", "regex_replace"],
     "doc_read": ["read_pdf", "read_word", "read_rtf", "read_slides", "read_excel"],
     "ocr": ["ocr_image", "read_pdf"],
     "pdf_ops": ["pdf_tools", "read_pdf"],
@@ -156,8 +156,8 @@ TOOL_GROUPS = {
 
 TOOL_GROUP_RE = {
     "file_read": re.compile(
-        r"扫描|读取|阅读|查看|找一下|找个|找一个|查找|搜索|搜|文件|目录|文件夹|脚本|代码|桌面|下载|文档|"
-        r"\.(?:txt|md|py|sh|js|ts|json|csv|yaml|yml|log|conf|c|cpp|h|rs)\b|scan|read|find|file|folder|script",
+        r"扫描|读取|阅读|查看|找一下|找个|找一个|查找|搜索|搜|正则|匹配|文件|目录|文件夹|脚本|代码|桌面|下载|文档|"
+        r"\.(?:txt|md|py|sh|js|ts|json|csv|yaml|yml|log|conf|c|cpp|h|rs)\b|scan|read|find|file|folder|script|regex|regexp",
         re.I,
     ),
     "spotlight": re.compile(
@@ -166,8 +166,8 @@ TOOL_GROUP_RE = {
         re.I,
     ),
     "file_write": re.compile(
-        r"创建|新建|写入|保存|修改|移动|移到|重命名|复制|拷贝|删除|移除|整理|归档|"
-        r"write|create|move|copy|delete|rename",
+        r"创建|新建|写入|保存|修改|替换|批量|移动|移到|重命名|改名|复制|拷贝|删除|移除|整理|归档|"
+        r"write|create|move|copy|delete|rename|replace",
         re.I,
     ),
     "doc_read": re.compile(

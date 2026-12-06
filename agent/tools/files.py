@@ -3,6 +3,7 @@
 import datetime as _dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import zipfile
@@ -197,9 +198,9 @@ class FileToolsMixin:
         return result
 
     @staticmethod
-    def _find_by_filename(root, query, exts, limit=30):
-        """使用 os.scandir 高速按文件名匹配（适合找本地脚本/文件）。"""
-        needle = query.casefold()
+    def _find_by_filename(root, query, exts, limit=30, regex=False, case_sensitive=False, compiled_rx=None):
+        """使用 os.scandir 高速按文件名匹配（支持子串与正则表达式）。"""
+        needle = query if case_sensitive else query.casefold()
         ext_set = set(exts) if exts else None
         hits = []
         stack = [root]
@@ -231,30 +232,144 @@ class FileToolsMixin:
                         e = os.path.splitext(name)[1].lstrip(".").lower()
                         if e not in ext_set:
                             continue
-                    if needle in name.casefold():
+                    if regex and compiled_rx is not None:
+                        matched = bool(compiled_rx.search(name))
+                    else:
+                        hay = name if case_sensitive else name.casefold()
+                        matched = needle in hay
+                    if matched:
                         hits.append(entry.path)
                         if len(hits) >= limit:
                             break
         return hits
 
-    def _search_content(self, path, query, exts):
+    @staticmethod
+    def _search_content_python_regex(path, compiled_rx, exts, show_lines=False, max_lines=60):
+        """纯 Python 正则全文检索（兼容 \\d/\\s/\\w/前瞻后顾等完整正则，不依赖 rg 或受限的 BSD grep）。"""
+        ext_set = set(exts) if exts else None
+        file_hits = []
+        line_hits = []
+        stack = [path]
+        visited_dirs = 0
+        while stack and visited_dirs < 2000:
+            cur = stack.pop()
+            visited_dirs += 1
+            try:
+                it = os.scandir(cur)
+            except OSError:
+                continue
+            with it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if name not in _EXCLUDE_SET:
+                                stack.append(entry.path)
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                        if st.st_size > 2 * 1024 * 1024 or st.st_size == 0:
+                            continue
+                    except OSError:
+                        continue
+                    if ext_set is not None:
+                        e = os.path.splitext(name)[1].lstrip(".").lower()
+                        if e not in ext_set:
+                            continue
+                    try:
+                        with open(entry.path, "rb") as fh:
+                            raw = fh.read()
+                        if b"\x00" in raw[:8192]:
+                            continue
+                        text = raw.decode("utf-8", errors="replace")
+                    except OSError:
+                        continue
+                    if not compiled_rx.search(text):
+                        continue
+                    file_hits.append(entry.path)
+                    if show_lines and len(line_hits) < max_lines:
+                        for lineno, line in enumerate(text.splitlines(), 1):
+                            if compiled_rx.search(line):
+                                line_hits.append((entry.path, lineno, line.strip()[:160]))
+                                if len(line_hits) >= max_lines:
+                                    break
+        return file_hits, line_hits
+
+    def _search_content(self, path, query, exts, regex=False, case_sensitive=False,
+                        show_lines=False, compiled_rx=None, max_lines=60):
         rg = shutil.which("rg")
+        if regex:
+            if rg:
+                cmd = [rg, "--no-messages", "--max-filesize", "2M"]
+                cmd.append("-n" if show_lines else "-l")
+                if not case_sensitive:
+                    cmd.append("-i")
+                for d in SEARCH_EXCLUDE_DIRS:
+                    cmd += ["-g", f"!{d}"]
+                for e in exts:
+                    cmd += ["-g", f"*.{e}"]
+                cmd += ["-g", "!.*", "--", query, path]
+                proc = subprocess.run(cmd, timeout=60, capture_output=True, text=True)
+                # rg 返回 2 表示使用了 PCRE 高级语法（如前瞻/反向引用），无缝回退纯 Python re
+                if proc.returncode != 2:
+                    if not show_lines:
+                        return [ln for ln in proc.stdout.splitlines() if ln], []
+                    file_hits, line_hits = [], []
+                    seen_files = set()
+                    for ln in proc.stdout.splitlines():
+                        parts = ln.split(":", 2)
+                        if len(parts) < 3:
+                            continue
+                        fpath, lno_s, txt = parts
+                        if fpath not in seen_files:
+                            seen_files.add(fpath)
+                            file_hits.append(fpath)
+                        if len(line_hits) < max_lines and lno_s.isdigit():
+                            line_hits.append((fpath, int(lno_s), txt.strip()[:160]))
+                    return file_hits, line_hits
+            return self._search_content_python_regex(
+                path, compiled_rx, exts, show_lines=show_lines, max_lines=max_lines
+            )
+
         if rg:
-            cmd = [rg, "-F", "-l", "-i", "--no-messages", "--max-filesize", "2M"]
+            cmd = [rg, "-F", "-n" if show_lines else "-l", "--no-messages", "--max-filesize", "2M"]
+            if not case_sensitive:
+                cmd.append("-i")
             for d in SEARCH_EXCLUDE_DIRS:
                 cmd += ["-g", f"!{d}"]
             for e in exts:
                 cmd += ["-g", f"*.{e}"]
             cmd += ["-g", "!.*", "--", query, path]
         else:
-            cmd = ["grep", "-F", "-rIl", "-i"]
+            cmd = ["grep", "-F", "-rIn" if show_lines else "-rIl"]
+            if not case_sensitive:
+                cmd.append("-i")
             for d in SEARCH_EXCLUDE_DIRS:
                 cmd += ["--exclude-dir", d]
             for e in exts:
                 cmd += ["--include", f"*.{e}"]
             cmd += ["--exclude", ".*", "--", query, path]
         proc = subprocess.run(cmd, timeout=60, capture_output=True, text=True)
-        return [line for line in proc.stdout.splitlines() if line]
+        if not show_lines:
+            return [line for line in proc.stdout.splitlines() if line], []
+        file_hits, line_hits = [], []
+        seen_files = set()
+        for ln in proc.stdout.splitlines():
+            parts = ln.split(":", 2)
+            if len(parts) < 3:
+                continue
+            fpath, lno_s, txt = parts
+            if fpath not in seen_files:
+                seen_files.add(fpath)
+                file_hits.append(fpath)
+            if len(line_hits) < max_lines and lno_s.isdigit():
+                line_hits.append((fpath, int(lno_s), txt.strip()[:160]))
+        return file_hits, line_hits
 
     def _tool_search(self, args):
         query = (args.get("query") or "").strip()
@@ -273,16 +388,33 @@ class FileToolsMixin:
             for e in file_type.replace("，", ",").split(",")
             if e.strip()
         ]
-        fallback_web = bool(args.get("fallback_web", True))
+        use_regex = bool(args.get("regex", False))
+        case_sensitive = bool(args.get("case_sensitive", False))
+        show_lines = bool(args.get("show_lines", False))
+        compiled_rx = None
+        if use_regex:
+            try:
+                compiled_rx = re.compile(query, 0 if case_sensitive else re.I)
+            except re.error as exc:
+                return {"error": f"正则表达式语法错误：{exc}"}
+        # 正则模式默认不把原始正则串拿去联网搜索（除非显式传 fallback_web=true）
+        default_fallback = not use_regex
+        fallback_web = bool(args.get("fallback_web", default_fallback))
         open_first = bool(args.get("open_first", False))
 
         # 并行执行「文件名检索」与「全文内容检索」，优先展示文件名命中的脚本/文件
         try:
             with ThreadPoolExecutor(max_workers=2) as ex:
-                fut_name = ex.submit(self._find_by_filename, path, query, exts, max_results)
-                fut_content = ex.submit(self._search_content, path, query, exts)
+                fut_name = ex.submit(
+                    self._find_by_filename,
+                    path, query, exts, max_results, use_regex, case_sensitive, compiled_rx,
+                )
+                fut_content = ex.submit(
+                    self._search_content,
+                    path, query, exts, use_regex, case_sensitive, show_lines, compiled_rx, max_results * 2,
+                )
                 name_hits = fut_name.result()
-                content_hits = fut_content.result()
+                content_hits, line_hits = fut_content.result()
         except subprocess.TimeoutExpired:
             return {"error": "搜索超时（目录可能过大）"}
 
@@ -290,12 +422,18 @@ class FileToolsMixin:
         matches = [self._display(f) for f in merged[:max_results]]
         result = {
             "query": query,
+            "regex": use_regex,
             "path": self._display(path),
             "local_found": len(merged) > 0,
             "matches": matches,
             "total": len(merged),
             "truncated": len(merged) > max_results,
         }
+        if show_lines and line_hits:
+            result["lines"] = [
+                f"{self._display(fp)}:{lno}: {txt}"
+                for fp, lno, txt in line_hits[: max_results * 2]
+            ]
         # 本地未检索到脚本/文件时，自动联网检索相关结果（并在需要时打开首条结果）
         if not merged and fallback_web and hasattr(self, "_tool_search_web"):
             web_q = query
@@ -316,7 +454,7 @@ class FileToolsMixin:
         return (text or "").replace("\\", "\\\\").replace('"', '\\"')
 
     def _tool_spotlight_search(self, args):
-        """基于 macOS 原生 Spotlight (mdfind) 的毫秒级文件名/内容/扩展名/修改时间检索。"""
+        """基于 macOS 原生 Spotlight (mdfind) 的毫秒级检索，支持关键词/扩展名/修改天数及可选 Python 正则过滤。"""
         mdfind = shutil.which("mdfind")
         if not mdfind:
             return {"error": "系统缺少 mdfind（仅支持 macOS Spotlight），请改用 search_text"}
@@ -325,8 +463,18 @@ class FileToolsMixin:
         file_type = (args.get("file_type") or "").strip()
         name_only = bool(args.get("name_only", False))
         modified_days = args.get("modified_days")
-        if not query and not file_type and modified_days is None:
-            return {"error": "至少需要提供 query、file_type 或 modified_days 之一"}
+        regex_str = (args.get("regex") or "").strip()
+        case_sensitive = bool(args.get("case_sensitive", False))
+
+        compiled_rx = None
+        if regex_str:
+            try:
+                compiled_rx = re.compile(regex_str, 0 if case_sensitive else re.I)
+            except re.error as exc:
+                return {"error": f"正则表达式语法错误：{exc}"}
+
+        if not query and not file_type and modified_days is None and not regex_str:
+            return {"error": "至少需要提供 query、regex、file_type 或 modified_days 之一"}
 
         raw_scope = (args.get("path") or "").strip()
         if raw_scope in ("all", "/", "全盘"):
@@ -367,6 +515,9 @@ class FileToolsMixin:
             except (TypeError, ValueError):
                 return {"error": "modified_days 必须是非负整数"}
 
+        if not clauses:
+            clauses.append('kMDItemFSName == "*"')
+
         expr = " && ".join(clauses)
         cmd = [mdfind]
         if scope_dir:
@@ -389,6 +540,8 @@ class FileToolsMixin:
             p = line.strip()
             if not p or any(mk in p for mk in noise_markers):
                 continue
+            if compiled_rx is not None and not compiled_rx.search(os.path.basename(p)):
+                continue
             try:
                 real_p = os.path.realpath(p)
                 st = os.stat(real_p)
@@ -407,7 +560,7 @@ class FileToolsMixin:
             }
             for mt, sz, p in hits[:max_results]
         ]
-        return {
+        res = {
             "ok": True,
             "engine": "spotlight",
             "query": query,
@@ -416,6 +569,196 @@ class FileToolsMixin:
             "total": len(hits),
             "truncated": len(hits) > max_results,
         }
+        if regex_str:
+            res["regex"] = regex_str
+        return res
+
+    def _tool_regex_replace(self, args):
+        """安全的正则表达式批量替换工具：支持文本内容替换（mode='content'）或目录文件批量重命名（mode='rename'）。"""
+        pattern = args.get("pattern")
+        replacement = args.get("replacement")
+        if not isinstance(pattern, str) or not pattern:
+            return {"error": "pattern 不能为空"}
+        if not isinstance(replacement, str):
+            return {"error": "replacement 必须是字符串"}
+
+        mode = (args.get("mode") or "content").strip().lower()
+        if mode not in ("content", "rename"):
+            return {"error": "mode 仅支持 'content'（文本替换）或 'rename'（文件批量重命名）"}
+
+        case_sensitive = bool(args.get("case_sensitive", True if mode == "content" else False))
+        dry_run = bool(args.get("dry_run", False))
+        flags = 0 if case_sensitive else re.I
+        if mode == "content":
+            flags |= re.MULTILINE
+        try:
+            rx = re.compile(pattern, flags)
+        except re.error as exc:
+            return {"error": f"正则表达式语法错误：{exc}"}
+
+        target = self._resolve(args.get("path") or ".", must_exist=True, write=True)
+
+        if mode == "rename":
+            if not os.path.isdir(target):
+                return {"error": f"rename 模式需要指定目录路径：{args.get('path')}"}
+            try:
+                entries = sorted(os.listdir(target))
+            except OSError as exc:
+                return {"error": f"无法读取目录：{exc}"}
+
+            planned = []
+            seen_dst = set()
+            for name in entries:
+                if name.startswith("."):
+                    continue
+                src_p = os.path.join(target, name)
+                if os.path.islink(src_p):
+                    continue
+                try:
+                    new_name, count = rx.subn(replacement, name)
+                except re.error as exc:
+                    return {"error": f"替换模板语法错误：{exc}"}
+                if count == 0 or new_name == name:
+                    continue
+                if not new_name or "/" in new_name or new_name in (".", "..") or new_name.startswith("."):
+                    return {"error": f"生成了非法文件名：{name} → {new_name!r}"}
+                dst_p = os.path.join(target, new_name)
+                if dst_p in seen_dst:
+                    return {"error": f"批量重命名存在重名冲突：多个文件都将变为 {new_name}"}
+                seen_dst.add(dst_p)
+                planned.append((src_p, dst_p, name, new_name))
+
+            if not planned:
+                return {"ok": True, "changed": 0, "action": "没有匹配该正则的文件需要重命名"}
+
+            src_set = {s for s, _, _, _ in planned}
+            for _, dst_p, old_n, new_n in planned:
+                if os.path.exists(dst_p) and dst_p not in src_set:
+                    return {"error": f"目标文件已存在，已中止避免覆盖：{old_n} → {new_n}"}
+
+            preview = [f"{old_n} → {new_n}" for _, _, old_n, new_n in planned]
+            if dry_run:
+                return {
+                    "ok": True,
+                    "dry_run": True,
+                    "changed": len(planned),
+                    "preview": preview[:50],
+                }
+            steps = [f"正则批量重命名 {self._display(target)} 中 {len(planned)} 项："] + [
+                f"  {line}" for line in preview[:20]
+            ]
+            if len(preview) > 20:
+                steps.append(f"  ...（另 {len(preview) - 20} 项）")
+            if not self._ask(steps):
+                return {"error": "用户取消", "cancelled": True}
+
+            # 两阶段重命名避免 A→B、B→A 这类循环碰撞
+            temp_moves = []
+            stamp = _dt.datetime.now().strftime("%Y%m%d%H%M%S%f")
+            for idx, (src_p, dst_p, _, _) in enumerate(planned):
+                tmp_p = os.path.join(target, f".mac-agent-ren-{stamp}-{idx}")
+                os.rename(src_p, tmp_p)
+                temp_moves.append((tmp_p, dst_p))
+            for tmp_p, dst_p in temp_moves:
+                os.rename(tmp_p, dst_p)
+
+            result = {
+                "ok": True,
+                "mode": "rename",
+                "changed": len(planned),
+                "renamed": preview[:50],
+                "action": f"已按正则批量重命名 {len(planned)} 项",
+            }
+            self._audit("regex_replace", args, result, True)
+            return result
+
+        # mode == "content"
+        file_type = (args.get("file_type") or "").strip()
+        exts = {
+            e.strip().lstrip(".").lower()
+            for e in file_type.replace("，", ",").split(",")
+            if e.strip()
+        }
+        candidates = []
+        if os.path.isfile(target):
+            candidates.append(target)
+        elif os.path.isdir(target):
+            for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in _EXCLUDE_SET]
+                for fname in sorted(filenames):
+                    if fname.startswith("."):
+                        continue
+                    ext = os.path.splitext(fname)[1].lstrip(".").lower()
+                    if exts and ext not in exts:
+                        continue
+                    if not exts and ext not in TEXT_EXTS:
+                        continue
+                    full = os.path.join(dirpath, fname)
+                    if not os.path.islink(full):
+                        candidates.append(full)
+                    if len(candidates) >= 200:
+                        break
+                if len(candidates) >= 200:
+                    break
+
+        edits = []
+        total_subs = 0
+        for fpath in candidates:
+            try:
+                if os.path.getsize(fpath) > MAX_READ_BYTES:
+                    continue
+                with open(fpath, "rb") as fh:
+                    raw = fh.read()
+                if b"\x00" in raw[:8192]:
+                    continue
+                text = raw.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            try:
+                new_text, count = rx.subn(replacement, text)
+            except re.error as exc:
+                return {"error": f"替换模板语法错误：{exc}"}
+            if count > 0 and new_text != text:
+                if len(new_text) > MAX_WRITE_CHARS:
+                    return {"error": f"替换后文件超过长度限制：{self._display(fpath)}"}
+                edits.append((fpath, new_text, count))
+                total_subs += count
+
+        if not edits:
+            return {"ok": True, "files_changed": 0, "replacements": 0, "action": "未找到匹配的文本内容"}
+
+        summary = [f"{self._display(fp)}（{cnt} 处）" for fp, _, cnt in edits]
+        if dry_run:
+            return {
+                "ok": True,
+                "dry_run": True,
+                "files_changed": len(edits),
+                "replacements": total_subs,
+                "preview": summary[:30],
+            }
+
+        steps = [
+            f"正则替换 {pattern!r} → {replacement!r}（共 {len(edits)} 个文件，{total_subs} 处）："
+        ] + [f"  {s}" for s in summary[:15]]
+        if len(summary) > 15:
+            steps.append(f"  ...（另 {len(summary) - 15} 个文件）")
+        if not self._ask(steps):
+            return {"error": "用户取消", "cancelled": True}
+
+        for fpath, new_text, _ in edits:
+            with open(fpath, "w", encoding="utf-8") as fh:
+                fh.write(new_text)
+
+        result = {
+            "ok": True,
+            "mode": "content",
+            "files_changed": len(edits),
+            "replacements": total_subs,
+            "files": summary[:30],
+            "action": f"已完成正则替换：{len(edits)} 个文件共 {total_subs} 处",
+        }
+        self._audit("regex_replace", args, result, True)
+        return result
 
     def _tool_create_archive(self, args):
         files = args.get("files") or []
