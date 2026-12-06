@@ -1,5 +1,11 @@
 # Mac Agent
 
+[![Latest Release](https://img.shields.io/github/v/release/kadaberu/Mac_agent?sort=semver)](https://github.com/kadaberu/Mac_agent/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-macOS-black?logo=apple)](https://github.com/kadaberu/Mac_agent)
+[![Python](https://img.shields.io/badge/python-3.9%2B-blue?logo=python&logoColor=white)](https://www.python.org)
+[![Dependencies](https://img.shields.io/badge/pip%20dependencies-0-brightgreen)](#highlights)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+
 A privacy-first, modular local AI assistant for macOS, controlled from the terminal in natural language.
 
 Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) with zero external pip dependencies (Python 3 standard library + vendored `pypdf` + native macOS frameworks). It can organize files, search your Mac in milliseconds via Spotlight, read PDF/Word/RTF/PowerPoint/Excel documents, run offline Apple Vision OCR on images and scanned PDFs, convert PPT/Word/RTF/HTML to vector PDF without LibreOffice, merge/split PDFs, fuzzy-resolve and open any website, control macOS apps, fetch clean web content, and look up video channels — **all with local model inference so your private files never leave your machine.**
@@ -14,6 +20,20 @@ Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) wi
 - **Low-latency optimizations** — bilingual (English + Chinese) zero-LLM fast-path (~20 ms for simple `open`/`close`/bookmarks/clipboard), 16 surgical intent-based tool groups (~60–70% fewer prompt tokens), streaming chat output, `keep_alive` model residency, parallel `os.scandir` + `rg`, parallel proxy probing, and a 120 s TTL cache.
 - **Anti-hallucination guardrails** — detects and corrects fabricated JSON, fake image links, unverified completion claims, system-directory read refusals, and half-finished multi-step plans.
 - **Safe by default** — every write/modify action shows a plan and waits for `y`, deletions move to Trash (`~/.Trash`), every mutation is recorded in `~/.local-file-agent/audit.log`, and arbitrary shell execution is never exposed.
+
+## How It Works
+
+```mermaid
+flowchart LR
+    U["User Prompt (EN / ZH)"] --> FP{"Fast-Path Match?"}
+    FP -- "Yes (~15–20 ms)" --> EXEC["Direct Execution (URL / App / Bookmarks / Clipboard)"]
+    FP -- "No" --> RT{"Intent Router"}
+    RT -- "Pure Chat" --> CHAT["Streaming Local Ollama Reply"]
+    RT -- "Task / Tool" --> GRP["Surgical Tool Subset (16 Groups / 36 Tools)"]
+    GRP --> LLM["Local Ollama Inference + Anti-Hallucination Guards"]
+    LLM --> RO["Read-Only Tools (Parallel)"]
+    LLM --> WR["Write / Mutate Tools (Plan + y Confirm + Audit Log)"]
+```
 
 ## Project Structure
 
@@ -63,13 +83,15 @@ Mac_agent/
 
 ## Installation
 
+Clone the repository (or download an archive from [Releases](https://github.com/kadaberu/Mac_agent/releases/latest)) and run `install.sh`:
+
 ```zsh
 git clone https://github.com/kadaberu/Mac_agent.git
 cd Mac_agent
 ./install.sh
 ```
 
-`install.sh` installs the package cleanly into `~/.local/share/agent` and installs two commands into `~/.local/bin` (or `~/bin`): `agent` and `run`. If Ollama is not running when you start `agent`, it is launched automatically.
+`install.sh` installs the package cleanly into `~/.local/share/agent` and installs two commands into `~/.local/bin` (or `~/bin`): `agent` and `run`. Make sure [Ollama](https://ollama.com) is installed and the model is pulled (`ollama pull qwen2.5:7b-instruct-q4_K_M`); if Ollama is not running when you start `agent`, it is launched automatically.
 
 ## Quick Start
 
@@ -157,7 +179,7 @@ Configure via environment variables:
 ## Security Model
 
 - **Reads**: Allowed anywhere on disk (including `/etc` or system paths); file contents are only sent to your local Ollama model.
-- **Writes** (`write_file`, `move_file`, `copy_file` destination, `delete_file`, `convert_file`, `process_image`, archive/backup outputs): Strictly confined to `--root` and your home directory (`~/`).
+- **Writes** (`write_file`, `move_file`, `copy_file` destination, `delete_file`, `regex_replace`, `convert_file`, `pdf_tools` output, `process_image`, archive/backup outputs): Strictly confined to `--root` and your home directory (`~/`).
 - **Interactive Confirmation**: Every file/directory mutation prints a plan and requires explicit `y` confirmation.
 - **Trash-only Deletion**: `delete_file` moves targets into `~/.Trash` (with timestamp disambiguation on collision) and never permanently removes files.
 - **Full Audit Trail**: All mutations and browser/app actions are appended to `~/.local-file-agent/audit.log`.
