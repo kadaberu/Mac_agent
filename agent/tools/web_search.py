@@ -804,9 +804,16 @@ class WebSearchMixin:
                     for v in videos
                 ]
         elif site in ("youtube", "油管"):
-            videos, _ = self._ytdlp_search("ytsearch", 6, raw_query)
+            videos = None
+            if shutil.which("yt-dlp"):
+                videos, _ = self._ytdlp_search("ytsearch", 6, raw_query)
             if videos:
                 engine_used = "yt-dlp"
+            else:
+                videos = self._yt_web_search(raw_query, 6)
+                if videos:
+                    engine_used = "youtube_web"
+            if videos:
                 results = [
                     {
                         "title": v["title"],

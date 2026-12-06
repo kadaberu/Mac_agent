@@ -206,6 +206,60 @@ class VideoToolsMixin:
                 return None, (proc.stderr or proc.stdout or "")[-300:]
         return None, "没有搜到结果（站点可能反爬，稍后重试，或改用 search_web 检索）"
 
+    def _yt_web_search(self, query, count=6, sort=""):
+        """零依赖 YouTube 原生检索（无需安装 yt-dlp）：直接解析 YouTube 搜索页，失败时回退 Brave。"""
+        url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query)
+        if sort == "views":
+            url += "&sp=CAMSAhAB"
+        elif sort == "newest":
+            url += "&sp=CAISAhAB"
+        raw = self._fetch_html(url, timeout=12)
+        entries = []
+        seen = set()
+        if raw:
+            for chunk in re.split(r'"videoRenderer":\{', raw)[1:]:
+                vid_m = re.match(r'"videoId":"([A-Za-z0-9_-]{11})"', chunk)
+                if not vid_m:
+                    continue
+                vid = vid_m.group(1)
+                if vid in seen:
+                    continue
+                head = chunk[:2400]
+                t_m = re.search(r'"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', head)
+                if not t_m:
+                    continue
+                try:
+                    title = json.loads('"' + t_m.group(1) + '"')
+                except json.JSONDecodeError:
+                    title = t_m.group(1)
+                vc_m = re.search(r'"viewCountText":\{"simpleText":"([^"]+)"', head)
+                view_count = None
+                if vc_m:
+                    digits = re.sub(r"[^\d]", "", vc_m.group(1))
+                    if digits.isdigit():
+                        view_count = int(digits)
+                seen.add(vid)
+                entries.append({
+                    "title": title or "无标题",
+                    "url": self._add_youtube_autoplay(f"https://www.youtube.com/watch?v={vid}"),
+                    "view_count": view_count,
+                })
+                if len(entries) >= count:
+                    break
+        if not entries and hasattr(self, "_search_brave"):
+            for it in self._search_brave(f"site:youtube.com/watch {query}", limit=count * 2):
+                u = it.get("url") or ""
+                if "youtube.com/watch" in u and u not in seen:
+                    seen.add(u)
+                    entries.append({
+                        "title": it.get("title") or "无标题",
+                        "url": self._add_youtube_autoplay(u),
+                        "view_count": None,
+                    })
+                    if len(entries) >= count:
+                        break
+        return entries
+
     def _tool_search_video(self, args):
         site = self._normalize_site(args.get("site") or "")
         query = (args.get("query") or "").strip()
@@ -224,14 +278,22 @@ class VideoToolsMixin:
             return {"error": "搜索关键词不能为空"}
         if site in ("youtube", "油管"):
             count = max(index, 5)
-            if sort == "views":
-                results, err = self._ytdlp_search("ytsearch", max(index, 10), query, full_only=True)
+            results, err = None, ""
+            if shutil.which("yt-dlp"):
+                if sort == "views":
+                    results, err = self._ytdlp_search("ytsearch", max(index, 10), query, full_only=True)
+                    if results:
+                        results = sorted(results, key=lambda e: e.get("view_count") or 0, reverse=True)
+                elif sort == "newest":
+                    results, err = self._ytdlp_search("ytsearchdate", count, query)
+                else:
+                    results, err = self._ytdlp_search("ytsearch", count, query)
+            if not results:
+                results = self._yt_web_search(query, count, sort=sort)
                 if results:
-                    results = sorted(results, key=lambda e: e.get("view_count") or 0, reverse=True)
-            elif sort == "newest":
-                results, err = self._ytdlp_search("ytsearchdate", count, query)
-            else:
-                results, err = self._ytdlp_search("ytsearch", count, query)
+                    err = ""
+                elif not err:
+                    err = "未在 YouTube 搜到相关视频，请稍后重试或换个关键词"
         elif site in ("bilibili", "b站", "哔哩哔哩"):
             count = max(index, 5)
             order = {"views": "click", "newest": "pubdate"}.get(sort, "")

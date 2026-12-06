@@ -60,7 +60,7 @@ Mac_agent/
 │       ├── web_search.py    # Brave/Bing/DDG search, anti-poison filter, instant answers, JS fetch, download_file
 │       └── video.py         # YouTube & Bilibili video search, creator lookup, media metadata
 ├── tests/
-│   └── test_agent.py        # 45 stdlib unittest regression tests
+│   └── test_agent.py        # 46 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
 ├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper
@@ -78,8 +78,8 @@ Mac_agent/
   ollama pull qwen2.5:7b-instruct-q4_K_M
   ```
 
-- Optional (for extra capabilities):
-  - `yt-dlp` for video search & channel inspection (`brew install yt-dlp` or `pip3 install --user yt-dlp`)
+- Optional (for extra capabilities — not required, everything works without them):
+  - `yt-dlp` for richer YouTube channel/video metadata (`brew install yt-dlp`; native YouTube search works out of the box without it)
   - Xcode Command Line Tools (`xcode-select --install`) for cached native Swift PDF/OCR helpers (included on most developer Macs)
   - `ripgrep` (`rg`) for faster local full-text search (falls back to `grep` automatically)
   - [LibreOffice](https://www.libreoffice.org) only needed as optional fallback for rare reverse pairs like `pdf → docx`

@@ -1043,6 +1043,22 @@ class TestCoreAndFileSafety(unittest.TestCase):
         # If the user explicitly asked for links, allow link lists
         self.assertFalse(self.a._looks_link_dump(lazy_reply, ["search_web"], "给我几个东京天气网站的链接"))
 
+    def test_youtube_search_works_without_ytdlp(self):
+        fake_yt_html = (
+            'var ytInitialData = {"contents":{"videoRenderer":{"videoId":"rfscVS0vtbw",'
+            '"title":{"runs":[{"text":"Learn Python - Full Course"}]},'
+            '"viewCountText":{"simpleText":"45,123,456 views"}}}};'
+        )
+        with patch("shutil.which", return_value=None), \
+             patch.object(self.a, "_fetch_html", return_value=fake_yt_html), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")) as mock_open:
+            res = self.a.execute_tool("search_video", {"site": "youtube", "query": "python tutorial", "sort": "views"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["opened"]["title"], "Learn Python - Full Course")
+        self.assertEqual(res["opened"]["view_count"], 45123456)
+        self.assertIn("watch?v=rfscVS0vtbw", res["opened"]["url"])
+        mock_open.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
