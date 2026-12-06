@@ -137,12 +137,14 @@ TOOL_INTENT_RE = re.compile(
     r"扫描|读取|阅读|查看|创建|新建|写入|保存|移动|移到|复制|删除|整理|打包|解压|转换|转化|转成|转为|备份|"
     r"合并|拆分|提取|识别|ocr|spotlight|mdfind|全盘|课件|表格|幻灯片|扫描件|正则|匹配|替换|批量|"
     r"标签页|当前页|当前网页|浏览历史|访问历史|历史记录|重复标签|切换标签|"
+    r"天气|气温|几度|预报|下雨|台风|空气质量|新闻|热搜|头条|汇率|股价|股票|金价|油价|比分|赛程|最新|"
     r"搜索|检索|搜一下|搜|查找|找一下|找个|找一个|查一下|查查|查询|剪贴板|记住|收藏|书签|重命名|关闭|打开|访问|上网|联网|"
     r"桌面|下载|文档|图片|影片|文件|目录|文件夹|脚本|代码|网页|网站|官网|网址|链接|浏览器|视频|频道|博主|UP主|主页|首页|空间|"
     r"百度|必应|谷歌|知乎|微博|抖音|淘宝|京东|油管|b站|p站|"
     r"google|bing|baidu|duckduckgo|youtube|bilibili|github|zhihu|weibo|pixiv|twitter|reddit|deepseek|chatgpt|steam|"
     r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai|py|sh|js|ts|md|txt|pdf|docx|doc|rtf|ppt|pptx|xlsx|html|zip|png|jpg|jpeg|heic)\b|"
     r"scan|read|write|create|move|copy|delete|search|find|open|close|quit|launch|visit|convert|backup|archive|"
+    r"weather|forecast|news|stock|price|exchange\s+rate|latest|download|"
     r"regex|regexp|replace|match|merge|split|extract|slide|excel|spreadsheet|bookmark|clipboard|remember|rename|"
     r"tabs?|history|safari|current\s+(?:tab|page)|file|folder|directory|script|fetch|lookup|website|url|link",
     re.I,
@@ -207,10 +209,11 @@ TOOL_GROUP_RE = {
     "memory": re.compile(r"记住|记一下|偏好|以后记得|remember", re.I),
     "web_search": re.compile(
         r"网页|网站|官网|浏览器|上网|联网|检索|搜索|搜一下|搜|查一下|查查|查询|访问|脚本|找一下|找个|找一个|"
+        r"天气|气温|几度|预报|下雨|台风|空气质量|新闻|热搜|头条|汇率|股价|股票|金价|油价|比分|赛程|最新|"
         r"网址|链接|打开|百度|必应|谷歌|知乎|微博|抖音|淘宝|京东|github|google|bing|baidu|duckduckgo|"
         r"zhihu|weibo|pixiv|twitter|reddit|deepseek|chatgpt|steam|"
         r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai)\b|"
-        r"search|open|fetch|website|url|link",
+        r"search|open|fetch|website|url|link|weather|forecast|news|stock|price|latest",
         re.I,
     ),
     "download": re.compile(r"下载|下到本地|保存到桌面|保存到下载|download", re.I),

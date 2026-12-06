@@ -59,7 +59,7 @@ Mac_agent/
 │       ├── web_search.py    # Fuzzy site resolver, search_web (filters + fetch_top), fetch_web (JS fallback + links), download_file
 │       └── video.py         # YouTube & Bilibili video search, creator lookup, media metadata
 ├── tests/
-│   └── test_agent.py        # 39 stdlib unittest regression tests
+│   └── test_agent.py        # 40 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
 ├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper

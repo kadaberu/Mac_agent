@@ -298,6 +298,12 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
 
         return None
 
+    @staticmethod
+    def _fallback_core_tools():
+        """兜底精简工具集（6 个高频核心工具），防止 7B 小模型一次塞入 40 个工具导致注意力崩坏。"""
+        core_names = set(TOOL_GROUPS["web_search"]) | set(TOOL_GROUPS["file_read"])
+        return [t for t in TOOLS if t["function"]["name"] in core_names]
+
     def _ensure_web_tools(self, tools):
         """确保 search_web / fetch_web / open_url 在当前工具集中（用于本地未找到时的联网回退）。"""
         if tools is None:
@@ -355,7 +361,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         last_calls = []
         self._failed_lookups = set()
         want_open = bool(re.search(r"打开|跳转|访问|open", user_text, re.I))
-        tools = None if chat_turn else (self._select_tools(user_text) or TOOLS)
+        tools = None if chat_turn else (self._select_tools(user_text) or self._fallback_core_tools())
 
         for _round in range(MAX_TOOL_ROUNDS):
             msgs = self.messages
@@ -405,10 +411,8 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                 if chat_turn:
                     if "TOOL_NEEDED" in content:
                         chat_turn = False
-                        tools = self._select_tools(user_text) or TOOLS
-                        self.messages.append(
-                            {"role": "assistant", "content": content.replace("TOOL_NEEDED", "").strip()}
-                        )
+                        tools = self._select_tools(user_text) or self._fallback_core_tools()
+                        # 不向历史追加空的 assistant 消息，避免打乱 user/assistant 轮次
                         continue
                     if streamed_any[0]:
                         sys.stdout.write("\n")

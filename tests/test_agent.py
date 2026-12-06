@@ -838,6 +838,34 @@ class TestCoreAndFileSafety(unittest.TestCase):
         })
         self.assertIn("不可修改", bad["error"])
 
+    def test_realtime_weather_routing_and_lean_tool_needed_escalation(self):
+        # Realtime weather query routes straight to web_search (3 tools, not 40!)
+        self.assertFalse(self.a._is_chat_turn("今天东京的天气怎么样"))
+        sel = self.a._select_tools("今天东京的天气怎么样")
+        names = {t["function"]["name"] for t in sel}
+        self.assertIn("search_web", names)
+        self.assertNotIn("remember", names)
+        self.assertLessEqual(len(names), 6)
+
+        # When a pure chat turn escalates via TOOL_NEEDED, it loads lean 6-tool set (not all 40)
+        # and does not inject an empty assistant message
+        seen_tool_counts = []
+        responses = [
+            {"message": {"content": "TOOL_NEEDED"}},
+            {"message": {"content": "这是查到的结果。"}},
+        ]
+        def fake_chat(msgs, tools=None, stream_cb=None):
+            seen_tool_counts.append(len(tools) if tools else 0)
+            # Ensure no empty assistant message was injected before re-querying
+            self.assertFalse(any(m.get("role") == "assistant" and not m.get("content") and not m.get("tool_calls") for m in msgs))
+            return responses.pop(0)
+
+        with patch.object(self.a, "_chat", side_effect=fake_chat):
+            reply = self.a.run_turn("帮我算个特别奇怪的东西")
+        self.assertEqual(reply, "这是查到的结果。")
+        self.assertEqual(seen_tool_counts[0], 0)
+        self.assertLessEqual(seen_tool_counts[1], 6)
+
 
 if __name__ == "__main__":
     unittest.main()
