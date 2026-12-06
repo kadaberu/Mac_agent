@@ -116,7 +116,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             "2. 路径：桌面/下载/文档/图片/影片自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
             "3. 本地检索与联网回退：目录内检索用 search_text（支持 regex=true 正则匹配文件名与正文、show_lines=true 返回命中行；非正则且本地未找到会自动联网回退）；跨目录/按最近修改天数秒搜本机文件用 spotlight_search（支持 regex 二次过滤）；批量正则替换文本或批量正则重命名文件用 regex_replace。\n"
             "4. 文档与 PDF：PDF/Word/RTF/PPT/Excel 分别用 read_pdf（扫描件自动离线 Vision OCR）/ read_word / read_rtf / read_slides / read_excel；图片文字识别用 ocr_image；格式转换（含 PPT/Word/HTML 转 PDF）用 convert_file（零 LibreOffice 依赖）；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
-            "5. 网页与 Safari：search_web 返回真实结果（除非用户明确要求指定网站或时间范围，否则不要填写 site_filter/freshness；支持 fetch_top 并发读正文、regex 过滤与完整 URL 直达）；fetch_web 抓正文（JS 页自动 WebKit 兜底，支持 url='current'、extract_links、regex）；download_file 安全下载网络文件；browser_tabs / browser_history 控制 Safari 与历史；书签支持增查开删。\n"
+            "5. 网页与 Safari：search_web 返回真实结果（含 instant_answer 实时直出数据如天气/汇率/股价/指数/金价/加密货币/世界时间；除非用户明确指定网站或时间，否则不填 site_filter/freshness）。回答搜索问题时必须直接从 instant_answer、snippet 和 page_excerpts 中给出明确数值与结论，严禁只列一堆“查看详情”网址让用户自己点；fetch_web 抓正文（JS 页自动 WebKit 兜底，支持 url='current'、extract_links、regex）；download_file 安全下载；browser_tabs / browser_history 控制 Safari 与历史；书签支持增查开删。\n"
             "6. 视频与创作者：播视频用 search_video（支持 sort='播放量'/'最新'）；查中文博主主页先用 lookup_creator 拿真实句柄/UID，禁止硬拼 youtube.com/@中文 或 space.bilibili.com/中文。\n"
             "7. 按需加载：若所需工具尚未挂载，先调用 load_tools(pack)（files/documents/safari/web/video/system）动态加载后再执行；多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English）。\n"
         )
@@ -465,6 +465,11 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                     ("incomplete", self._looks_incomplete, (
                         "警告：你刚才只描述了接下来要做什么，但没有调用工具就结束了。"
                         "请继续调用真实工具完成剩余操作，全部完成后再总结。"
+                    )),
+                    ("link_dump", lambda c: self._looks_link_dump(c, evidence_tools, user_text), (
+                        "警告：你刚才只给用户列了一堆网址链接，没有直接回答核心问题！"
+                        "请立即根据工具返回的 instant_answer、snippet 或 page_excerpts 直接写出具体数值、温度、汇率、股价或事实结论（最多附 1~2 个参考链接）；"
+                        "若现有摘要仍缺少具体数据，请先调用 fetch_web 抓取具体页面正文后再回答。"
                     )),
                 ]
 

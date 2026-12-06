@@ -923,8 +923,10 @@ class TestCoreAndFileSafety(unittest.TestCase):
                 return []
             return [{"title": "100 SGD to HKD", "url": "https://fx.example.com/sgd-hkd", "snippet": "100 SGD = 580 HKD"}]
 
-        with patch.object(self.a, "_search_bing", side_effect=fake_search_bing), \
+        with patch.object(self.a, "_search_brave", return_value=[]), \
+             patch.object(self.a, "_search_bing", side_effect=fake_search_bing), \
              patch.object(self.a, "_search_duckduckgo", return_value=[]), \
+             patch.object(self.a, "_try_instant_answer", return_value=None), \
              patch.object(self.a, "_open_url_in_browser", side_effect=AssertionError("Should not fall back to browser")):
             res = self.a.execute_tool("search_web", {
                 "query": "100新加坡元兑换港币",
@@ -944,6 +946,102 @@ class TestCoreAndFileSafety(unittest.TestCase):
                 ("100新加坡元兑换港币", ""),
             ],
         )
+
+    def test_brave_parser_and_bing_poison_filter(self):
+        brave_html = (
+            '<div class="snippet" data-type="web">'
+            '<cite class="snippet-url">https:// docs.python.org › 3 › library › asyncio.html</cite>'
+            '<div class="title search-snippet-title">asyncio — Python Docs</div>'
+            '<div class="generic-snippet"><div class="content">Write concurrent code using async/await.</div></div>'
+            '</div>'
+        )
+        with patch.object(self.a, "_fetch_html", return_value=brave_html):
+            res = self.a._search_brave("site:docs.python.org asyncio")
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["url"], "https://docs.python.org/3/library/asyncio.html")
+        self.assertIn("concurrent code", res[0]["snippet"])
+
+        # Bing poison filter must drop unrelated results for currency queries
+        poisoned = [
+            {"title": "快递100-查快递", "url": "https://www.kuaidi100.com/", "snippet": "查快递寄快递"},
+            {"title": "The 100 (TV Series)", "url": "https://www.imdb.com/title/tt2661044/", "snippet": "TV drama"},
+        ]
+        self.assertFalse(self.a._bing_results_relevant(poisoned, "100新加坡元兑换港币"))
+        good = [{"title": "东京天气预报", "url": "https://weatheo.com/tokyo", "snippet": "东京今日气温 15°C"}]
+        self.assertTrue(self.a._bing_results_relevant(good, "东京天气"))
+
+    def test_instant_answers_weather_fx_stocks_gold_crypto_time(self):
+        from agent.tools.instant_data import fetch_instant_answer
+
+        def fake_fetch(url, **kwargs):
+            if "open.er-api.com/v6/latest/SGD" in url:
+                return json.dumps({"rates": {"HKD": 6.115}, "time_last_update_utc": "Sun, 06 Dec 2026 00:00:01 +0000"})
+            if "open.er-api.com/v6/latest/USD" in url:
+                return json.dumps({"rates": {"CNY": 7.25}})
+            if "gold-api.com/price/XAU" in url:
+                return json.dumps({"price": 3110.34768, "updatedAt": "2026-12-06T16:00:00Z"})
+            if "coingecko.com" in url:
+                return json.dumps({"bitcoin": {"usd": 95000, "cny": 688750, "usd_24h_change": 3.25}})
+            if "smartbox.gtimg.cn" in url:
+                return 'v_hint="sz~002352~\\u987a\\u4e30\\u63a7\\u80a1~sfkg~GP-A"'
+            if "qt.gtimg.cn/q=usNVDA" in url:
+                fields = [""] * 40
+                fields[1], fields[2], fields[3], fields[4], fields[5] = "英伟达", "NVDA.OQ", "138.81", "150.57", "140.05"
+                fields[30], fields[31], fields[32], fields[33], fields[34] = "2026-12-04 16:00:01", "-11.76", "-7.81", "141.18", "136.51"
+                return 'v_usNVDA="' + "~".join(fields) + '";'
+            if "qt.gtimg.cn/q=sz002352" in url:
+                fields = [""] * 40
+                fields[1], fields[2], fields[3], fields[4], fields[5] = "顺丰控股", "002352", "42.50", "41.00", "41.20"
+                fields[30], fields[31], fields[32], fields[33], fields[34] = "20261204150000", "1.50", "3.66", "43.00", "41.10"
+                return 'v_sz002352="' + "~".join(fields) + '";'
+            if "wttr.in/" in url:
+                return json.dumps({
+                    "current_condition": [{"temp_C": "13", "FeelsLikeC": "12", "humidity": "85", "windspeedKmph": "14", "lang_zh": [{"value": "小雨"}]}],
+                    "nearest_area": [{"areaName": [{"value": "Tokyo"}], "country": [{"value": "Japan"}]}],
+                    "weather": [{"mintempC": "10", "maxtempC": "16"}, {"mintempC": "9", "maxtempC": "15"}],
+                })
+            return None
+
+        t_ans = fetch_instant_answer("纽约现在几点", fake_fetch)
+        self.assertIn("America/New_York", t_ans)
+
+        fx_ans = fetch_instant_answer("100新加坡元现在可以兑换多少港币", fake_fetch)
+        self.assertIn("611.50 HKD", fx_ans)
+
+        g_ans = fetch_instant_answer("今天国际金价多少", fake_fetch)
+        self.assertIn("$3,110.35", g_ans)
+        self.assertIn("¥725.00 元/克", g_ans)
+
+        c_ans = fetch_instant_answer("比特币现在价格是多少", fake_fetch)
+        self.assertIn("$95,000.00", c_ans)
+        self.assertIn("+3.25%", c_ans)
+
+        s_ans = fetch_instant_answer("英伟达股价现在多少", fake_fetch)
+        self.assertIn("英伟达", s_ans)
+        self.assertIn("138.81 USD", s_ans)
+
+        s2_ans = fetch_instant_answer("顺丰控股股价多少", fake_fetch)
+        self.assertIn("顺丰控股", s2_ans)
+        self.assertIn("42.50 CNY", s2_ans)
+
+        w_ans = fetch_instant_answer("现在东京掉天气怎么样", fake_fetch)
+        self.assertIn("13°C", w_ans)
+        self.assertIn("小雨", w_ans)
+
+    def test_link_dump_guard_blocks_lazy_url_list_and_allows_real_answers(self):
+        lazy_reply = (
+            "根据查询结果，以下是东京的天气预报信息：\n"
+            "1. **AccuWeather**: [查看当前条件](https://www.accuweather.com/zh/jp/tokyo)\n"
+            "2. **Ventusky**: [查看14天预报](https://www.ventusky.com/zh/tokyo)\n"
+            "3. **中国天气网**: [查看10天预报](https://www.weather.com.cn/weather/103010100.shtml)\n"
+            "4. **WeatherNews**: [查看东京天气](https://weathernews.jp/onebox/tenki/tokyo/)\n"
+        )
+        self.assertTrue(self.a._looks_link_dump(lazy_reply, ["search_web"], "现在东京天气怎么样"))
+        # Real answer containing actual temperature must pass
+        good_reply = "东京当前气温 13°C，小雨，今日 10°C ~ 16°C。参考：[AccuWeather](https://www.accuweather.com/zh/jp/tokyo)"
+        self.assertFalse(self.a._looks_link_dump(good_reply, ["search_web"], "现在东京天气怎么样"))
+        # If the user explicitly asked for links, allow link lists
+        self.assertFalse(self.a._looks_link_dump(lazy_reply, ["search_web"], "给我几个东京天气网站的链接"))
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from ..config import (
     WEB_CACHE_TTL,
 )
 from .browser import is_current_page_ref
+from .instant_data import fetch_instant_answer
 from .macos_native import native_render_webpage
 
 _MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024  # 200 MB
@@ -579,6 +580,29 @@ class WebSearchMixin:
             return True
         return False
 
+    @staticmethod
+    def _bing_results_relevant(results, query):
+        """校验 Bing 返回结果是否与查询词相关，过滤 Bing 对无 Cookie 请求的静默截词投毒结果。"""
+        if not results:
+            return False
+        q_clean = re.sub(r"\bsite:\S+", " ", query or "", flags=re.I)
+        stop_en = {"to", "in", "of", "on", "at", "for", "the", "and", "or", "is", "are", "vs", "by", "from", "how", "what"}
+        tokens = [w.lower() for w in re.findall(r"[a-zA-Z]{2,}", q_clean) if w.lower() not in stop_en]
+        cjk_chunks = re.findall(r"[\u4e00-\u9fff]{2,}", q_clean)
+        stop_zh = {"现在", "今天", "今日", "可以", "多少", "怎么", "什么", "一下", "查询", "请问", "帮我", "当前", "目前"}
+        for chunk in cjk_chunks:
+            for i in range(len(chunk) - 1):
+                bg = chunk[i:i + 2]
+                if bg not in stop_zh:
+                    tokens.append(bg)
+        if not tokens:
+            return True
+        hay = " ".join(
+            f"{r.get('title', '')} {r.get('snippet', '')} {r.get('url', '')}"
+            for r in results[:5]
+        ).lower()
+        return any(tok in hay for tok in tokens)
+
     def _search_bing(self, query, use_cn=False, limit=8, freshness=""):
         if use_cn:
             url = "https://cn.bing.com/search?q=" + urllib.parse.quote(query)
@@ -609,6 +633,65 @@ class WebSearchMixin:
                 results.append({"title": title, "url": target_url, "snippet": snippet[:220]})
                 if len(results) >= limit:
                     break
+        if results and not self._bing_results_relevant(results, query):
+            return []
+        return results
+
+    @staticmethod
+    def _brave_cite_to_url(cite_html):
+        txt = re.sub(r"<[^>]+>", " ", cite_html or "")
+        txt = _html.unescape(txt)
+        txt = re.sub(r"\s+", " ", txt).strip()
+        if not txt:
+            return ""
+        txt = re.sub(r"^(https?://)\s+", r"\1", txt, flags=re.I)
+        if not re.match(r"^https?://", txt, re.I):
+            txt = "https://" + txt
+        parts = [p.strip() for p in re.split(r"\s*[›»]\s*", txt) if p.strip()]
+        if not parts:
+            return ""
+        base = parts[0].replace(" ", "")
+        rest = []
+        for seg in parts[1:]:
+            if "..." in seg or "…" in seg:
+                break
+            rest.append(seg.replace(" ", ""))
+        url = base + ("/" + "/".join(rest) if rest else "")
+        return url if re.match(r"^https?://[^\s]+$", url) else ""
+
+    def _search_brave(self, query, limit=8, freshness=""):
+        url = "https://search.brave.com/search?q=" + urllib.parse.quote_plus(query)
+        tf = {"day": "pd", "week": "pw", "month": "pm", "year": "py"}.get(freshness)
+        if tf:
+            url += f"&tf={tf}"
+        raw = self._fetch_html(url, timeout=12)
+        if not raw or 'data-type="web"' not in raw:
+            return []
+        results = []
+        seen = set()
+        for block in re.split(r'data-type="web"', raw)[1:]:
+            t_m = re.search(r'search-snippet-title[^>]*>(.*?)</div>', block, re.S)
+            if not t_m:
+                continue
+            title = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", t_m.group(1)))).strip()
+            if not title:
+                continue
+            u_m = re.search(r'<a[^>]+href="(https?://[^"]+)"', block)
+            target_url = _html.unescape(u_m.group(1)) if u_m else ""
+            if not target_url:
+                c_m = re.search(r"<cite[^>]*>(.*?)</cite>", block, re.S)
+                target_url = self._brave_cite_to_url(c_m.group(1)) if c_m else ""
+            if not target_url.startswith("http") or target_url in seen:
+                continue
+            s_m = (
+                re.search(r'generic-snippet.*?<div class="content[^>]*>(.*?)</div>', block, re.S)
+                or re.search(r'class="[^"]*snippet-description[^"]*"[^>]*>(.*?)</(?:div|p)>', block, re.S)
+            )
+            snippet = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", s_m.group(1)))).strip() if s_m else ""
+            seen.add(target_url)
+            results.append({"title": title, "url": target_url, "snippet": snippet[:260]})
+            if len(results) >= limit:
+                break
         return results
 
     def _search_duckduckgo(self, query, limit=8, freshness=""):
@@ -688,7 +771,7 @@ class WebSearchMixin:
             return None
         res = self._tool_fetch_web({"url": url, "render_js": False})
         text = (res.get("content") or "").strip()
-        if not text:
+        if len(text) < 80:
             return None
         return {
             "title": item.get("title") or url,
@@ -696,8 +779,11 @@ class WebSearchMixin:
             "content": text[:max_chars],
         }
 
+    def _try_instant_answer(self, query):
+        return fetch_instant_answer(query, self._fetch_html)
+
     def _run_search_engines(self, site, effective_query, raw_query, freshness):
-        """执行单次搜索引擎查询（带内存 TTL 缓存与双引擎并发竞速）。"""
+        """执行单次搜索引擎查询（带内存 TTL 缓存与双引擎并发竞速：Brave + Bing + DuckDuckGo）。"""
         cache_key = (site, effective_query.casefold(), freshness)
         now = time.monotonic()
         cached = self._search_cache.get(cache_key)
@@ -733,11 +819,20 @@ class WebSearchMixin:
             if site == "duckduckgo":
                 order = [
                     ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
+                    ("brave", lambda: self._search_brave(effective_query, freshness=freshness)),
                     ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
+                    ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
+                ]
+            elif site == "brave":
+                order = [
+                    ("brave", lambda: self._search_brave(effective_query, freshness=freshness)),
+                    ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
+                    ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
                     ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
                 ]
             else:
                 order = [
+                    ("brave", lambda: self._search_brave(effective_query, freshness=freshness)),
                     ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
                     ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
                     ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
@@ -805,7 +900,21 @@ class WebSearchMixin:
         effective_freshness = freshness
         effective_site_filter = site_filter
         relaxed = []
-        engine_used, results = self._run_search_engines(site, effective_query, query, effective_freshness)
+        instant_answer = None
+        is_media_site = site in ("bilibili", "b站", "哔哩哔哩", "youtube", "油管")
+
+        # 实时直出数据（天气/汇率/股价/指数/黄金/加密货币/世界时间）与网页搜索并发执行，零额外延迟
+        if not is_media_site and not effective_site_filter and compiled_rx is None:
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                ia_fut = ex.submit(self._try_instant_answer, query)
+                web_fut = ex.submit(self._run_search_engines, site, effective_query, query, effective_freshness)
+                engine_used, results = web_fut.result()
+                try:
+                    instant_answer = ia_fut.result()
+                except Exception:
+                    instant_answer = None
+        else:
+            engine_used, results = self._run_search_engines(site, effective_query, query, effective_freshness)
 
         # 渐进式自动放宽：若过严的 freshness 或 site_filter 导致 0 结果，自动逐级放宽重试
         if not results and effective_freshness:
@@ -820,6 +929,8 @@ class WebSearchMixin:
                 effective_site_filter = ""
                 effective_query = stripped_q
                 engine_used, results = self._run_search_engines(site, effective_query, stripped_q, "")
+                if not instant_answer and not is_media_site and compiled_rx is None:
+                    instant_answer = self._try_instant_answer(stripped_q)
 
         template = SEARCH_URLS.get(site) or SEARCH_URLS["bing"]
         search_url = template.format(urllib.parse.quote(effective_query))
@@ -831,13 +942,19 @@ class WebSearchMixin:
                 if compiled_rx.search(f"{it.get('title', '')} {it.get('url', '')} {it.get('snippet', '')}")
             ]
 
+        if instant_answer and len(results) > 4:
+            results = results[:4]
+
         page_excerpts = []
-        if fetch_top > 0 and results:
-            targets = results[:fetch_top]
-            with ThreadPoolExecutor(max_workers=len(targets)) as ex:
-                for exc_item in ex.map(self._fetch_excerpt, targets):
+        if fetch_top > 0 and results and not instant_answer:
+            # 多候选尝试：若首条结果（如反爬页）抓不到有效正文，自动顺延取下一条
+            probe_targets = results[: min(len(results), fetch_top + 2)]
+            with ThreadPoolExecutor(max_workers=len(probe_targets)) as ex:
+                for exc_item in ex.map(self._fetch_excerpt, probe_targets):
                     if exc_item:
                         page_excerpts.append(exc_item)
+                        if len(page_excerpts) >= fetch_top:
+                            break
 
         opened_url = ""
         opened = False
@@ -847,16 +964,18 @@ class WebSearchMixin:
             if ok:
                 opened = True
                 opened_url = first_url
-        elif open_browser or (not results and compiled_rx is None):
+        elif open_browser or (not results and not instant_answer and compiled_rx is None):
             ok, err = self._open_url_in_browser(search_url)
             opened = ok
             if ok:
                 opened_url = search_url
-            elif not results:
+            elif not results and not instant_answer:
                 return {"error": f"联网检索失败且无法打开浏览器：{err}"}
 
         if compiled_rx is not None and not results:
             action = f"已检索「{effective_query}」（共 {unfiltered_count} 条），但没有结果匹配正则 {regex_str!r}"
+        elif instant_answer:
+            action = f"已获取「{effective_query}」实时数据" + (f"及 {len(results)} 条参考结果" if results else "")
         else:
             action = (
                 f"已检索「{effective_query}」，找到 {len(results)} 条结果"
@@ -866,18 +985,20 @@ class WebSearchMixin:
                 + (f"，并已打开 {opened_url}" if opened else "")
                 if results else f"已在浏览器打开 {site} 搜索页：{effective_query}"
             )
-        result = {
-            "ok": True,
+        result = {"ok": True}
+        if instant_answer:
+            result["instant_answer"] = instant_answer
+        result.update({
             "site": site,
             "query": query,
             "search_url": search_url,
-            "engine": engine_used or "browser_only",
+            "engine": engine_used or ("instant_data" if instant_answer else "browser_only"),
             "results": results,
             "count": len(results),
             "opened_in_browser": opened,
             "opened_url": opened_url,
             "action": action,
-        }
+        })
         if effective_site_filter:
             result["site_filter"] = effective_site_filter
         if effective_freshness:

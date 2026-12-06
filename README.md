@@ -56,10 +56,11 @@ Mac_agent/
 │       ├── macos_native.py  # Cached Swift WebKit/PDFKit/Vision helpers (PDF, OCR, JS render) & glyph repair
 │       ├── system.py        # Clipboard, persistent memory, macOS apps (with aliases), bookmarks
 │       ├── browser.py       # Safari tab control (current/list/switch/close/dedup) & local history search
-│       ├── web_search.py    # Fuzzy site resolver, search_web (filters + fetch_top), fetch_web (JS fallback + links), download_file
+│       ├── instant_data.py  # Live instant answers (weather, FX, stocks/indices, gold/silver, crypto, world time)
+│       ├── web_search.py    # Brave/Bing/DDG search, anti-poison filter, instant answers, JS fetch, download_file
 │       └── video.py         # YouTube & Bilibili video search, creator lookup, media metadata
 ├── tests/
-│   └── test_agent.py        # 42 stdlib unittest regression tests
+│   └── test_agent.py        # 45 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
 ├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper

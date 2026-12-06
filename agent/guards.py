@@ -182,6 +182,39 @@ class GuardMixin:
     def _looks_fabricated_media(cls, content):
         return bool(cls._MEDIA_RE.search(content))
 
+    @staticmethod
+    def _looks_link_dump(content, evidence_tools, user_text=""):
+        """检测模型在联网搜索后只丢给用户一堆“查看详情”链接、却不提炼具体答案的敷衍回复。"""
+        if "search_web" not in evidence_tools:
+            return False
+        if re.search(r"链接|网址|网站列表|给我几个网站|\b(?:urls?|links?)\b", user_text or "", re.I):
+            return False
+        urls = re.findall(r"https?://\S+", content or "")
+        if len(urls) < 3:
+            return False
+        lines = [ln.strip() for ln in (content or "").splitlines() if ln.strip()]
+        if not lines:
+            return False
+        url_lines = sum(1 for ln in lines if "http://" in ln or "https://" in ln)
+        if url_lines < 3 or (url_lines / len(lines)) < 0.6:
+            return False
+        # 去掉链接、序号和站点标题后，检查是否几乎没有实质数据/结论
+        stripped_lines = []
+        for ln in lines:
+            s = re.sub(r"\[[^\]]*\]\(https?://[^)]+\)", "", ln)
+            s = re.sub(r"https?://\S+", "", s)
+            s = re.sub(r"^\s*(?:\d+[.、)）]|[-*•])\s*", "", s)
+            s = re.sub(r"\*\*[^*]{1,40}\*\*\s*[:：]?", "", s)
+            if "http" in ln:
+                s = re.sub(r"^[^:：]{1,32}[:：]\s*", "", s)
+            s = re.sub(r"[\s:：\-—·，。,.]+", "", s)
+            if s:
+                stripped_lines.append(s)
+        prose = "".join(stripped_lines)
+        if re.search(r"\d+(?:\.\d+)?\s*(?:°C|℃|°F|度|元|块|港币|港元|美元|人民币|新币|日元|欧元|英镑|%|点|USD|HKD|CNY|SGD|JPY|EUR|GBP|USDT)", prose, re.I):
+            return False
+        return len(prose) < 48
+
     @classmethod
     def _looks_claim_without_evidence(cls, content, evidence_tools):
         if cls._OPEN_CLAIM_RE.search(content):
