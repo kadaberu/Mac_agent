@@ -6,9 +6,9 @@
 [![Dependencies](https://img.shields.io/badge/pip%20dependencies-0-brightgreen)](#highlights)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
-A privacy-first, modular local AI assistant for macOS, controlled from the terminal in natural language.
+**A zero-dependency, macOS-native local AI agent built to make 7B models genuinely usable on your daily Mac.**
 
-Mac Agent connects to a local Qwen model through [Ollama](https://ollama.com) with zero external pip dependencies (Python 3 standard library + vendored `pypdf` + native macOS frameworks). It can organize files, search your Mac in milliseconds via Spotlight, read PDF/Word/RTF/PowerPoint/Excel documents, run offline Apple Vision OCR on images and scanned PDFs, convert PPT/Word/RTF/HTML to vector PDF without LibreOffice, merge/split PDFs, fuzzy-resolve and open any website, control macOS apps, fetch clean web content, and look up video channels — **all with local model inference so your private files never leave your machine.**
+No LangChain, no Playwright, no LibreOffice, no cloud API keys — just Python stdlib and native macOS frameworks running safely on top of local [Ollama](https://ollama.com). Private by default, sandboxed with `/undo`, and tuned for small models.
 
 ## Highlights
 
