@@ -1,4 +1,4 @@
-"""Ollama / OpenAI function-calling tool schemas (36 tools)."""
+"""Ollama / OpenAI function-calling tool schemas (39 tools)."""
 
 TOOLS = [
     {
@@ -417,15 +417,50 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "add_bookmark",
-            "description": "收藏一个网站（存入本地书签文件）。同名收藏会更新网址。",
+            "name": "browser_tabs",
+            "description": "双向控制 Safari 标签页：获取当前正在看的网页（current）、列出所有标签页（list）、按序号/关键词/正则切换标签页（switch）、关闭匹配标签页（close）或一键关闭重复标签页（close_duplicates）。关闭操作前会请求确认。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "收藏名称，例如 我的YouTube"},
-                    "url": {"type": "string", "description": "网址或网站名"},
+                    "action": {"type": "string", "description": "current / list / switch / close / close_duplicates"},
+                    "query": {"type": "string", "description": "可选：按标题或网址关键词筛选标签页"},
+                    "regex": {"type": "string", "description": "可选：按正则表达式筛选标签页"},
+                    "index": {"type": "integer", "description": "可选：按 list 返回的 1 起始序号指定单个标签页"},
                 },
-                "required": ["name", "url"],
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_history",
+            "description": "只读检索 Safari 本地浏览历史记录（隐私不出本机），支持关键词、正则、最近 N 天筛选，设 open_first=true 可直接重新打开首条记录。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "可选：搜索标题或网址的关键词"},
+                    "regex": {"type": "string", "description": "可选：按正则表达式筛选历史记录"},
+                    "days": {"type": "integer", "description": "可选：只查最近 N 天内访问过的网页，如 1 或 7"},
+                    "limit": {"type": "integer", "description": "最多返回条数（默认 20）"},
+                    "open_first": {"type": "boolean", "description": "是否直接重新打开第 1 条命中历史（默认 false）"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_bookmark",
+            "description": "收藏网站到本地书签文件（同名会更新）；将 url 设为 'current' 可直接收藏 Safari 当前正在看的网页（自动取标题）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "收藏名称（收藏当前网页时可留空，自动用网页标题）"},
+                    "url": {"type": "string", "description": "网址、网站名，或 'current' 表示 Safari 当前标签页"},
+                },
+                "required": ["url"],
             },
         },
     },
@@ -433,19 +468,39 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "list_bookmarks",
-            "description": "列出本地收藏的所有网站。",
-            "parameters": {"type": "object", "properties": {}, "required": []},
+            "description": "列出本地收藏的网站（支持可选 query 关键词过滤）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "可选过滤关键词"},
+                },
+                "required": [],
+            },
         },
     },
     {
         "type": "function",
         "function": {
             "name": "open_bookmark",
-            "description": "打开一个已收藏的网站。",
+            "description": "打开本地收藏的网站（支持精确名称或模糊关键词匹配名称/网址）。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "收藏名称"},
+                    "name": {"type": "string", "description": "收藏名称或部分关键词"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_bookmark",
+            "description": "删除本地收藏的书签（支持精确或唯一模糊匹配）。执行前会请求确认。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "要删除的书签名称或关键词"},
                 },
                 "required": ["name"],
             },
@@ -538,7 +593,7 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "要抓取的网址或域名，例如 https://www.python.org 或 github.com/openai/codex"},
+                    "url": {"type": "string", "description": "要抓取的网址、域名，或 'current' 表示直接抓取 Safari 当前正在看的网页"},
                     "regex": {"type": "string", "description": "可选正则表达式，直接从抓取的网页正文或链接中提取全部匹配项"},
                 },
                 "required": ["url"],

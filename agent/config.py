@@ -130,18 +130,21 @@ BLOCKED_APPS = {
 EVIDENCE_TOOLS = {
     "lookup_creator", "fetch_web", "search_video", "search_web",
     "search_creator", "open_url", "open_tab", "open_bookmark",
+    "browser_tabs", "browser_history",
 }
 
 TOOL_INTENT_RE = re.compile(
     r"扫描|读取|阅读|查看|创建|新建|写入|保存|移动|移到|复制|删除|整理|打包|解压|转换|转化|转成|转为|备份|"
     r"合并|拆分|提取|识别|ocr|spotlight|mdfind|全盘|课件|表格|幻灯片|扫描件|正则|匹配|替换|批量|"
+    r"标签页|当前页|当前网页|浏览历史|访问历史|历史记录|重复标签|切换标签|"
     r"搜索|检索|搜一下|搜|查找|找一下|找个|找一个|查一下|查查|查询|剪贴板|记住|收藏|书签|重命名|关闭|打开|访问|上网|联网|"
     r"桌面|下载|文档|图片|影片|文件|目录|文件夹|脚本|代码|网页|网站|官网|网址|链接|浏览器|视频|频道|博主|UP主|主页|首页|空间|"
     r"百度|必应|谷歌|知乎|微博|抖音|淘宝|京东|油管|b站|p站|"
     r"google|bing|baidu|duckduckgo|youtube|bilibili|github|zhihu|weibo|pixiv|twitter|reddit|deepseek|chatgpt|steam|"
     r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai|py|sh|js|ts|md|txt|pdf|docx|doc|rtf|ppt|pptx|xlsx|html|zip|png|jpg|jpeg|heic)\b|"
     r"scan|read|write|create|move|copy|delete|search|find|open|close|quit|launch|visit|convert|backup|archive|"
-    r"regex|regexp|replace|match|merge|split|extract|slide|excel|spreadsheet|bookmark|clipboard|remember|rename|file|folder|directory|script|fetch|lookup|website|url|link",
+    r"regex|regexp|replace|match|merge|split|extract|slide|excel|spreadsheet|bookmark|clipboard|remember|rename|"
+    r"tabs?|history|safari|current\s+(?:tab|page)|file|folder|directory|script|fetch|lookup|website|url|link",
     re.I,
 )
 
@@ -160,8 +163,9 @@ TOOL_GROUPS = {
     "clipboard": ["read_clipboard", "write_clipboard"],
     "memory": ["remember"],
     "web_search": ["search_web", "fetch_web", "open_url"],
+    "browser_ctl": ["browser_tabs", "browser_history", "fetch_web", "add_bookmark"],
     "video": ["search_video", "search_creator", "lookup_creator", "fetch_web", "open_url"],
-    "bookmark": ["add_bookmark", "list_bookmarks", "open_bookmark", "open_tab", "open_url"],
+    "bookmark": ["add_bookmark", "list_bookmarks", "open_bookmark", "delete_bookmark", "open_tab", "open_url"],
     "app": ["open_app", "close_app"],
 }
 
@@ -206,6 +210,12 @@ TOOL_GROUP_RE = {
         r"zhihu|weibo|pixiv|twitter|reddit|deepseek|chatgpt|steam|"
         r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai)\b|"
         r"search|open|fetch|website|url|link",
+        re.I,
+    ),
+    "browser_ctl": re.compile(
+        r"标签页|当前页|当前网页|正在看.{0,6}(?:网页|页面)|浏览历史|访问历史|历史记录|昨天看过|之前看过|"
+        r"重复.{0,4}标签|切到.{0,6}标签|切换.{0,6}标签|关掉.{0,6}标签|关闭.{0,6}标签|"
+        r"current\s+(?:tab|page)|active\s+tab|browser\s+history|safari\s+history|duplicate\s+tabs?|\btabs?\b",
         re.I,
     ),
     "video": re.compile(

@@ -19,6 +19,7 @@ from ..config import (
     SEARCH_URLS,
     WEB_CACHE_TTL,
 )
+from .browser import is_current_page_ref
 
 
 class WebSearchMixin:
@@ -773,7 +774,12 @@ class WebSearchMixin:
     def _tool_fetch_web(self, args):
         raw = (args.get("url") or "").strip()
         if not raw:
-            return {"error": "url 不能为空"}
+            return {"error": "url 不能为空（可填 'current' 直接抓取当前浏览器标签页）"}
+        if is_current_page_ref(raw) and hasattr(self, "_get_current_tab"):
+            info, err = self._get_current_tab(args.get("browser") or "")
+            if err:
+                return {"error": err}
+            raw = info["url"]
         regex_str = (args.get("regex") or "").strip()
         compiled_rx = None
         if regex_str:

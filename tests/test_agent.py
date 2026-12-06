@@ -3,8 +3,10 @@
 """Offline unit & regression tests for Mac Agent (stdlib unittest only)."""
 
 import base64
+import datetime as _dt
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -653,6 +655,104 @@ class TestCoreAndFileSafety(unittest.TestCase):
             self.assertIn("已撤销批量重命名", u3)
             self.assertTrue(os.path.isfile(os.path.join(rdir, "a1.txt")))
             self.assertFalse(os.path.exists(os.path.join(rdir, "b1.txt")))
+
+    def test_safari_tabs_current_list_switch_close_and_dedup(self):
+        fake_tabs_out = (
+            "1\t1\t0\tPython Docs\thttps://docs.python.org/3/\n"
+            "1\t2\t1\tGitHub Repo\thttps://github.com/kadaberu/Mac_agent\n"
+            "1\t3\t0\tGitHub Repo\thttps://github.com/kadaberu/Mac_agent/\n"
+            "1\t4\t0\tNews Feed\thttps://news.ycombinator.com/\n"
+        )
+        with patch.object(self.a, "_is_safari_running", return_value=True), \
+             patch.object(self.a, "_run_safari_applescript", return_value=("GitHub Repo\thttps://github.com/kadaberu/Mac_agent\n", "")):
+            cur = self.a.execute_tool("browser_tabs", {"action": "current"})
+            self.assertTrue(cur["ok"])
+            self.assertEqual(cur["url"], "https://github.com/kadaberu/Mac_agent")
+            # Fast-path current tab (English & Chinese)
+            with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")):
+                fp_zh = self.a.run_turn("看看当前网页")
+                fp_en = self.a.run_turn("current tab")
+            self.assertIn("https://github.com/kadaberu/Mac_agent", fp_zh)
+            self.assertIn("https://github.com/kadaberu/Mac_agent", fp_en)
+
+        scripts = []
+        def fake_as(script, timeout=10):
+            scripts.append(script)
+            if "repeat with w in windows" in script:
+                return fake_tabs_out, ""
+            return "", ""
+
+        with patch.object(self.a, "_is_safari_running", return_value=True), \
+             patch.object(self.a, "_run_safari_applescript", side_effect=fake_as), \
+             patch.object(self.a, "_ask", return_value=True):
+            lst = self.a.execute_tool("browser_tabs", {"action": "list", "regex": r"github\.com"})
+            self.assertEqual(lst["count"], 2)
+
+            sw = self.a.execute_tool("browser_tabs", {"action": "switch", "query": "Python"})
+            self.assertTrue(sw["ok"])
+            self.assertIn("tab 1 of window 1", scripts[-1])
+
+            dedup = self.a.execute_tool("browser_tabs", {"action": "close_duplicates"})
+            self.assertEqual(dedup["closed"], 1)
+            # Active tab #2 must be kept; duplicate #3 closed
+            self.assertIn("close tab 3 of window 1", scripts[-1])
+            self.assertNotIn("close tab 2 of window 1", scripts[-1])
+
+            cl = self.a.execute_tool("browser_tabs", {"action": "close", "query": "github"})
+            self.assertEqual(cl["closed"], 2)
+            # Reverse order: tab 3 closed before tab 2
+            self.assertLess(scripts[-1].index("close tab 3"), scripts[-1].index("close tab 2"))
+
+    def test_safari_history_sqlite_query_regex_and_open_first(self):
+        db_path = os.path.join(self.tmpdir, "History.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE history_items (id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER)")
+        conn.execute("CREATE TABLE history_visits (id INTEGER PRIMARY KEY, history_item INTEGER, title TEXT, visit_time REAL)")
+        now_cocoa = _dt.datetime.now().timestamp() - 978307200.0
+        conn.execute("INSERT INTO history_items VALUES (1, 'https://docs.python.org/3/library/re.html', 5)")
+        conn.execute("INSERT INTO history_items VALUES (2, 'https://arxiv.org/abs/2303.08774', 2)")
+        conn.execute("INSERT INTO history_visits VALUES (1, 1, 're — Regular expression operations', ?)", (now_cocoa - 3600,))
+        conn.execute("INSERT INTO history_visits VALUES (2, 2, 'GPT-4 Technical Report', ?)", (now_cocoa - 10 * 86400,))
+        conn.commit()
+        conn.close()
+
+        self.a.safari_history_db = db_path
+        r1 = self.a.execute_tool("browser_history", {"query": "regular expression", "days": 2})
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["count"], 1)
+        self.assertIn("library/re.html", r1["results"][0]["url"])
+
+        with patch.object(self.a, "_open_url_in_browser", return_value=(True, "")) as mock_open:
+            r2 = self.a.execute_tool("browser_history", {"regex": r"arxiv\.org/abs/\d+", "open_first": True})
+        self.assertEqual(r2["count"], 1)
+        self.assertEqual(r2["opened_url"], "https://arxiv.org/abs/2303.08774")
+        mock_open.assert_called_once()
+
+    def test_bookmarks_fuzzy_open_delete_and_current_page_fetch(self):
+        bm_file = os.path.join(self.tmpdir, "bookmarks.json")
+        with patch("agent.tools.system.BOOKMARKS_FILE", bm_file), \
+             patch.object(self.a, "_get_current_tab", return_value=({"browser": "Safari", "title": "Python Docs", "url": "https://docs.python.org/3/"}, "")), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")), \
+             patch.object(self.a, "_ask", return_value=True):
+            add = self.a.execute_tool("add_bookmark", {"url": "current"})
+            self.assertTrue(add["ok"])
+            self.assertEqual(add["name"], "Python Docs")
+
+            # Fuzzy open by partial keyword
+            op = self.a.execute_tool("open_bookmark", {"name": "python"})
+            self.assertTrue(op["ok"])
+            self.assertIn("https://docs.python.org/3/", op["action"])
+
+            # Delete bookmark
+            dl = self.a.execute_tool("delete_bookmark", {"name": "python"})
+            self.assertTrue(dl["ok"])
+            self.assertEqual(self.a.execute_tool("list_bookmarks", {})["count"], 0)
+
+            # fetch_web(url="current") automatically reads Safari current tab
+            with patch.object(self.a, "_fetch_html", return_value="<html><body><p>Hello Safari Page</p></body></html>"):
+                fw = self.a.execute_tool("fetch_web", {"url": "current"})
+            self.assertEqual(fw["url"], "https://docs.python.org/3/")
+            self.assertIn("Hello Safari Page", fw["content"])
 
 
 if __name__ == "__main__":

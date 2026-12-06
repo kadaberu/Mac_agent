@@ -54,6 +54,21 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         r"|(?:please\s+)?(?:read|show|get|view|check)\s+(?:my\s+|the\s+)?clipboard\s*[.!]?)$",
         re.I,
     )
+    _FAST_CURRENT_TAB_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:查看|看看)?(?:Safari)?(?:当前|现在(?:正在看)?的?)(?:网页|页面|标签页?)\s*[。！!？?]?"
+        r"|(?:please\s+)?(?:show|get|what'?s?)?\s*(?:my\s+|the\s+)?(?:current|active)\s+(?:safari\s+)?(?:tab|page)\s*[.!?]?)$",
+        re.I,
+    )
+    _FAST_LIST_TABS_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:列出|查看|看看)(?:Safari)?(?:所有|全部)?标签页\s*[。！!]?"
+        r"|(?:please\s+)?(?:list|show|view)\s+(?:all\s+)?(?:safari\s+)?tabs\s*[.!]?)$",
+        re.I,
+    )
+    _FAST_BOOKMARK_CUR_RE = re.compile(
+        r"^(?:(?:请|帮我)?收藏(?:Safari)?(?:当前|这个)(?:网页|页面|标签页?)\s*[。！!]?"
+        r"|(?:please\s+)?bookmark\s+(?:the\s+)?(?:current|this|active)\s+(?:tab|page)\s*[.!]?)$",
+        re.I,
+    )
     _FAST_BARE_URL_RE = re.compile(
         r"^(?:https?://\S+"
         r"|www\.[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:/\S*)?"
@@ -100,7 +115,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             "2. 路径：桌面/下载/文档/图片/影片自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
             "3. 本地检索与联网回退：目录内检索用 search_text（支持 regex=true 正则匹配文件名与正文、show_lines=true 返回命中行；非正则且本地未找到会自动联网回退）；跨目录/按最近修改天数秒搜本机文件用 spotlight_search（支持 regex 二次过滤）；批量正则替换文本或批量正则重命名文件用 regex_replace。\n"
             "4. 文档与 PDF：PDF/Word/RTF/PPT/Excel 分别用 read_pdf（扫描件自动离线 Vision OCR）/ read_word / read_rtf / read_slides / read_excel；图片文字识别用 ocr_image；格式转换（含 PPT/Word/HTML 转 PDF）用 convert_file（零 LibreOffice 依赖）；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
-            "5. 网页与应用：search_web 返回真实标题/网址/摘要（支持 regex 过滤结果、完整 URL 直达、open_first=true 打开首条）；fetch_web 抓正文总结（支持 regex 精准提取匹配片段）；open_url/open_tab/open_app/close_app 直接执行无需确认。\n"
+            "5. 网页与 Safari：search_web 返回真实标题/网址/摘要（支持 regex 过滤与完整 URL 直达）；fetch_web 抓正文总结（支持 regex 提取，url='current' 直接抓 Safari 当前页）；browser_tabs 管理 Safari 当前页/列表/切换/关闭/去重；browser_history 查 Safari 本地历史；书签支持增查开删（add/list/open/delete_bookmark）。\n"
             "6. 视频与创作者：播视频用 search_video（支持 sort='播放量'/'最新'）；查中文博主主页先用 lookup_creator 拿真实句柄/UID，禁止硬拼 youtube.com/@中文 或 space.bilibili.com/中文。\n"
             "7. 多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English）。\n"
         )
@@ -250,6 +265,36 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             if res["content"]:
                 return res["content"]
             return "Clipboard is empty." if is_en else "剪贴板当前为空。"
+
+        if self._FAST_CURRENT_TAB_RE.match(text):
+            res = self.execute_tool("browser_tabs", {"action": "current"})
+            if "error" in res:
+                return res["error"]
+            if is_en:
+                return f"{res.get('title') or '(untitled)'}\n{res['url']}"
+            return f"Safari 当前网页：{res.get('title') or '(无标题)'}\n{res['url']}"
+
+        if self._FAST_LIST_TABS_RE.match(text):
+            res = self.execute_tool("browser_tabs", {"action": "list"})
+            if "error" in res:
+                return res["error"]
+            tabs = res.get("tabs") or []
+            if not tabs:
+                return "No open Safari tabs." if is_en else "Safari 当前没有打开的标签页。"
+            lines = [
+                f"{'*' if t['active'] else ' '} #{t['index']} {t['title'] or '(untitled)'} — {t['url']}"
+                for t in tabs[:30]
+            ]
+            hdr = f"{len(tabs)} Safari tab(s):\n" if is_en else f"Safari 当前共 {len(tabs)} 个标签页：\n"
+            return hdr + "\n".join(lines)
+
+        if self._FAST_BOOKMARK_CUR_RE.match(text):
+            res = self.execute_tool("add_bookmark", {"url": "current"})
+            if "error" in res:
+                return res["error"]
+            if is_en:
+                return f"Bookmarked {res.get('name', '')}: {res.get('url', '')}"
+            return res.get("action") or "已收藏当前网页。"
 
         return None
 

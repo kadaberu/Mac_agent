@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
+from .browser import BrowserToolsMixin
 from .documents import DocumentToolsMixin
 from .files import FileToolsMixin
 from .system import SystemToolsMixin
@@ -12,15 +13,18 @@ from .web_search import WebSearchMixin
 class WebToolsMixin(WebSearchMixin, VideoToolsMixin):
     """Backward-compatible combined mixin for web search and video/creator tools."""
 
+
 PARALLEL_TOOLS = {
     "scan_folder", "read_file", "read_pdf", "read_word", "read_rtf",
     "read_slides", "read_excel", "ocr_image", "spotlight_search",
     "search_text", "read_clipboard", "list_bookmarks",
-    "lookup_creator", "fetch_web", "search_web",
+    "lookup_creator", "fetch_web", "search_web", "browser_history",
 }
 
 
-class ToolDispatcherMixin(FileToolsMixin, DocumentToolsMixin, SystemToolsMixin, WebToolsMixin):
+class ToolDispatcherMixin(
+    FileToolsMixin, DocumentToolsMixin, SystemToolsMixin, BrowserToolsMixin, WebToolsMixin
+):
     PARALLEL_TOOLS = PARALLEL_TOOLS
 
     def execute_tool(self, name, args):
@@ -48,9 +52,12 @@ class ToolDispatcherMixin(FileToolsMixin, DocumentToolsMixin, SystemToolsMixin, 
             "open_url": self._tool_open_url,
             "open_app": self._tool_open_app,
             "open_tab": self._tool_open_tab,
+            "browser_tabs": self._tool_browser_tabs,
+            "browser_history": self._tool_browser_history,
             "add_bookmark": self._tool_add_bookmark,
             "list_bookmarks": self._tool_list_bookmarks,
             "open_bookmark": self._tool_open_bookmark,
+            "delete_bookmark": self._tool_delete_bookmark,
             "close_app": self._tool_close_app,
             "search_web": self._tool_search_web,
             "search_video": self._tool_search_video,
@@ -80,6 +87,7 @@ class ToolDispatcherMixin(FileToolsMixin, DocumentToolsMixin, SystemToolsMixin, 
             has_browser_side_effect = (
                 (name == "search_web" and (args.get("open_browser") or args.get("open_first")))
                 or (name == "search_text" and args.get("open_first"))
+                or (name == "browser_history" and args.get("open_first"))
             )
             if name in self.PARALLEL_TOOLS and not has_browser_side_effect:
                 pending.append((i, name, args))
@@ -102,6 +110,7 @@ __all__ = [
     "FileToolsMixin",
     "DocumentToolsMixin",
     "SystemToolsMixin",
+    "BrowserToolsMixin",
     "WebSearchMixin",
     "VideoToolsMixin",
     "WebToolsMixin",
