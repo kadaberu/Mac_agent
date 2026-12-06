@@ -15,6 +15,7 @@ except ImportError:
 from .config import (
     APP_ALIASES,
     COMMON_SITES,
+    CORE_TOOL_NAMES,
     DEFAULT_MODEL,
     EVIDENCE_TOOLS,
     HISTORY_FILE,
@@ -115,9 +116,9 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             "2. 路径：桌面/下载/文档/图片/影片自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
             "3. 本地检索与联网回退：目录内检索用 search_text（支持 regex=true 正则匹配文件名与正文、show_lines=true 返回命中行；非正则且本地未找到会自动联网回退）；跨目录/按最近修改天数秒搜本机文件用 spotlight_search（支持 regex 二次过滤）；批量正则替换文本或批量正则重命名文件用 regex_replace。\n"
             "4. 文档与 PDF：PDF/Word/RTF/PPT/Excel 分别用 read_pdf（扫描件自动离线 Vision OCR）/ read_word / read_rtf / read_slides / read_excel；图片文字识别用 ocr_image；格式转换（含 PPT/Word/HTML 转 PDF）用 convert_file（零 LibreOffice 依赖）；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
-            "5. 网页与 Safari：search_web 返回真实结果（支持 site_filter 站内、freshness 时效、fetch_top 并发读正文、regex 过滤与完整 URL 直达）；fetch_web 抓正文（JS 页自动 WebKit 兜底，支持 url='current'、extract_links、regex）；download_file 安全下载网络文件；browser_tabs / browser_history 控制 Safari 与历史；书签支持增查开删。\n"
+            "5. 网页与 Safari：search_web 返回真实结果（除非用户明确要求指定网站或时间范围，否则不要填写 site_filter/freshness；支持 fetch_top 并发读正文、regex 过滤与完整 URL 直达）；fetch_web 抓正文（JS 页自动 WebKit 兜底，支持 url='current'、extract_links、regex）；download_file 安全下载网络文件；browser_tabs / browser_history 控制 Safari 与历史；书签支持增查开删。\n"
             "6. 视频与创作者：播视频用 search_video（支持 sort='播放量'/'最新'）；查中文博主主页先用 lookup_creator 拿真实句柄/UID，禁止硬拼 youtube.com/@中文 或 space.bilibili.com/中文。\n"
-            "7. 多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English）。\n"
+            "7. 按需加载：若所需工具尚未挂载，先调用 load_tools(pack)（files/documents/safari/web/video/system）动态加载后再执行；多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English）。\n"
         )
         if self.memory:
             prompt += f"长期记忆：\n{self.memory}\n"
@@ -127,7 +128,8 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         now = _dt.datetime.now().strftime("%Y-%m-%d %H:%M（%A）")
         prompt = (
             f"你是运行在用户 Mac 上的本地 AI 助手。当前时间：{now}。\n"
-            "简洁直接回复，语言跟随用户。若需要文件/脚本/网页/应用等工具操作，第一行写 TOOL_NEEDED。\n"
+            "仅对纯闲聊、写作、翻译或确定不变的通用常识直接简洁回复（语言跟随用户）。\n"
+            "凡涉及实时/变动信息（天气、汇率/货币兑换、价格、股价、新闻、比分、最新动态、当前时间相关事实）、不确定需查证的问题，或任何文件/文档/网页/Safari/视频/应用/剪贴板操作，严禁猜测，必须仅输出一行 TOOL_NEEDED。\n"
         )
         if self.memory:
             prompt += f"长期记忆：\n{self.memory}\n"
@@ -300,20 +302,15 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
 
     @staticmethod
     def _fallback_core_tools():
-        """兜底精简工具集（6 个高频核心工具），防止 7B 小模型一次塞入 40 个工具导致注意力崩坏。"""
-        core_names = set(TOOL_GROUPS["web_search"]) | set(TOOL_GROUPS["file_read"])
+        """兜底精简核心工具集（6 个高频工具含 load_tools），绝不把 40+ 工具一次性塞给 7B 模型。"""
+        core_names = set(CORE_TOOL_NAMES)
         return [t for t in TOOLS if t["function"]["name"] in core_names]
 
     def _ensure_web_tools(self, tools):
         """确保 search_web / fetch_web / open_url 在当前工具集中（用于本地未找到时的联网回退）。"""
         if tools is None:
-            return TOOLS
-        existing = {t["function"]["name"] for t in tools}
-        needed = set(TOOL_GROUPS["web_search"]) - existing
-        if not needed:
-            return tools
-        extra = [t for t in TOOLS if t["function"]["name"] in needed]
-        return list(tools) + extra
+            return self._fallback_core_tools()
+        return self._merge_tool_names(tools, TOOL_GROUPS["web_search"])
 
     def _auto_web_fallback(self, query, open_first, evidence_tools):
         """当本地脚本/文件读不到时，自动联网检索并（可选）打开首条结果，注入对话上下文。"""
@@ -361,7 +358,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         last_calls = []
         self._failed_lookups = set()
         want_open = bool(re.search(r"打开|跳转|访问|open", user_text, re.I))
-        tools = None if chat_turn else (self._select_tools(user_text) or self._fallback_core_tools())
+        tools = None if chat_turn else self._with_load_tools(self._select_tools(user_text) or self._fallback_core_tools())
 
         for _round in range(MAX_TOOL_ROUNDS):
             msgs = self.messages
@@ -401,17 +398,20 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                 c.get("function", {}).get("name") in available
                 for c in tool_calls
             ):
-                tools = TOOLS
-                self.messages.append(
-                    {"role": "system", "content": "工具集不完整，已加载全部工具，请重新调用工具完成任务。"}
-                )
+                missing_names = [
+                    c.get("function", {}).get("name", "")
+                    for c in tool_calls
+                    if c.get("function", {}).get("name") not in available
+                ]
+                tools, recovery_hint = self._recover_unloaded_tools(tools, missing_names)
+                self.messages.append({"role": "system", "content": recovery_hint})
                 continue
 
             if not tool_calls:
                 if chat_turn:
                     if "TOOL_NEEDED" in content:
                         chat_turn = False
-                        tools = self._select_tools(user_text) or self._fallback_core_tools()
+                        tools = self._with_load_tools(self._select_tools(user_text) or self._fallback_core_tools())
                         # 不向历史追加空的 assistant 消息，避免打乱 user/assistant 轮次
                         continue
                     if streamed_any[0]:
@@ -476,7 +476,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                         if guard_hits >= 3:
                             return "(Model kept claiming completion without calling a tool; nothing was executed. Please try again.)"
                         if guard_hits >= 2:
-                            tools = TOOLS
+                            tools = self._merge_tool_names(tools, CORE_TOOL_NAMES)
                         if label == "claim_without_evidence":
                             cname, csite = self._creator_params(user_text, last_calls)
                             if cname and cname.casefold() in SITE_NAMES:
@@ -559,6 +559,8 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                         evidence_tools.append("open_url")
                 if name == "lookup_creator" and not ok_evidence:
                     self._failed_lookups.add((args.get("site") or "bilibili", args.get("name") or ""))
+                if name == "load_tools" and result.get("ok") and result.get("loaded_tools"):
+                    tools = self._merge_tool_names(tools, result["loaded_tools"])
                 # 捕获本地读取脚本/文件不存在的情况，准备自动触发联网搜索回退
                 if name == "read_file" and "路径不存在" in (result.get("error") or ""):
                     missing_local_target = os.path.basename((args.get("path") or "").strip())

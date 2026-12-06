@@ -5,12 +5,29 @@ import re
 
 from .config import (
     CHAT_MAX_TOTAL_CHARS,
+    CORE_TOOL_NAMES,
     MAX_TOTAL_CHARS,
     TOOL_GROUP_RE,
     TOOL_GROUPS,
     TOOL_INTENT_RE,
+    TOOL_PACKS,
 )
 from .schemas import TOOLS
+
+_TOOL_BY_NAME = {t["function"]["name"]: t for t in TOOLS}
+_PACK_ALIASES = {
+    "file": "files", "fs": "files", "folder": "files", "dir": "files",
+    "archive": "files", "backup": "files", "spotlight": "files", "regex": "files",
+    "doc": "documents", "docs": "documents", "document": "documents",
+    "pdf": "documents", "office": "documents", "ocr": "documents",
+    "image": "documents", "convert": "documents", "slides": "documents", "excel": "documents",
+    "browser": "safari", "tab": "safari", "tabs": "safari",
+    "history": "safari", "bookmark": "safari", "bookmarks": "safari",
+    "search": "web", "internet": "web", "network": "web", "download": "web",
+    "media": "video", "bilibili": "video", "youtube": "video", "creator": "video",
+    "app": "system", "apps": "system", "clipboard": "system",
+    "memory": "system", "remember": "system", "mac": "system",
+}
 
 
 class GuardMixin:
@@ -52,9 +69,90 @@ class GuardMixin:
             if rx.search(user_text):
                 names.update(TOOL_GROUPS[group])
         if not names:
-            names.update(TOOL_GROUPS["file_read"])
-            names.update(TOOL_GROUPS["web_search"])
+            names.update(CORE_TOOL_NAMES)
         return [t for t in TOOLS if t["function"]["name"] in names]
+
+    @staticmethod
+    def _normalize_pack_name(raw):
+        key = re.sub(r"[^a-z]", "", (raw or "").strip().lower())
+        if key in TOOL_PACKS:
+            return key
+        return _PACK_ALIASES.get(key, "")
+
+    @staticmethod
+    def _merge_tool_names(tools, names):
+        """将指定工具名按 schema 顺序合并进当前工具列表，去重且绝不整包倾倒 40+ 工具。"""
+        existing = [t["function"]["name"] for t in (tools or [])]
+        merged = list(existing)
+        seen = set(existing)
+        for n in names:
+            if n in _TOOL_BY_NAME and n not in seen:
+                merged.append(n)
+                seen.add(n)
+        return [_TOOL_BY_NAME[n] for n in merged]
+
+    @classmethod
+    def _with_load_tools(cls, tools):
+        if tools is None:
+            return None
+        return cls._merge_tool_names(tools, ("load_tools",))
+
+    @classmethod
+    def _tool_load_tools(cls, args):
+        raw = (args.get("pack") or "").strip()
+        if not raw:
+            return {"error": f"请提供工具包名称，可选：{', '.join(TOOL_PACKS)}"}
+        parts = [p.strip() for p in re.split(r"[,，\s/|]+", raw) if p.strip()]
+        packs = []
+        loaded = []
+        unknown = []
+        for part in parts:
+            pk = cls._normalize_pack_name(part)
+            if pk:
+                if pk not in packs:
+                    packs.append(pk)
+                    for name in TOOL_PACKS[pk]:
+                        if name not in loaded:
+                            loaded.append(name)
+            else:
+                unknown.append(part)
+        if not packs:
+            return {"error": f"未知工具包：{raw}。可选：{', '.join(TOOL_PACKS)}"}
+        res = {
+            "ok": True,
+            "pack": packs[0] if len(packs) == 1 else packs,
+            "loaded_tools": loaded,
+            "action": f"已加载 {', '.join(packs)} 工具包（{', '.join(loaded)}），现在可以直接调用这些工具。",
+        }
+        if unknown:
+            res["ignored"] = unknown
+        return res
+
+    @classmethod
+    def _recover_unloaded_tools(cls, tools, requested_names):
+        """当模型调用了未挂载的工具时，仅按需加载对应领域包（绝不一次性塞入全部 40+ 工具）。"""
+        real_missing = [n for n in requested_names if n in _TOOL_BY_NAME]
+        unknown = [n for n in requested_names if n and n not in _TOOL_BY_NAME]
+        if not real_missing:
+            base = cls._merge_tool_names(tools, CORE_TOOL_NAMES)
+            avail = ", ".join(t["function"]["name"] for t in base)
+            hint = (
+                f"工具 {', '.join(unknown) or '(空)'} 不存在。"
+                f"当前可用工具：{avail}；如需其他领域工具，请先调用 load_tools(pack)"
+                f"（可选：{', '.join(TOOL_PACKS)}）。"
+            )
+            return base, hint
+        to_add = list(real_missing)
+        matched_packs = []
+        for pack_name, members in TOOL_PACKS.items():
+            if any(n in members for n in real_missing):
+                matched_packs.append(pack_name)
+                to_add.extend(members)
+        to_add.append("load_tools")
+        updated = cls._merge_tool_names(tools, to_add)
+        pack_label = f"（工具包：{', '.join(matched_packs)}）" if matched_packs else ""
+        hint = f"已按需加载所需工具：{', '.join(real_missing)}{pack_label}，请重新调用工具完成任务。"
+        return updated, hint
 
     @staticmethod
     def _looks_fabricated(content):

@@ -151,6 +151,31 @@ TOOL_INTENT_RE = re.compile(
 )
 
 # 精细化工具分组：显著降低每轮传给 7B 模型的 tool schema token 数（加速 2~3x）
+CORE_TOOL_NAMES = (
+    "search_web", "fetch_web", "open_url",
+    "read_file", "search_text", "load_tools",
+)
+
+# 按领域划分的按需工具包（供 load_tools 动态懒加载，彻底避免把 40 个工具一次性塞给 7B 模型）
+TOOL_PACKS = {
+    "files": [
+        "scan_folder", "read_file", "write_file", "move_file", "copy_file",
+        "delete_file", "search_text", "spotlight_search", "regex_replace",
+        "create_archive", "extract_archive", "backup_folder",
+    ],
+    "documents": [
+        "read_pdf", "read_word", "read_rtf", "read_slides", "read_excel",
+        "ocr_image", "pdf_tools", "convert_file", "process_image",
+    ],
+    "safari": [
+        "browser_tabs", "browser_history", "open_url", "open_tab",
+        "add_bookmark", "list_bookmarks", "open_bookmark", "delete_bookmark",
+    ],
+    "web": ["search_web", "fetch_web", "open_url", "download_file"],
+    "video": ["search_video", "search_creator", "lookup_creator", "fetch_web", "open_url"],
+    "system": ["open_app", "close_app", "read_clipboard", "write_clipboard", "remember"],
+}
+
 TOOL_GROUPS = {
     "file_read": ["scan_folder", "read_file", "search_text"],
     "spotlight": ["spotlight_search", "search_text"],

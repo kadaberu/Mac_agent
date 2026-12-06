@@ -69,6 +69,7 @@ class ToolDispatcherMixin(
             "move_file": self._tool_move,
             "copy_file": self._tool_copy,
             "delete_file": self._tool_delete,
+            "load_tools": self._tool_load_tools,
         }
         fn = handlers.get(name)
         if fn is None:

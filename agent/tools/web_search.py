@@ -696,6 +696,59 @@ class WebSearchMixin:
             "content": text[:max_chars],
         }
 
+    def _run_search_engines(self, site, effective_query, raw_query, freshness):
+        """执行单次搜索引擎查询（带内存 TTL 缓存与双引擎并发竞速）。"""
+        cache_key = (site, effective_query.casefold(), freshness)
+        now = time.monotonic()
+        cached = self._search_cache.get(cache_key)
+        if cached and now - cached[0] < WEB_CACHE_TTL:
+            return cached[1]
+        results = []
+        engine_used = ""
+        if site in ("bilibili", "b站", "哔哩哔哩"):
+            videos = self._bili_search_videos(raw_query, 6)
+            if videos:
+                engine_used = "bilibili_api"
+                results = [
+                    {
+                        "title": v["title"],
+                        "url": v["url"],
+                        "snippet": f"播放量：{v.get('view_count') or '未知'}",
+                    }
+                    for v in videos
+                ]
+        elif site in ("youtube", "油管"):
+            videos, _ = self._ytdlp_search("ytsearch", 6, raw_query)
+            if videos:
+                engine_used = "yt-dlp"
+                results = [
+                    {
+                        "title": v["title"],
+                        "url": v["url"],
+                        "snippet": f"播放量：{v.get('view_count') or '未知'}",
+                    }
+                    for v in videos
+                ]
+        else:
+            if site == "duckduckgo":
+                order = [
+                    ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
+                    ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
+                    ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
+                ]
+            else:
+                order = [
+                    ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
+                    ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
+                    ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
+                ]
+            engine_used, results = self._race_search(order)
+        if results:
+            if len(self._search_cache) > 64:
+                self._search_cache.clear()
+            self._search_cache[cache_key] = (now, (engine_used, results))
+        return engine_used, results
+
     def _tool_search_web(self, args):
         site_raw = (args.get("site") or "bing").strip()
         site = self._normalize_site(site_raw) or "bing"
@@ -749,59 +802,27 @@ class WebSearchMixin:
                 site_filter = sf
                 effective_query = f"site:{sf} {query}"
 
+        effective_freshness = freshness
+        effective_site_filter = site_filter
+        relaxed = []
+        engine_used, results = self._run_search_engines(site, effective_query, query, effective_freshness)
+
+        # 渐进式自动放宽：若过严的 freshness 或 site_filter 导致 0 结果，自动逐级放宽重试
+        if not results and effective_freshness:
+            relaxed.append("dropped_freshness")
+            effective_freshness = ""
+            engine_used, results = self._run_search_engines(site, effective_query, query, "")
+
+        if not results and (effective_site_filter or re.search(r"\bsite:\S+", effective_query, re.I)):
+            stripped_q = re.sub(r"\bsite:\S+\s*", "", query, flags=re.I).strip() or query
+            if stripped_q != effective_query:
+                relaxed.append("dropped_site_filter")
+                effective_site_filter = ""
+                effective_query = stripped_q
+                engine_used, results = self._run_search_engines(site, effective_query, stripped_q, "")
+
         template = SEARCH_URLS.get(site) or SEARCH_URLS["bing"]
         search_url = template.format(urllib.parse.quote(effective_query))
-
-        cache_key = (site, effective_query.casefold(), freshness)
-        now = time.monotonic()
-        cached = self._search_cache.get(cache_key)
-        if cached and now - cached[0] < WEB_CACHE_TTL:
-            engine_used, results = cached[1]
-        else:
-            results = []
-            engine_used = ""
-            if site in ("bilibili", "b站", "哔哩哔哩"):
-                videos = self._bili_search_videos(query, 6)
-                if videos:
-                    engine_used = "bilibili_api"
-                    results = [
-                        {
-                            "title": v["title"],
-                            "url": v["url"],
-                            "snippet": f"播放量：{v.get('view_count') or '未知'}",
-                        }
-                        for v in videos
-                    ]
-            elif site in ("youtube", "油管"):
-                videos, _ = self._ytdlp_search("ytsearch", 6, query)
-                if videos:
-                    engine_used = "yt-dlp"
-                    results = [
-                        {
-                            "title": v["title"],
-                            "url": v["url"],
-                            "snippet": f"播放量：{v.get('view_count') or '未知'}",
-                        }
-                        for v in videos
-                    ]
-            else:
-                if site == "duckduckgo":
-                    order = [
-                        ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
-                        ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
-                        ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
-                    ]
-                else:
-                    order = [
-                        ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
-                        ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
-                        ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
-                    ]
-                engine_used, results = self._race_search(order)
-            if results:
-                if len(self._search_cache) > 64:
-                    self._search_cache.clear()
-                self._search_cache[cache_key] = (now, (engine_used, results))
 
         unfiltered_count = len(results)
         if compiled_rx is not None and results:
@@ -839,6 +860,7 @@ class WebSearchMixin:
         else:
             action = (
                 f"已检索「{effective_query}」，找到 {len(results)} 条结果"
+                + ("（已自动放宽过滤条件重试）" if relaxed else "")
                 + (f"（正则 {regex_str!r} 过滤自 {unfiltered_count} 条）" if compiled_rx is not None else "")
                 + (f"，并已并发读取前 {len(page_excerpts)} 篇正文" if page_excerpts else "")
                 + (f"，并已打开 {opened_url}" if opened else "")
@@ -856,10 +878,12 @@ class WebSearchMixin:
             "opened_url": opened_url,
             "action": action,
         }
-        if site_filter:
-            result["site_filter"] = site_filter
-        if freshness:
-            result["freshness"] = freshness
+        if effective_site_filter:
+            result["site_filter"] = effective_site_filter
+        if effective_freshness:
+            result["freshness"] = effective_freshness
+        if relaxed:
+            result["relaxed"] = relaxed
         if regex_str:
             result["regex"] = regex_str
         if page_excerpts:

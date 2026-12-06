@@ -530,8 +530,8 @@ TOOLS = [
                 "properties": {
                     "query": {"type": "string", "description": "搜索关键词（若本身是完整 https:// 或 www. 网址则毫秒级直达）"},
                     "site": {"type": "string", "description": "可选引擎：bing（默认）/ google / baidu / duckduckgo / bilibili / youtube"},
-                    "site_filter": {"type": "string", "description": "可选站内限定域名，如 'github.com'、'stackoverflow.com'、'docs.python.org'"},
-                    "freshness": {"type": "string", "description": "可选时效过滤：day（一天）/ week（一周）/ month（一月）/ year（一年）"},
+                    "site_filter": {"type": "string", "description": "仅当用户明确指定在某个网站内搜索时才填写域名（如 'github.com'），否则务必留空"},
+                    "freshness": {"type": "string", "description": "仅当用户明确要求时间范围（如最近一天/一周/一月）时才填 day/week/month/year，否则务必留空"},
                     "fetch_top": {"type": "integer", "description": "可选：并发读取前 1~3 条结果的网页正文一并返回（默认 0）"},
                     "regex": {"type": "string", "description": "可选正则表达式，按标题/网址/摘要精确过滤搜索结果"},
                     "open_first": {"type": "boolean", "description": "是否自动在浏览器打开第 1 条真实结果（默认 false）"},
@@ -617,6 +617,23 @@ TOOLS = [
                     "dst": {"type": "string", "description": "可选保存路径或目标目录（默认 ~/Downloads/原文件名）"},
                 },
                 "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "load_tools",
+            "description": "当当前可用工具不够用时，按能力包动态加载对应工具（files=文件读写/重命名/压缩/Spotlight，documents=PDF/Word/PPT/Excel/OCR/转换，safari=Safari标签页/历史/书签，web=联网/下载，video=视频/博主，system=应用/剪贴板/记忆）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pack": {
+                        "type": "string",
+                        "description": "要加载的工具包名：files / documents / safari / web / video / system",
+                    },
+                },
+                "required": ["pack"],
             },
         },
     },

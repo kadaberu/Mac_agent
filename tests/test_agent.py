@@ -866,6 +866,85 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertEqual(seen_tool_counts[0], 0)
         self.assertLessEqual(seen_tool_counts[1], 6)
 
+    def test_lazy_load_tools_pack_and_surgical_unloaded_recovery(self):
+        # 1) Explicit load_tools("documents") expands tools cleanly without dumping all 40+
+        seen_sets = []
+        responses = [
+            {"message": {"content": "TOOL_NEEDED"}},
+            {"message": {"content": "", "tool_calls": [{"function": {"name": "load_tools", "arguments": {"pack": "documents"}}}]}},
+            {"message": {"content": "文档工具已就绪。"}},
+        ]
+        def fake_chat(msgs, tools=None, stream_cb=None):
+            seen_sets.append({t["function"]["name"] for t in tools} if tools else set())
+            return responses.pop(0)
+
+        with patch.object(self.a, "_chat", side_effect=fake_chat):
+            reply = self.a.run_turn("帮我处理一下神秘材料")
+        self.assertEqual(reply, "文档工具已就绪。")
+        self.assertEqual(seen_sets[0], set())
+        self.assertIn("load_tools", seen_sets[1])
+        self.assertNotIn("pdf_tools", seen_sets[1])
+        self.assertIn("pdf_tools", seen_sets[2])
+        self.assertIn("read_pdf", seen_sets[2])
+        self.assertLess(len(seen_sets[2]), 20)
+
+        # 2) Calling an unloaded real tool triggers surgical pack load (never all 40+)
+        self.a.messages = [self.a.messages[0]]
+        seen_sets2 = []
+        responses2 = [
+            {"message": {"content": "TOOL_NEEDED"}},
+            {"message": {"content": "", "tool_calls": [{"function": {"name": "browser_tabs", "arguments": {"action": "list"}}}]}},
+            {"message": {"content": "已切换到 Safari 工具。"}},
+        ]
+        def fake_chat2(msgs, tools=None, stream_cb=None):
+            seen_sets2.append({t["function"]["name"] for t in tools} if tools else set())
+            return responses2.pop(0)
+
+        with patch.object(self.a, "_chat", side_effect=fake_chat2):
+            reply2 = self.a.run_turn("帮我看个特别隐蔽的东西")
+        self.assertEqual(reply2, "已切换到 Safari 工具。")
+        self.assertIn("browser_tabs", seen_sets2[2])
+        self.assertNotIn("pdf_tools", seen_sets2[2])
+        self.assertLess(len(seen_sets2[2]), 20)
+
+        # 3) Unknown hallucinated tool name must never explode to 40+ tools
+        base = self.a._fallback_core_tools()
+        updated, hint = self.a._recover_unloaded_tools(base, ["get_magic_rate"])
+        self.assertLessEqual(len(updated), 6)
+        self.assertIn("load_tools", hint)
+
+    def test_search_web_progressive_relaxation_recovers_from_over_filtering(self):
+        attempts = []
+
+        def fake_search_bing(q, limit=6, use_cn=True, freshness=""):
+            if use_cn:
+                attempts.append((q, freshness))
+            if freshness or "site:" in q:
+                return []
+            return [{"title": "100 SGD to HKD", "url": "https://fx.example.com/sgd-hkd", "snippet": "100 SGD = 580 HKD"}]
+
+        with patch.object(self.a, "_search_bing", side_effect=fake_search_bing), \
+             patch.object(self.a, "_search_duckduckgo", return_value=[]), \
+             patch.object(self.a, "_open_url_in_browser", side_effect=AssertionError("Should not fall back to browser")):
+            res = self.a.execute_tool("search_web", {
+                "query": "100新加坡元兑换港币",
+                "site_filter": "bankofchina.com",
+                "freshness": "day",
+            })
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["count"], 1)
+        self.assertEqual(res["relaxed"], ["dropped_freshness", "dropped_site_filter"])
+        self.assertNotIn("site_filter", res)
+        self.assertNotIn("freshness", res)
+        self.assertEqual(
+            attempts,
+            [
+                ("site:bankofchina.com 100新加坡元兑换港币", "day"),
+                ("site:bankofchina.com 100新加坡元兑换港币", ""),
+                ("100新加坡元兑换港币", ""),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
