@@ -2,11 +2,28 @@
 
 import os
 import sys
+import types
+import typing
 
 _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 _VENDOR_DIR = os.path.join(_PKG_ROOT, "vendor")
 if os.path.isdir(_VENDOR_DIR) and _VENDOR_DIR not in sys.path:
     sys.path.insert(0, _VENDOR_DIR)
+
+# Allow vendored pypdf to run with zero pip packages even on stock macOS Python 3.9/3.10
+if sys.version_info < (3, 11) and "typing_extensions" not in sys.modules:
+    try:
+        import typing_extensions  # noqa: F401
+    except ImportError:
+        class _TypeGuardShim:
+            def __class_getitem__(cls, _item):
+                return bool
+
+        _te = types.ModuleType("typing_extensions")
+        _te.Self = getattr(typing, "Self", typing.Any)
+        _te.TypeAlias = getattr(typing, "TypeAlias", typing.Any)
+        _te.TypeGuard = getattr(typing, "TypeGuard", _TypeGuardShim)
+        sys.modules["typing_extensions"] = _te
 
 from .config import (  # noqa: E402
     AUDIT_LOG,
