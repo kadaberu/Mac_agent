@@ -1,0 +1,728 @@
+"""Zero-dependency macOS native document conversion (QuickLook/WebKit/PDFKit/textutil) and Apple Vision OCR."""
+
+import hashlib
+import html as _html
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+from ..config import HELPER_BIN_DIR
+
+# Windows Symbol / Wingdings PUA (0xF0xx) → standard Unicode
+_SYMBOL_PUA_MAP = {
+    "\uf02b": "+",
+    "\uf02d": "−",
+    "\uf03d": "=",
+    "\uf044": "Δ",
+    "\uf046": "Φ",
+    "\uf047": "Γ",
+    "\uf04c": "Λ",
+    "\uf050": "Π",
+    "\uf051": "Θ",
+    "\uf053": "Σ",
+    "\uf057": "Ω",
+    "\uf061": "α",
+    "\uf062": "β",
+    "\uf064": "δ",
+    "\uf065": "ε",
+    "\uf066": "φ",
+    "\uf067": "γ",
+    "\uf068": "η",
+    "\uf06a": "φ",
+    "\uf06b": "κ",
+    "\uf06c": "λ",
+    "\uf06d": "μ",
+    "\uf06e": "ν",
+    "\uf070": "π",
+    "\uf071": "θ",
+    "\uf072": "ρ",
+    "\uf073": "σ",
+    "\uf074": "τ",
+    "\uf077": "ω",
+    "\uf078": "ξ",
+    "\uf079": "ψ",
+    "\uf07a": "ζ",
+    "\uf081": "①",
+    "\uf082": "②",
+    "\uf083": "③",
+    "\uf084": "④",
+    "\uf085": "⑤",
+    "\uf086": "⑥",
+    "\uf087": "⑦",
+    "\uf088": "⑧",
+    "\uf089": "⑨",
+    "\uf08a": "⑩",
+    "\uf0a2": "′",
+    "\uf0a3": "≤",
+    "\uf0a5": "∞",
+    "\uf0ab": "↔",
+    "\uf0ac": "←",
+    "\uf0ad": "↑",
+    "\uf0ae": "→",
+    "\uf0af": "↓",
+    "\uf0b0": "°",
+    "\uf0b1": "±",
+    "\uf0b2": "″",
+    "\uf0b3": "≥",
+    "\uf0b4": "×",
+    "\uf0b5": "∝",
+    "\uf0b6": "∂",
+    "\uf0b7": "•",
+    "\uf0b8": "÷",
+    "\uf0b9": "≠",
+    "\uf0ba": "≡",
+    "\uf0bb": "≈",
+    "\uf0bc": "…",
+    "\uf0d0": "∠",
+    "\uf0d6": "√",
+    "\uf0de": "⇒",
+}
+
+_SYMBOL_ASCII_MAP = {
+    "D": "Δ",
+    "W": "Ω",
+    "S": "Σ",
+    "P": "Π",
+    "F": "Φ",
+    "Q": "Θ",
+    "a": "α",
+    "b": "β",
+    "d": "δ",
+    "e": "ε",
+    "f": "φ",
+    "g": "γ",
+    "h": "η",
+    "j": "φ",
+    "l": "λ",
+    "m": "μ",
+    "p": "π",
+    "q": "θ",
+    "r": "ρ",
+    "s": "σ",
+    "t": "τ",
+    "w": "ω",
+}
+
+_HTML2PDF_SWIFT = r'''
+import AppKit
+import Foundation
+import PDFKit
+import WebKit
+
+let args = CommandLine.arguments
+guard args.count >= 4 else {
+    fputs("Usage: html2pdf <slides|doc|images> <out_pdf> <input...>\n", stderr)
+    exit(1)
+}
+
+let mode = args[1]
+let outPdfPath = args[2]
+
+if mode == "images" {
+    let inputs = Array(args.dropFirst(3))
+    let doc = PDFDocument()
+    for imgPath in inputs {
+        guard let image = NSImage(contentsOfFile: imgPath) else {
+            fputs("Cannot load image: \(imgPath)\n", stderr)
+            continue
+        }
+        if let page = PDFPage(image: image) {
+            doc.insert(page, at: doc.pageCount)
+        }
+    }
+    guard doc.pageCount > 0 else {
+        fputs("No valid images to convert\n", stderr)
+        exit(1)
+    }
+    guard doc.write(to: URL(fileURLWithPath: outPdfPath)) else {
+        fputs("Failed to write PDF: \(outPdfPath)\n", stderr)
+        exit(1)
+    }
+    print("{\"ok\": true, \"pages\": \(doc.pageCount)}")
+    exit(0)
+}
+
+let htmlPath = args[3]
+let htmlURL = URL(fileURLWithPath: htmlPath)
+let dirURL = htmlURL.deletingLastPathComponent()
+
+var html = try String(contentsOf: htmlURL, encoding: .utf8)
+let overrideCSS: String
+if mode == "slides" {
+    overrideCSS = """
+    <style type="text/css">
+    html, body { margin: 0 !important; padding: 0 !important; background: #ffffff !important; }
+    div.slide {
+      margin: 0 !important;
+      padding: 0 !important;
+      box-shadow: none !important;
+      -webkit-box-shadow: none !important;
+      border: none !important;
+      overflow: hidden !important;
+    }
+    div.loading-slide { display: none !important; }
+    </style>
+    """
+} else {
+    overrideCSS = """
+    <style type="text/css">
+    html, body {
+      margin: 0 !important;
+      padding: 36px 42px !important;
+      background: #ffffff !important;
+      box-sizing: border-box !important;
+      width: 595px !important;
+      font-family: -apple-system, "PingFang SC", "Songti SC", "Helvetica Neue", serif;
+      line-height: 1.55;
+      word-wrap: break-word;
+    }
+    img { max-width: 100% !important; height: auto !important; }
+    pre, code { white-space: pre-wrap !important; word-break: break-word !important; }
+    </style>
+    """
+}
+
+if let range = html.range(of: "</head>", options: .caseInsensitive) {
+    html.insert(contentsOf: overrideCSS, at: range.lowerBound)
+} else {
+    html = overrideCSS + html
+}
+
+let patchedURL = dirURL.appendingPathComponent("_mac_agent_render.html")
+try html.write(to: patchedURL, atomically: true, encoding: .utf8)
+
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+
+class Exporter: NSObject, WKNavigationDelegate {
+    let webView: WKWebView
+    let finalDoc = PDFDocument()
+    var pageRects: [CGRect] = []
+    var currentIdx = 0
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        let initWidth: CGFloat = (mode == "slides") ? 720 : 595
+        let initHeight: CGFloat = (mode == "slides") ? 540 : 842
+        self.webView = WKWebView(frame: CGRect(x: 0, y: 0, width: initWidth, height: initHeight), configuration: config)
+        super.init()
+        self.webView.navigationDelegate = self
+    }
+
+    func start() {
+        webView.loadFileURL(patchedURL, allowingReadAccessTo: dirURL)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let delay: Double = (mode == "slides") ? 1.2 : 0.6
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            self.measureAndExport()
+        }
+    }
+
+    func measureAndExport() {
+        if mode == "slides" {
+            let js = """
+            Array.from(document.querySelectorAll('div.slide')).map(el => {
+                const r = el.getBoundingClientRect();
+                return { x: r.left + window.scrollX, y: r.top + window.scrollY, w: r.width, h: r.height };
+            });
+            """
+            webView.evaluateJavaScript(js) { result, error in
+                if let error = error {
+                    fputs("JS error: \(error)\n", stderr)
+                    exit(1)
+                }
+                if let items = result as? [[String: Any]], !items.isEmpty {
+                    self.pageRects = items.map { d in
+                        CGRect(
+                            x: (d["x"] as? Double) ?? 0,
+                            y: (d["y"] as? Double) ?? 0,
+                            width: max(1, (d["w"] as? Double) ?? 720),
+                            height: max(1, (d["h"] as? Double) ?? 540)
+                        )
+                    }
+                    let maxW = self.pageRects.map { $0.maxX }.max() ?? 720
+                    let maxH = self.pageRects.map { $0.maxY }.max() ?? 540
+                    self.webView.frame = CGRect(x: 0, y: 0, width: maxW, height: maxH)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.exportNext()
+                    }
+                } else {
+                    self.measureDocPages()
+                }
+            }
+        } else {
+            measureDocPages()
+        }
+    }
+
+    func measureDocPages() {
+        let js = "({ w: Math.max(document.documentElement.scrollWidth, 595), h: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, 100) })"
+        webView.evaluateJavaScript(js) { result, error in
+            if let error = error {
+                fputs("JS error: \(error)\n", stderr)
+                exit(1)
+            }
+            let dict = result as? [String: Any] ?? [:]
+            let w = CGFloat((dict["w"] as? Double) ?? 595.0)
+            let totalH = CGFloat((dict["h"] as? Double) ?? 842.0)
+            let pageH: CGFloat = 842.0
+            self.webView.frame = CGRect(x: 0, y: 0, width: w, height: max(totalH, pageH))
+            var y: CGFloat = 0
+            var rects: [CGRect] = []
+            while y < totalH {
+                let h = min(pageH, totalH - y)
+                rects.append(CGRect(x: 0, y: y, width: w, height: max(h, 1)))
+                y += pageH
+            }
+            if rects.isEmpty {
+                rects.append(CGRect(x: 0, y: 0, width: w, height: pageH))
+            }
+            self.pageRects = rects
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self.exportNext()
+            }
+        }
+    }
+
+    func exportNext() {
+        if currentIdx >= pageRects.count {
+            finish()
+            return
+        }
+        let cfg = WKPDFConfiguration()
+        cfg.rect = pageRects[currentIdx]
+        webView.createPDF(configuration: cfg) { result in
+            switch result {
+            case .success(let data):
+                if let pageDoc = PDFDocument(data: data), let page = pageDoc.page(at: 0) {
+                    self.finalDoc.insert(page, at: self.finalDoc.pageCount)
+                }
+                self.currentIdx += 1
+                self.exportNext()
+            case .failure(let err):
+                fputs("PDF export failed on page \(self.currentIdx + 1): \(err)\n", stderr)
+                exit(1)
+            }
+        }
+    }
+
+    func finish() {
+        let outURL = URL(fileURLWithPath: outPdfPath)
+        guard finalDoc.write(to: outURL) else {
+            fputs("Failed to write PDF: \(outPdfPath)\n", stderr)
+            exit(1)
+        }
+        try? FileManager.default.removeItem(at: patchedURL)
+        print("{\"ok\": true, \"pages\": \(finalDoc.pageCount)}")
+        exit(0)
+    }
+}
+
+let exporter = Exporter()
+exporter.start()
+app.run()
+'''
+
+_VISION_OCR_SWIFT = r'''
+import AppKit
+import Foundation
+import ImageIO
+import PDFKit
+import Vision
+
+let args = CommandLine.arguments
+guard args.count >= 2 else {
+    fputs("Usage: vision_ocr <image_or_pdf_path> [page_spec]\n", stderr)
+    exit(1)
+}
+
+let inputPath = args[1]
+let pageSpec = args.count >= 3 ? args[2] : ""
+let inputURL = URL(fileURLWithPath: inputPath)
+
+func recognizeText(cgImage: CGImage) throws -> String {
+    var recognized: [String] = []
+    var reqError: Error?
+    let request = VNRecognizeTextRequest { req, err in
+        if let err = err {
+            reqError = err
+            return
+        }
+        guard let obs = req.results as? [VNRecognizedTextObservation] else { return }
+        for item in obs {
+            if let top = item.topCandidates(1).first {
+                recognized.append(top.string)
+            }
+        }
+    }
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = true
+    request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+    let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+    try handler.perform([request])
+    if let err = reqError {
+        throw err
+    }
+    return recognized.joined(separator: "\n")
+}
+
+func parsePageSpec(_ spec: String, total: Int, defaultMax: Int = 20) -> [Int] {
+    let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+        return Array(1...min(total, defaultMax))
+    }
+    var pages: [Int] = []
+    var seen = Set<Int>()
+    for part in trimmed.split(separator: ",") {
+        let token = part.trimmingCharacters(in: .whitespaces)
+        if token.contains("-") {
+            let bounds = token.split(separator: "-", maxSplits: 1)
+            if bounds.count == 2, let a = Int(bounds[0]), let b = Int(bounds[1]) {
+                let lo = max(1, min(a, b))
+                let hi = min(total, max(a, b))
+                if lo <= hi {
+                    for p in lo...hi where !seen.contains(p) {
+                        seen.insert(p)
+                        pages.append(p)
+                    }
+                }
+            }
+        } else if let p = Int(token), p >= 1 && p <= total && !seen.contains(p) {
+            seen.insert(p)
+            pages.append(p)
+        }
+    }
+    return pages
+}
+
+func renderPDFPage(_ page: PDFPage, scale: CGFloat = 2.0) -> CGImage? {
+    let bounds = page.bounds(for: .mediaBox)
+    let w = max(1, Int(bounds.width * scale))
+    let h = max(1, Int(bounds.height * scale))
+    guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+          let ctx = CGContext(
+              data: nil,
+              width: w,
+              height: h,
+              bitsPerComponent: 8,
+              bytesPerRow: 0,
+              space: cs,
+              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+          ) else {
+        return nil
+    }
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    ctx.scaleBy(x: scale, y: scale)
+    ctx.translateBy(x: -bounds.origin.x, y: -bounds.origin.y)
+    page.draw(with: .mediaBox, to: ctx)
+    return ctx.makeImage()
+}
+
+func emitJSON(_ obj: [String: Any]) {
+    if let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+       let str = String(data: data, encoding: .utf8) {
+        print(str)
+    }
+}
+
+do {
+    if inputURL.pathExtension.lowercased() == "pdf" {
+        guard let doc = PDFDocument(url: inputURL) else {
+            emitJSON(["ok": false, "error": "无法打开 PDF 文件"])
+            exit(1)
+        }
+        let total = doc.pageCount
+        let selected = parsePageSpec(pageSpec, total: total)
+        var sections: [String] = []
+        for p in selected {
+            guard let page = doc.page(at: p - 1), let cg = renderPDFPage(page) else { continue }
+            let txt = try recognizeText(cgImage: cg)
+            if !txt.isEmpty {
+                sections.append("--- Page \(p) ---\n\(txt)")
+            }
+        }
+        emitJSON([
+            "ok": true,
+            "total_pages": total,
+            "ocr_pages": selected,
+            "text": sections.joined(separator: "\n\n"),
+        ])
+    } else {
+        guard let src = CGImageSourceCreateWithURL(inputURL as CFURL, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            emitJSON(["ok": false, "error": "无法加载图片文件"])
+            exit(1)
+        }
+        let txt = try recognizeText(cgImage: cg)
+        emitJSON(["ok": true, "text": txt])
+    }
+} catch {
+    emitJSON(["ok": false, "error": "\(error)"])
+    exit(1)
+}
+'''
+
+
+def fix_quicklook_html(raw_html):
+    """修复 macOS QuickLook 导出 Windows Office 课件时的 Symbol / Wingdings PUA 缺字问题。"""
+    html = raw_html
+    for pua, uni in _SYMBOL_PUA_MAP.items():
+        if pua in html:
+            html = html.replace(pua, uni)
+
+    sym_classes = {
+        cls
+        for cls, fam in re.findall(r"\.(s\d+)\.[^}]*font-family:([^;}]+)", html)
+        if "symbol" in fam.lower()
+    }
+    for cls in sym_classes:
+        pat = re.compile(rf'(<span class="{cls}">)([^<]*)(</span>)')
+
+        def _repl(m):
+            txt = m.group(2)
+            # 仅替换独立单字母符号（不破坏 cos / sin 等英文单词）或 HTML 实体之外的字符
+            pieces = re.split(r"(&[A-Za-z0-9#]+;)", txt)
+            for idx in range(0, len(pieces), 2):
+                pieces[idx] = re.sub(
+                    r"(?<![A-Za-z])([A-Za-z])(?![A-Za-z])",
+                    lambda mm: _SYMBOL_ASCII_MAP.get(mm.group(1), mm.group(1)),
+                    pieces[idx],
+                )
+            return m.group(1) + "".join(pieces) + m.group(3)
+
+        html = pat.sub(_repl, html)
+
+    html = re.sub(
+        r'font-family:\s*"(?:Symbol|Wingdings(?: 2)?)"',
+        'font-family:"Times New Roman", "Songti SC", "PingFang SC", serif',
+        html,
+    )
+    return html
+
+
+def extract_slides_text_from_quicklook_html(raw_html):
+    """从 QuickLook 导出的 Preview.html 中按页提取 PPT 正文文本。"""
+    fixed = fix_quicklook_html(raw_html)
+    parts = re.split(r'<div class="slide"[^>]*>', fixed)
+    if len(parts) <= 1:
+        cleaned = re.sub(r"(?is)<(head|style|script)[^>]*>.*?</\1>", " ", fixed)
+        cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
+        return re.sub(r"\s+", " ", _html.unescape(cleaned)).strip()
+    slides = []
+    for idx, chunk in enumerate(parts[1:], 1):
+        chunk = re.sub(r"(?is)<(style|script)[^>]*>.*?</\1>", " ", chunk)
+        chunk = re.sub(r"(?is)</(p|div|li|tr)>", "\n", chunk)
+        chunk = re.sub(r"(?s)<[^>]+>", " ", chunk)
+        chunk = _html.unescape(chunk)
+        lines = [re.sub(r"[ \t\xa0]+", " ", ln).strip() for ln in chunk.splitlines()]
+        # 过滤旧课件常见导航按钮文字
+        filtered = [ln for ln in lines if ln and ln not in ("返 回", "上 页", "下 页", "首 页", "返回", "上页", "下页")]
+        if filtered:
+            slides.append(f"=== Slide {idx} ===\n" + "\n".join(filtered))
+    return "\n\n".join(slides)
+
+
+def ensure_swift_helper(name, source):
+    """按源码内容哈希编译并缓存 macOS Swift 工具到 ~/.local-file-agent/bin/。"""
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:10]
+    os.makedirs(HELPER_BIN_DIR, exist_ok=True)
+    bin_path = os.path.join(HELPER_BIN_DIR, f"{name}-{digest}")
+    if os.path.isfile(bin_path) and os.access(bin_path, os.X_OK):
+        return bin_path
+
+    swiftc = shutil.which("swiftc")
+    if not swiftc:
+        raise RuntimeError("缺少 swiftc（请运行 xcode-select --install，或安装 LibreOffice）")
+
+    # 清理同名旧版本缓存
+    try:
+        for entry in os.listdir(HELPER_BIN_DIR):
+            if entry.startswith(f"{name}-") and entry != os.path.basename(bin_path):
+                try:
+                    os.remove(os.path.join(HELPER_BIN_DIR, entry))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    workdir = tempfile.mkdtemp(prefix=f"mac-agent-{name}-")
+    try:
+        src_path = os.path.join(workdir, f"{name}.swift")
+        tmp_bin = os.path.join(workdir, name)
+        with open(src_path, "w", encoding="utf-8") as fh:
+            fh.write(source)
+        proc = subprocess.run(
+            [swiftc, "-O", src_path, "-o", tmp_bin],
+            timeout=120,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0 or not os.path.isfile(tmp_bin):
+            tail = (proc.stderr or proc.stdout or "")[-400:]
+            raise RuntimeError(f"编译 macOS 原生工具 {name} 失败：{tail}")
+        os.chmod(tmp_bin, 0o755)
+        shutil.move(tmp_bin, bin_path)
+        return bin_path
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def run_quicklook_preview(src_path, out_dir, timeout=90):
+    """调用 macOS 原生 qlmanage 生成 .qlpreview 预览包并返回 Preview.html 路径。"""
+    ql = shutil.which("qlmanage")
+    if not ql:
+        raise RuntimeError("系统缺少 qlmanage，无法使用 macOS 原生预览导出")
+    proc = subprocess.run(
+        [ql, "-o", out_dir, "-p", src_path],
+        timeout=timeout,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "")[-300:]
+        raise RuntimeError(f"QuickLook 渲染失败：{tail}")
+    for entry in os.listdir(out_dir):
+        if entry.endswith(".qlpreview"):
+            preview_html = os.path.join(out_dir, entry, "Preview.html")
+            if os.path.isfile(preview_html):
+                return preview_html
+    raise RuntimeError("QuickLook 未生成 Preview.html（可能不支持该文件格式）")
+
+
+def native_convert_to_pdf(src_path, dst_path, timeout=240):
+    """零 LibreOffice 依赖：用 macOS 原生 QuickLook / textutil + WebKit/PDFKit 将文档或 PPT 转为 PDF。"""
+    ext = os.path.splitext(src_path)[1].lstrip(".").lower()
+    helper = ensure_swift_helper("mac-agent-html2pdf", _HTML2PDF_SWIFT)
+    workdir = tempfile.mkdtemp(prefix="mac-agent-pdf-")
+    try:
+        if ext in ("ppt", "pptx"):
+            preview_html = run_quicklook_preview(src_path, workdir, timeout=min(120, timeout))
+            with open(preview_html, "r", encoding="utf-8", errors="replace") as fh:
+                fixed = fix_quicklook_html(fh.read())
+            fixed_path = os.path.join(os.path.dirname(preview_html), "Preview_fixed.html")
+            with open(fixed_path, "w", encoding="utf-8") as fh:
+                fh.write(fixed)
+            mode = "slides"
+            html_input = fixed_path
+        elif ext == "html":
+            mode = "doc"
+            html_input = src_path
+        elif ext in ("docx", "doc", "rtf", "txt"):
+            textutil = shutil.which("textutil")
+            if not textutil:
+                raise RuntimeError("系统缺少 textutil")
+            html_input = os.path.join(workdir, "doc.html")
+            proc = subprocess.run(
+                [textutil, "-convert", "html", "-output", html_input, src_path],
+                timeout=90,
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0 or not os.path.isfile(html_input):
+                # 部分复杂 .doc/.docx 用 QuickLook 回退
+                preview_html = run_quicklook_preview(src_path, workdir, timeout=90)
+                with open(preview_html, "r", encoding="utf-8", errors="replace") as fh:
+                    fixed = fix_quicklook_html(fh.read())
+                html_input = os.path.join(os.path.dirname(preview_html), "Preview_fixed.html")
+                with open(html_input, "w", encoding="utf-8") as fh:
+                    fh.write(fixed)
+            mode = "doc"
+        else:
+            raise ValueError(f"原生转 PDF 暂不支持 .{ext}")
+
+        os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
+        proc = subprocess.run(
+            [helper, mode, dst_path, html_input],
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0 or not os.path.isfile(dst_path):
+            tail = (proc.stderr or proc.stdout or "")[-300:]
+            raise RuntimeError(f"PDF 导出失败：{tail}")
+        pages = None
+        for line in reversed(proc.stdout.splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    pages = json.loads(line).get("pages")
+                    break
+                except json.JSONDecodeError:
+                    pass
+        return {"ok": True, "engine": "macos_native", "pages": pages}
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def native_textutil_convert(src_path, dst_path, dst_ext, timeout=90):
+    """用 macOS 自带 textutil 互转 docx / doc / rtf / txt / html。"""
+    textutil = shutil.which("textutil")
+    if not textutil:
+        raise RuntimeError("系统缺少 textutil")
+    os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
+    proc = subprocess.run(
+        [textutil, "-convert", dst_ext, "-output", dst_path, src_path],
+        timeout=timeout,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0 or not os.path.isfile(dst_path):
+        tail = (proc.stderr or proc.stdout or "")[-300:]
+        raise RuntimeError(f"textutil 转换失败：{tail}")
+    return {"ok": True, "engine": "textutil"}
+
+
+def native_images_to_pdf(image_paths, dst_path, timeout=120):
+    """将多张图片（含 HEIC/PNG/JPG/TIFF）合并输出为多页 PDF。"""
+    helper = ensure_swift_helper("mac-agent-html2pdf", _HTML2PDF_SWIFT)
+    os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
+    proc = subprocess.run(
+        [helper, "images", dst_path] + list(image_paths),
+        timeout=timeout,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0 or not os.path.isfile(dst_path):
+        tail = (proc.stderr or proc.stdout or "")[-300:]
+        raise RuntimeError(f"图片合成 PDF 失败：{tail}")
+    pages = len(image_paths)
+    for line in reversed(proc.stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                pages = json.loads(line).get("pages", pages)
+                break
+            except json.JSONDecodeError:
+                pass
+    return {"ok": True, "engine": "macos_native", "pages": pages}
+
+
+def native_vision_ocr(path, page_spec="", timeout=180):
+    """调用 macOS Apple Vision 框架对图片或扫描版 PDF 执行离线中英文 OCR。"""
+    helper = ensure_swift_helper("mac-agent-ocr", _VISION_OCR_SWIFT)
+    cmd = [helper, path]
+    if page_spec:
+        cmd.append(str(page_spec))
+    proc = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
+    raw = (proc.stdout or "").strip()
+    data = None
+    for line in reversed(raw.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+                break
+            except json.JSONDecodeError:
+                pass
+    if proc.returncode != 0 or not isinstance(data, dict) or not data.get("ok"):
+        err = (data or {}).get("error") if isinstance(data, dict) else ""
+        tail = err or (proc.stderr or raw)[-300:] or "Vision OCR 执行失败"
+        raise RuntimeError(tail)
+    return data

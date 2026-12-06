@@ -9,6 +9,7 @@ from .web import WebToolsMixin
 
 PARALLEL_TOOLS = {
     "scan_folder", "read_file", "read_pdf", "read_word", "read_rtf",
+    "read_slides", "read_excel", "ocr_image", "spotlight_search",
     "search_text", "read_clipboard", "list_bookmarks",
     "lookup_creator", "fetch_web", "search_web",
 }
@@ -24,8 +25,13 @@ class ToolDispatcherMixin(FileToolsMixin, DocumentToolsMixin, SystemToolsMixin, 
             "read_pdf": self._tool_read_pdf,
             "read_word": self._tool_read_word,
             "read_rtf": self._tool_read_rtf,
+            "read_slides": self._tool_read_slides,
+            "read_excel": self._tool_read_excel,
+            "ocr_image": self._tool_ocr_image,
+            "pdf_tools": self._tool_pdf_tools,
             "convert_file": self._tool_convert,
             "search_text": self._tool_search,
+            "spotlight_search": self._tool_spotlight_search,
             "create_archive": self._tool_create_archive,
             "extract_archive": self._tool_extract_archive,
             "read_clipboard": self._tool_read_clipboard,

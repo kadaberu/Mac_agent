@@ -506,10 +506,11 @@ class WebToolsMixin:
             return {"error": f"无法识别或搜到网站：{url}（请检查名称或提供完整网址）"}
         label = f"{title}（{target}）" if (title and title != url and title != target) else target
         res = self._open_and_audit(target, "open_url", args, f"已在浏览器打开 {label}")
-        if res.get("ok") and cands:
-            res["resolved_from"] = url
+        if res.get("ok"):
             res["url"] = target
-            res["candidates"] = [{"title": c["title"], "url": c["url"]} for c in cands[:3]]
+            if cands:
+                res["resolved_from"] = url
+                res["candidates"] = [{"title": c["title"], "url": c["url"]} for c in cands[:3]]
         return res
 
     def _tool_open_tab(self, args):
@@ -519,10 +520,11 @@ class WebToolsMixin:
             return {"error": f"无法识别或搜到网站：{url}（请检查名称或提供完整网址）"}
         label = f"{title}（{target}）" if (title and title != url and title != target) else target
         res = self._open_and_audit(target, "open_tab", args, f"已在新标签页打开 {label}")
-        if res.get("ok") and cands:
-            res["resolved_from"] = url
+        if res.get("ok"):
             res["url"] = target
-            res["candidates"] = [{"title": c["title"], "url": c["url"]} for c in cands[:3]]
+            if cands:
+                res["resolved_from"] = url
+                res["candidates"] = [{"title": c["title"], "url": c["url"]} for c in cands[:3]]
         return res
 
     # ---------- HTTP 抓取与 HTML 正文提取 ----------

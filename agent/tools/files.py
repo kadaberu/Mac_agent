@@ -100,6 +100,12 @@ class FileToolsMixin:
                     return {"error": "read_file 不能读取 Word 文件，请改用 read_word 工具"}
                 if ext == "rtf":
                     return {"error": "read_file 不能读取 RTF 文件，请改用 read_rtf 工具"}
+                if ext in ("pptx", "ppt"):
+                    return {"error": "read_file 不能读取 PPT 课件，请改用 read_slides 工具"}
+                if ext == "xlsx":
+                    return {"error": "read_file 不能读取 Excel 表格，请改用 read_excel 工具"}
+                if ext in ("png", "jpg", "jpeg", "heic", "tiff", "tif", "bmp", "webp"):
+                    return {"error": "read_file 不能读取图片，如需识别图中文字请改用 ocr_image 工具"}
                 return {"error": f"不支持读取 .{ext} 文件（如确为文本，可换用 read_file 读取无扩展名或常见文本格式）"}
         size = os.path.getsize(real)
         if size > MAX_READ_BYTES:
@@ -304,6 +310,112 @@ class FileToolsMixin:
                 result["ok"] = True
                 result["note"] = "本地未找到匹配文件或脚本，已自动联网检索并返回相关结果"
         return result
+
+    @staticmethod
+    def _mdfind_escape(text):
+        return (text or "").replace("\\", "\\\\").replace('"', '\\"')
+
+    def _tool_spotlight_search(self, args):
+        """基于 macOS 原生 Spotlight (mdfind) 的毫秒级文件名/内容/扩展名/修改时间检索。"""
+        mdfind = shutil.which("mdfind")
+        if not mdfind:
+            return {"error": "系统缺少 mdfind（仅支持 macOS Spotlight），请改用 search_text"}
+
+        query = (args.get("query") or "").strip()
+        file_type = (args.get("file_type") or "").strip()
+        name_only = bool(args.get("name_only", False))
+        modified_days = args.get("modified_days")
+        if not query and not file_type and modified_days is None:
+            return {"error": "至少需要提供 query、file_type 或 modified_days 之一"}
+
+        raw_scope = (args.get("path") or "").strip()
+        if raw_scope in ("all", "/", "全盘"):
+            scope_dir = None
+        elif raw_scope:
+            scope_dir = self._resolve(raw_scope, must_exist=True)
+            if not os.path.isdir(scope_dir):
+                return {"error": f"不是目录：{raw_scope}"}
+        else:
+            scope_dir = os.path.realpath(os.path.expanduser("~"))
+
+        try:
+            max_results = max(1, min(100, int(args.get("max_results") or 30)))
+        except (TypeError, ValueError):
+            max_results = 30
+
+        clauses = []
+        if query:
+            esc = self._mdfind_escape(query)
+            if name_only:
+                clauses.append(f'kMDItemFSName == "*{esc}*"cd')
+            else:
+                clauses.append(f'(kMDItemFSName == "*{esc}*"cd || kMDItemTextContent == "*{esc}*"cd)')
+
+        exts = [
+            e.strip().lstrip(".").lower()
+            for e in file_type.replace("，", ",").split(",")
+            if e.strip()
+        ]
+        if exts:
+            ext_clauses = [f'kMDItemFSName == "*.{self._mdfind_escape(e)}"cd' for e in exts]
+            clauses.append("(" + " || ".join(ext_clauses) + ")")
+
+        if modified_days is not None:
+            try:
+                days = max(0, int(modified_days))
+                clauses.append(f"kMDItemFSContentChangeDate >= $time.today(-{days})")
+            except (TypeError, ValueError):
+                return {"error": "modified_days 必须是非负整数"}
+
+        expr = " && ".join(clauses)
+        cmd = [mdfind]
+        if scope_dir:
+            cmd += ["-onlyin", scope_dir]
+        cmd.append(expr)
+
+        try:
+            proc = subprocess.run(cmd, timeout=20, capture_output=True, text=True)
+        except subprocess.TimeoutExpired:
+            return {"error": "Spotlight 检索超时，请缩小检索目录或补充关键词"}
+        if proc.returncode != 0 and not proc.stdout:
+            return {"error": f"Spotlight 检索失败：{(proc.stderr or '').strip()[:200]}"}
+
+        noise_markers = (
+            "/.Trash/", "/Library/", "/node_modules/", "/.git/",
+            "/__pycache__/", "/.cache/", "/.venv/", "/.npm/",
+        )
+        hits = []
+        for line in proc.stdout.splitlines():
+            p = line.strip()
+            if not p or any(mk in p for mk in noise_markers):
+                continue
+            try:
+                real_p = os.path.realpath(p)
+                st = os.stat(real_p)
+                if not os.path.isfile(real_p):
+                    continue
+                hits.append((st.st_mtime, st.st_size, real_p))
+            except OSError:
+                continue
+
+        hits.sort(key=lambda x: x[0], reverse=True)
+        matches = [
+            {
+                "path": self._display(p),
+                "size": sz,
+                "modified": _dt.datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M"),
+            }
+            for mt, sz, p in hits[:max_results]
+        ]
+        return {
+            "ok": True,
+            "engine": "spotlight",
+            "query": query,
+            "scope": self._display(scope_dir) if scope_dir else "/",
+            "matches": matches,
+            "total": len(hits),
+            "truncated": len(hits) > max_results,
+        }
 
     def _tool_create_archive(self, args):
         files = args.get("files") or []

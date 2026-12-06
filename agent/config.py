@@ -10,6 +10,7 @@ QWEN_AGENT_PROXY = os.environ.get("QWEN_AGENT_PROXY", "")
 AUDIT_LOG = os.environ.get("QWEN_AGENT_AUDIT", os.path.expanduser("~/.local-file-agent/audit.log"))
 MEMORY_FILE = os.environ.get("QWEN_AGENT_MEMORY", os.path.expanduser("~/.local-file-agent/memory.md"))
 BOOKMARKS_FILE = os.environ.get("QWEN_AGENT_BOOKMARKS", os.path.expanduser("~/.local-file-agent/bookmarks.json"))
+HELPER_BIN_DIR = os.path.expanduser("~/.local-file-agent/bin")
 TRASH_DEFAULT = os.path.expanduser("~/.Trash")
 
 MAX_FILES = 500
@@ -43,11 +44,16 @@ USER_FOLDER_NAMES = {
 
 CONVERT_EXTS = {
     "pdf": "pdf",
+    "ppt": "ppt",
+    "pptx": "pptx",
     "docx": "docx:MS Word 2007 XML",
     "doc": "doc:MS Word 97",
     "rtf": "rtf:Rich Text Format",
+    "html": "html:HTML",
     "txt": "txt:Text",
 }
+
+IMAGE_EXTS = {"png", "jpg", "jpeg", "heic", "tiff", "tif", "bmp", "webp", "gif"}
 
 COMMON_SITES = {
     "youtube": "https://www.youtube.com",
@@ -116,25 +122,29 @@ EVIDENCE_TOOLS = {
 }
 
 TOOL_INTENT_RE = re.compile(
-    r"扫描|读取|阅读|查看|创建|新建|写入|保存|移动|移到|复制|删除|整理|打包|解压|转换|备份|"
+    r"扫描|读取|阅读|查看|创建|新建|写入|保存|移动|移到|复制|删除|整理|打包|解压|转换|转化|转成|转为|备份|"
+    r"合并|拆分|提取|识别|ocr|spotlight|mdfind|全盘|课件|表格|幻灯片|扫描件|"
     r"搜索|检索|搜一下|搜|查找|找一下|找个|找一个|查一下|查查|查询|剪贴板|记住|收藏|书签|重命名|关闭|打开|访问|上网|联网|"
     r"桌面|下载|文档|图片|影片|文件|目录|文件夹|脚本|代码|网页|网站|官网|网址|链接|浏览器|视频|频道|博主|UP主|主页|首页|空间|"
     r"百度|必应|谷歌|知乎|微博|抖音|淘宝|京东|油管|b站|p站|"
     r"google|bing|baidu|duckduckgo|youtube|bilibili|github|zhihu|weibo|pixiv|twitter|reddit|deepseek|chatgpt|steam|"
-    r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai|py|sh|js|ts|md|txt|pdf|docx|rtf|zip)\b|"
-    r"scan|read|write|create|move|copy|delete|search|find|open|convert|backup|archive|"
-    r"bookmark|clipboard|remember|rename|file|folder|directory|script|fetch|lookup|website|url|link",
+    r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai|py|sh|js|ts|md|txt|pdf|docx|doc|rtf|ppt|pptx|xlsx|html|zip|png|jpg|jpeg|heic)\b|"
+    r"scan|read|write|create|move|copy|delete|search|find|open|close|quit|launch|visit|convert|backup|archive|"
+    r"merge|split|extract|slide|excel|spreadsheet|bookmark|clipboard|remember|rename|file|folder|directory|script|fetch|lookup|website|url|link",
     re.I,
 )
 
 # 精细化工具分组：显著降低每轮传给 7B 模型的 tool schema token 数（加速 2~3x）
 TOOL_GROUPS = {
     "file_read": ["scan_folder", "read_file", "search_text"],
+    "spotlight": ["spotlight_search", "search_text"],
     "file_write": ["write_file", "move_file", "copy_file", "delete_file"],
-    "doc_read": ["read_pdf", "read_word", "read_rtf"],
+    "doc_read": ["read_pdf", "read_word", "read_rtf", "read_slides", "read_excel"],
+    "ocr": ["ocr_image", "read_pdf"],
+    "pdf_ops": ["pdf_tools", "read_pdf"],
     "archive": ["create_archive", "extract_archive"],
     "convert": ["convert_file"],
-    "image": ["process_image"],
+    "image": ["process_image", "ocr_image"],
     "backup": ["backup_folder"],
     "clipboard": ["read_clipboard", "write_clipboard"],
     "memory": ["remember"],
@@ -150,15 +160,32 @@ TOOL_GROUP_RE = {
         r"\.(?:txt|md|py|sh|js|ts|json|csv|yaml|yml|log|conf|c|cpp|h|rs)\b|scan|read|find|file|folder|script",
         re.I,
     ),
+    "spotlight": re.compile(
+        r"spotlight|mdfind|全盘|电脑里|本机|mac上|上周|最近.{0,6}(?:改|修改|编辑|新建|文件|pdf|ppt|文档)|"
+        r"天内|昨天.{0,6}文件|recent\s+(?:files?|pdfs?|docs?)|search\s+(?:mac|disk|spotlight)",
+        re.I,
+    ),
     "file_write": re.compile(
         r"创建|新建|写入|保存|修改|移动|移到|重命名|复制|拷贝|删除|移除|整理|归档|"
         r"write|create|move|copy|delete|rename",
         re.I,
     ),
-    "doc_read": re.compile(r"pdf|word|docx|doc|rtf|合同|报告|简历", re.I),
+    "doc_read": re.compile(
+        r"pdf|word|docx|doc|rtf|ppt|pptx|excel|xlsx|课件|幻灯片|表格|合同|报告|简历|slide|spreadsheet",
+        re.I,
+    ),
+    "ocr": re.compile(
+        r"ocr|识别.{0,6}(?:文字|字|文本)|提取.{0,6}文字|扫描件|扫描版|截图.{0,6}文字|图片.{0,6}文字|recognize\s+text",
+        re.I,
+    ),
+    "pdf_ops": re.compile(
+        r"合并.{0,8}pdf|拆分.{0,8}pdf|提取.{0,6}页|合成.{0,6}pdf|图片.{0,6}pdf|pdf.{0,6}(?:合并|拆分|几页|页数|信息)|"
+        r"merge\s+pdf|split\s+pdf|extract\s+pages?|images?_to_pdf|pdf\s+info",
+        re.I,
+    ),
     "archive": re.compile(r"打包|压缩|解压|归档|archive|zip", re.I),
-    "convert": re.compile(r"转换|转化|转成|convert", re.I),
-    "image": re.compile(r"图片|照片|缩小|缩放|resize|sips|jpg|jpeg|png|heic|webp", re.I),
+    "convert": re.compile(r"转换|转化|转成|转为|导出.{0,6}pdf|convert", re.I),
+    "image": re.compile(r"图片|照片|截图|缩小|缩放|resize|sips|jpg|jpeg|png|heic|webp|tiff", re.I),
     "backup": re.compile(r"备份|backup", re.I),
     "clipboard": re.compile(r"剪贴板|粘贴板|clipboard", re.I),
     "memory": re.compile(r"记住|记一下|偏好|以后记得|remember", re.I),

@@ -11,7 +11,7 @@ from .config import AUDIT_LOG, USER_FOLDER_NAMES
 class PathMixin:
     _LOOSE_EXT_PREF = [
         "", "txt", "md", "markdown", "log", "csv", "json",
-        "pdf", "docx", "doc", "rtf", "py", "sh", "html", "xml",
+        "pdf", "docx", "doc", "pptx", "ppt", "xlsx", "rtf", "html", "py", "sh", "xml",
     ]
 
     def _resolve(self, path, must_exist=False, write=False, exts=None):

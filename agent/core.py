@@ -32,11 +32,33 @@ from .tools import ToolDispatcherMixin
 
 
 class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
-    # 单步确定性指令快车道正则（不走大模型，~20ms 直达，绝不误拦截复合句）
-    _FAST_OPEN_RE = re.compile(r"^(?:请|帮我)?(?:打开|访问|进入)\s*([^\s，。！？,]+)\s*[。！!]?$", re.I)
-    _FAST_CLOSE_RE = re.compile(r"^(?:请|帮我)?(?:关闭|退出)\s*([^\s，。！？,]+)\s*[。！!]?$", re.I)
-    _FAST_BOOKMARKS_RE = re.compile(r"^(?:请|帮我)?(?:列出|查看|看看)(?:我的)?(?:全部|所有)?(?:书签|收藏)\s*[。！!]?$")
-    _FAST_CLIPBOARD_RE = re.compile(r"^(?:请|帮我)?(?:读取|查看|看看)剪贴板\s*[。！!]?$")
+    # 单步确定性指令快车道正则（中英文均不走大模型，~20ms 直达，绝不误拦截复合句）
+    _FAST_OPEN_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:打开|访问|进入)\s*([^\s，。！？,]+)\s*[。！!]?"
+        r"|(?:please\s+)?(?:open|visit|go\s+to|launch)\s+([^\s,.;!?]+(?:\s+[a-zA-Z0-9.\-+]+){0,2})\s*[.!]?)$",
+        re.I,
+    )
+    _FAST_CLOSE_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:关闭|退出)\s*([^\s，。！？,]+)\s*[。！!]?"
+        r"|(?:please\s+)?(?:close|quit)\s+([a-zA-Z0-9\u4e00-\u9fff][a-zA-Z0-9\u4e00-\u9fff .\-+]{0,36}?)\s*[.!]?)$",
+        re.I,
+    )
+    _FAST_BOOKMARKS_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:列出|查看|看看)(?:我的)?(?:全部|所有)?(?:书签|收藏)\s*[。！!]?"
+        r"|(?:please\s+)?(?:list|show|view)\s+(?:all\s+)?(?:my\s+)?bookmarks?\s*[.!]?)$",
+        re.I,
+    )
+    _FAST_CLIPBOARD_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:读取|查看|看看)剪贴板\s*[。！!]?"
+        r"|(?:please\s+)?(?:read|show|get|view|check)\s+(?:my\s+|the\s+)?clipboard\s*[.!]?)$",
+        re.I,
+    )
+    _EN_COMPLEX_WORDS = frozenset({
+        "and", "then", "to", "for", "with", "from", "in", "on", "of", "the", "my",
+        "a", "an", "this", "that", "summarize", "summary", "read", "search", "find",
+        "check", "show", "convert", "merge", "split", "ocr", "extract", "file", "folder",
+        "document", "pdf", "slide", "slides", "page", "pages", "video", "videos", "channel",
+    })
 
     def __init__(self, root, model=DEFAULT_MODEL, trash_dir=None):
         self.root = os.path.realpath(os.path.expanduser(root))
@@ -60,8 +82,8 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             "核心规则：\n"
             "1. 闲聊/写作/翻译直接回复，不调工具；涉及文件/脚本/网站/应用操作必须真实调用工具，严禁编造 JSON、图片链接或未执行的“已完成/已打开”。\n"
             "2. 路径：桌面/下载/文档/图片/影片自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
-            "3. 本地检索与联网回退：找本地脚本或文件时调用 search_text（同时查文件名与正文）；若本地未找到，search_text 会自动联网搜索并返回 web_fallback 结果（用户要打开则设 open_first=true），也可直接调用 search_web 联网检索并用 open_url 打开目标页。\n"
-            "4. 文档：PDF/Word/RTF 分别用 read_pdf / read_word / read_rtf，互转用 convert_file。\n"
+            "3. 本地检索与联网回退：目录内检索用 search_text（本地未找到会自动联网回退，要打开首条设 open_first=true）；跨目录/按最近修改天数秒搜本机文件用 spotlight_search（macOS mdfind）。\n"
+            "4. 文档与 PDF：PDF/Word/RTF/PPT/Excel 分别用 read_pdf（扫描件自动离线 Vision OCR）/ read_word / read_rtf / read_slides / read_excel；图片文字识别用 ocr_image；格式转换（含 PPT/Word/HTML 转 PDF）用 convert_file（零 LibreOffice 依赖）；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
             "5. 网页与应用：search_web 返回真实标题/网址/摘要（要打开首条设 open_first=true，打开搜索页设 open_browser=true）；fetch_web 抓正文总结；open_url/open_tab/open_app/close_app 直接执行无需确认。\n"
             "6. 视频与创作者：播视频用 search_video（支持 sort='播放量'/'最新'）；查中文博主主页先用 lookup_creator 拿真实句柄/UID，禁止硬拼 youtube.com/@中文 或 space.bilibili.com/中文。\n"
             "7. 多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English）。\n"
@@ -81,24 +103,42 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         return prompt
 
     def _try_fast_path(self, user_text):
-        """对极简、零歧义的只读/开关命令走零模型直连快车道（~20ms 响应）。"""
+        """对极简、零歧义的中英文只读/开关命令走零模型直连快车道（~20ms 响应）。"""
         text = user_text.strip()
         if len(text) > 80:
             return None
+        is_en = not bool(re.search(r"[\u4e00-\u9fff]", text))
 
         m = self._FAST_OPEN_RE.match(text)
         if m:
-            target = m.group(1).strip()
-            alias_key = target.lower().replace(" ", "")
+            target = (m.group(1) or m.group(2) or "").strip()
+            words_low = target.lower().split()
+            # 英文多词短语若包含连接词/复合动词/文件词，则不走快车道，交由大模型处理
+            if len(words_low) > 1 and any(w in self._EN_COMPLEX_WORDS for w in words_low):
+                return None
+            # 去掉英文尾部 website/site/app 修饰词
             explicit_web = bool(re.search(r"(?:官网|网站|网页|网址)$", target))
+            if re.search(r"\s+(?:website|site)$", target, re.I):
+                explicit_web = True
+                target = re.sub(r"\s+(?:website|site)$", "", target, flags=re.I).strip()
+            elif re.search(r"\s+app$", target, re.I):
+                target = re.sub(r"\s+app$", "", target, flags=re.I).strip()
+
+            alias_key = target.lower().replace(" ", "")
             # 排除明显是本地文件/文件夹、或带“的”的创作者主页/路径表达（交由正常流程处理）
             looks_local_or_complex = (
-                "的" in target
+                not target
+                or "的" in target
                 or "/" in target
                 or target.startswith("~")
                 or target in USER_FOLDER_NAMES
+                or target.lower() in {"desktop", "downloads", "documents", "pictures", "movies"}
                 or os.path.exists(os.path.join(self.root, target))
-                or bool(re.search(r"\.(?:txt|md|py|sh|js|ts|pdf|docx|doc|rtf|zip|png|jpg|jpeg|mp4|csv|json|c|cpp)$", target, re.I))
+                or bool(re.search(
+                    r"\.(?:txt|md|py|sh|js|ts|pdf|docx|doc|rtf|ppt|pptx|xlsx|html|zip|png|jpg|jpeg|heic|mp4|csv|json|c|cpp)$",
+                    target,
+                    re.I,
+                ))
             )
             if not looks_local_or_complex:
                 # 1) 已知网站 / 完整 URL / 显式域名（且不是 .app）
@@ -112,43 +152,58 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                         or "." in target
                     ):
                         res = self.execute_tool("open_url", {"url": norm_url})
+                        if res.get("ok") and is_en:
+                            return f"Opened {norm_url}"
                         return res.get("action") or res.get("error")
                 # 2) 本地已安装应用 / 应用别名（未明确说“官网/网站”时优先开本地 App）
                 if not explicit_web and (alias_key in APP_ALIASES or self._find_app(target)):
                     res = self.execute_tool("open_app", {"name": target})
+                    if res.get("ok") and is_en:
+                        return f"Opened {self._resolve_app_alias(target)}"
                     return res.get("action") or res.get("error")
                 # 3) 名单外网站：自动联网模糊检索真实官网并直接打开！
                 if not target.lower().endswith(".app") and len(target) >= 2:
                     res = self.execute_tool("open_url", {"url": target})
                     if res.get("ok"):
-                        msg = res.get("action") or f"已打开 {res.get('url', target)}"
+                        url = res.get("url", target)
+                        msg = (f"Opened {url}" if is_en else (res.get("action") or f"已打开 {url}"))
                         cands = res.get("candidates") or []
-                        others = [c for c in cands if c.get("url") != res.get("url")][:2]
+                        others = [c for c in cands if c.get("url") != url][:2]
                         if others:
-                            msg += "\n其他候选：\n" + "\n".join(f"- {c['title']}：{c['url']}" for c in others)
+                            hdr = "\nOther candidates:\n" if is_en else "\n其他候选：\n"
+                            sep = ": " if is_en else "："
+                            msg += hdr + "\n".join(f"- {c['title']}{sep}{c['url']}" for c in others)
                         return msg
 
         m = self._FAST_CLOSE_RE.match(text)
         if m:
-            target = m.group(1).strip()
+            target = (m.group(1) or m.group(2) or "").strip()
+            target = re.sub(r"\s+app$", "", target, flags=re.I).strip()
             alias_key = target.lower().replace(" ", "")
             if alias_key in APP_ALIASES or self._find_app(target):
                 res = self.execute_tool("close_app", {"name": target})
+                if res.get("ok") and is_en:
+                    return f"Closed {self._resolve_app_alias(target)}"
                 return res.get("action") or res.get("error")
 
         if self._FAST_BOOKMARKS_RE.match(text):
             res = self.execute_tool("list_bookmarks", {})
             bms = res.get("bookmarks") or []
             if not bms:
-                return "当前还没有本地书签。"
-            lines = [f"- {b['name']}：{b['url']}" for b in bms]
+                return "No local bookmarks yet." if is_en else "当前还没有本地书签。"
+            sep = ": " if is_en else "："
+            lines = [f"- {b['name']}{sep}{b['url']}" for b in bms]
+            if is_en:
+                return f"{len(bms)} bookmark(s):\n" + "\n".join(lines)
             return f"共有 {len(bms)} 个书签：\n" + "\n".join(lines)
 
         if self._FAST_CLIPBOARD_RE.match(text):
             res = self.execute_tool("read_clipboard", {})
             if "error" in res:
                 return res["error"]
-            return res["content"] if res["content"] else "剪贴板当前为空。"
+            if res["content"]:
+                return res["content"]
+            return "Clipboard is empty." if is_en else "剪贴板当前为空。"
 
         return None
 

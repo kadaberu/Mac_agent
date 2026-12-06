@@ -1,4 +1,4 @@
-"""Ollama / OpenAI function-calling tool schemas (30 tools)."""
+"""Ollama / OpenAI function-calling tool schemas (35 tools)."""
 
 TOOLS = [
     {
@@ -33,11 +33,13 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_pdf",
-            "description": "读取 PDF 文件的文字内容（内置 pypdf，无需额外安装；图片型/扫描件 PDF 无法提取文字）。",
+            "description": "读取 PDF 文件文字（内置 pypdf，零依赖；遇到扫描件/图片型 PDF 自动启用 macOS Apple Vision 离线中英文 OCR）。支持可选 pages 页码范围。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "任意本地 PDF 文件路径"},
+                    "pages": {"type": "string", "description": "可选页码范围，如 '1-5' 或 '1,3,5-8'"},
+                    "ocr": {"type": "boolean", "description": "可选：true 强制使用离线 OCR，false 禁用自动 OCR 回退"},
                 },
                 "required": ["path"],
             },
@@ -47,7 +49,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_word",
-            "description": "读取 Word（.docx/.doc）文件的文字内容（.docx 原生解析，.doc 依赖本机 LibreOffice）。",
+            "description": "读取 Word（.docx/.doc）文件的文字内容（.docx 原生 XML 解析，.doc 优先使用 macOS 原生 textutil，无需 LibreOffice）。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -60,8 +62,76 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "read_slides",
+            "description": "读取 PowerPoint 课件（.pptx / .ppt）的逐页正文内容与备注（零外部依赖，支持修复旧版 PPT 数学符号）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "任意本地 .pptx 或 .ppt 文件路径"},
+                    "slides": {"type": "string", "description": "可选幻灯片页码范围（仅 .pptx），如 '1-10'"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_excel",
+            "description": "原生读取 Excel（.xlsx）工作表数据并格式化为表格文本，零外部依赖。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "任意本地 .xlsx 文件路径"},
+                    "sheet": {"type": "string", "description": "可选工作表名称或序号（从 1 开始），不填读全部"},
+                    "max_rows": {"type": "integer", "description": "每个工作表最多读取行数（默认 200）"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ocr_image",
+            "description": "使用 macOS 原生 Apple Vision 框架对图片（png/jpg/heic/tiff/bmp/webp）或扫描版 PDF 执行离线中英文文字识别（OCR）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "本地图片或 PDF 文件路径"},
+                    "pages": {"type": "string", "description": "当 path 为 PDF 时的可选页码范围，如 '1-5'"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pdf_tools",
+            "description": "零依赖 PDF 工具箱：查看页数信息（info）、合并多个 PDF（merge）、按页拆分提取（split）、或将多张图片/图片文件夹合成为 PDF（images_to_pdf）。写操作执行前会请求确认。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "操作类型：info / merge / split / images_to_pdf"},
+                    "src": {"type": "string", "description": "单个源文件路径（用于 info 或 split）"},
+                    "inputs": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "多个输入路径列表（用于 merge 或 images_to_pdf，也可传图片文件夹）",
+                    },
+                    "pages": {"type": "string", "description": "用于 split 的页码范围，如 '1-5,8,10-12'"},
+                    "output": {"type": "string", "description": "输出 .pdf 文件路径（用于 merge / split / images_to_pdf）"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "convert_file",
-            "description": "在 PDF / Word（docx、doc）/ RTF / txt 之间互相转换（依赖本机 LibreOffice）。执行前会请求用户确认。",
+            "description": "原生文档/课件格式转换：支持将 PPT/PPTX/Word(docx/doc)/RTF/HTML/TXT 转为矢量 PDF，以及 docx/doc/rtf/html/txt 互转（使用 macOS 原生 QuickLook/WebKit/textutil，无需安装 LibreOffice）。执行前会请求用户确认。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -161,6 +231,25 @@ TOOLS = [
                     "open_first": {"type": "boolean", "description": "触发联网回退时是否自动在浏览器打开第 1 条结果（默认 false）"},
                 },
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "spotlight_search",
+            "description": "使用 macOS 原生 Spotlight（mdfind）毫秒级检索电脑中的文件，支持按关键词（文件名+全文）、文件扩展名、目录范围和最近修改天数筛选，并按最新修改时间排序。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "搜索关键词（可选，配合 file_type 或 modified_days 可留空）"},
+                    "path": {"type": "string", "description": "限定目录（默认主目录 ~，传 'all' 查全盘）"},
+                    "file_type": {"type": "string", "description": "可选文件后缀过滤，如 'pdf' 或 'ppt,pptx'"},
+                    "modified_days": {"type": "integer", "description": "可选：只查最近 N 天内修改过的文件，如 7"},
+                    "name_only": {"type": "boolean", "description": "是否仅按文件名匹配（默认 false，同时搜内容）"},
+                    "max_results": {"type": "integer", "description": "最多返回条数（默认 30）"},
+                },
+                "required": [],
             },
         },
     },

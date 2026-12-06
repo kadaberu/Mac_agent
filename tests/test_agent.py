@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -15,6 +16,10 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 import agent as ag  # noqa: E402
+from agent.tools.macos_native import (  # noqa: E402
+    extract_slides_text_from_quicklook_html,
+    fix_quicklook_html,
+)
 
 
 class TestWebAndRouting(unittest.TestCase):
@@ -237,6 +242,204 @@ class TestCoreAndFileSafety(unittest.TestCase):
              patch.object(self.a, "_open_url_in_browser", return_value=(True, "")):
             reply = self.a.run_turn("打开 豆瓣")
         self.assertIn("https://www.douban.com/", reply)
+
+    def test_english_fast_path_open_close_bookmarks_clipboard(self):
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")):
+            r1 = self.a.run_turn("open YouTube")
+        self.assertEqual(r1, "Opened https://www.youtube.com")
+
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch.object(self.a, "_resolve_site_url", return_value=("https://huggingface.co/", "Hugging Face", [])), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")):
+            r2 = self.a.run_turn("open HuggingFace")
+        self.assertIn("https://huggingface.co/", r2)
+
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch("subprocess.run", return_value=unittest.mock.MagicMock(returncode=0, stdout="closed", stderr="")):
+            r3 = self.a.run_turn("close Safari")
+        self.assertEqual(r3, "Closed Safari")
+
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch.object(self.a, "_load_bookmarks", return_value=[{"name": "Docs", "url": "https://docs.python.org"}]):
+            r4 = self.a.run_turn("list my bookmarks")
+        self.assertIn("1 bookmark(s)", r4)
+        self.assertIn("https://docs.python.org", r4)
+
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch("subprocess.run", return_value=unittest.mock.MagicMock(returncode=0, stdout="hello clip", stderr="")):
+            r5 = self.a.run_turn("read clipboard")
+        self.assertEqual(r5, "hello clip")
+
+        # Complex English sentences must NOT be hijacked by fast path
+        self.assertIsNone(self.a._try_fast_path("open python.org and summarize"))
+        self.assertIsNone(self.a._try_fast_path("open report.pdf"))
+
+    def test_fix_quicklook_html_symbol_and_wingdings_glyphs(self):
+        raw = (
+            '<style>.s30.s30 {font-family:"Symbol";} .s26.s26 {font-family:"Wingdings";}</style>'
+            '<div class="slide"><p><span class="s30">10\uf057 cos\uf06a \uf044 w</span>'
+            '<span class="s26">\uf083</span></p><p>下 页</p></div>'
+        )
+        fixed = fix_quicklook_html(raw)
+        self.assertIn("10Ω cosφ Δ ω", fixed)
+        self.assertIn("③", fixed)
+        self.assertNotIn('"Symbol"', fixed)
+        extracted = extract_slides_text_from_quicklook_html(raw)
+        self.assertIn("=== Slide 1 ===", extracted)
+        self.assertIn("10Ω", extracted)
+        self.assertNotIn("下 页", extracted)
+
+    def test_read_pptx_and_xlsx_native_xml(self):
+        pptx_path = os.path.join(self.tmpdir, "deck.pptx")
+        with zipfile.ZipFile(pptx_path, "w") as zf:
+            zf.writestr(
+                "ppt/slides/slide1.xml",
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+                ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Chapter 1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+            )
+            zf.writestr(
+                "ppt/slides/slide2.xml",
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+                ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Three Phase Circuits</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+            )
+            zf.writestr(
+                "ppt/notesSlides/notesSlide2.xml",
+                '<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+                ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<a:p><a:r><a:t>Key exam topic</a:t></a:r></a:p></p:notes>',
+            )
+        res_ppt = self.a.execute_tool("read_slides", {"path": "deck.pptx"})
+        self.assertEqual(res_ppt["total_slides"], 2)
+        self.assertIn("Chapter 1", res_ppt["content"])
+        self.assertIn("Three Phase Circuits", res_ppt["content"])
+        self.assertIn("Key exam topic", res_ppt["content"])
+
+        res_ppt2 = self.a.execute_tool("read_slides", {"path": "deck.pptx", "slides": "2"})
+        self.assertNotIn("Chapter 1", res_ppt2["content"])
+        self.assertIn("Three Phase Circuits", res_ppt2["content"])
+
+        xlsx_path = os.path.join(self.tmpdir, "grades.xlsx")
+        with zipfile.ZipFile(xlsx_path, "w") as zf:
+            zf.writestr(
+                "xl/sharedStrings.xml",
+                '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<si><t>Name</t></si><si><t>Score</t></si><si><t>Alice</t></si></sst>',
+            )
+            zf.writestr(
+                "xl/workbook.xml",
+                '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+                ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<sheets><sheet name="Results" sheetId="1" r:id="rId1"/></sheets></workbook>',
+            )
+            zf.writestr(
+                "xl/_rels/workbook.xml.rels",
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+            )
+            zf.writestr(
+                "xl/worksheets/sheet1.xml",
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+                '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+                '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>98</v></c></row>'
+                '</sheetData></worksheet>',
+            )
+        res_xls = self.a.execute_tool("read_excel", {"path": "grades.xlsx"})
+        self.assertEqual(res_xls["sheets"], ["Results"])
+        self.assertIn("Name | Score", res_xls["content"])
+        self.assertIn("Alice | 98", res_xls["content"])
+
+    def test_pdf_tools_info_merge_split_and_ocr_fallback(self):
+        from pypdf import PdfWriter
+        p1 = os.path.join(self.tmpdir, "a.pdf")
+        p2 = os.path.join(self.tmpdir, "b.pdf")
+        merged = os.path.join(self.tmpdir, "merged.pdf")
+        split_out = os.path.join(self.tmpdir, "split.pdf")
+        for path, count in ((p1, 2), (p2, 3)):
+            w = PdfWriter()
+            for _ in range(count):
+                w.add_blank_page(width=612, height=792)
+            with open(path, "wb") as fh:
+                w.write(fh)
+
+        info = self.a.execute_tool("pdf_tools", {"action": "info", "src": "a.pdf"})
+        self.assertTrue(info["ok"])
+        self.assertEqual(info["pages"], 2)
+
+        with patch.object(self.a, "_ask", return_value=True):
+            mres = self.a.execute_tool("pdf_tools", {"action": "merge", "inputs": ["a.pdf", "b.pdf"], "output": "merged.pdf"})
+            self.assertTrue(mres["ok"])
+            self.assertEqual(mres["pages"], 5)
+            self.assertTrue(os.path.isfile(merged))
+
+            sres = self.a.execute_tool("pdf_tools", {"action": "split", "src": "merged.pdf", "pages": "2-4", "output": "split.pdf"})
+            self.assertTrue(sres["ok"])
+            self.assertEqual(sres["pages"], 3)
+            self.assertTrue(os.path.isfile(split_out))
+
+        # Blank/scanned PDF automatically falls back to Vision OCR
+        fake_ocr = {"ok": True, "total_pages": 2, "ocr_pages": [1, 2], "text": "--- Page 1 ---\nScanned text OK"}
+        with patch("agent.tools.documents.native_vision_ocr", return_value=fake_ocr) as mock_ocr:
+            rpdf = self.a.execute_tool("read_pdf", {"path": "a.pdf"})
+        self.assertTrue(rpdf["ocr_used"])
+        self.assertIn("Scanned text OK", rpdf["content"])
+        mock_ocr.assert_called_once()
+
+    def test_convert_file_routes_natively_without_libreoffice(self):
+        ppt = os.path.join(self.tmpdir, "lecture.ppt")
+        with open(ppt, "wb") as fh:
+            fh.write(b"fake-ppt")
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch("shutil.which", return_value=None), \
+             patch("agent.tools.documents.native_convert_to_pdf", return_value={"ok": True, "engine": "macos_native", "pages": 12}) as mock_conv:
+            res = self.a.execute_tool("convert_file", {"src": "lecture.ppt", "dst": "lecture.pdf"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["engine"], "macos_native")
+        self.assertEqual(res["pages"], 12)
+        mock_conv.assert_called_once()
+
+    def test_spotlight_search_builds_mdfind_query_and_sorts_results(self):
+        f1 = os.path.join(self.tmpdir, "older.pdf")
+        f2 = os.path.join(self.tmpdir, "newer.pdf")
+        with open(f1, "w") as fh:
+            fh.write("a")
+        with open(f2, "w") as fh:
+            fh.write("b")
+        os.utime(f1, (1700000000, 1700000000))
+        os.utime(f2, (1700005000, 1700005000))
+
+        captured = {}
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            return unittest.mock.MagicMock(returncode=0, stdout=f"{f1}\n{f2}\n/Users/x/Library/Caches/noise.pdf\n", stderr="")
+
+        with patch("shutil.which", return_value="/usr/bin/mdfind"), \
+             patch("subprocess.run", side_effect=fake_run):
+            res = self.a.execute_tool("spotlight_search", {
+                "query": "电路",
+                "path": self.tmpdir,
+                "file_type": "pdf",
+                "modified_days": 7,
+            })
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["total"], 2)
+        self.assertEqual(res["matches"][0]["path"], "newer.pdf")
+        expr = captured["cmd"][-1]
+        self.assertIn('kMDItemFSName == "*.pdf"cd', expr)
+        self.assertIn("$time.today(-7)", expr)
+
+    def test_surgical_routing_for_new_tools(self):
+        sel_spot = {t["function"]["name"] for t in self.a._select_tools("在电脑里全盘找上周修改过的电路 PDF")}
+        self.assertIn("spotlight_search", sel_spot)
+        sel_ocr = {t["function"]["name"] for t in self.a._select_tools("OCR 识别 桌面/截图.png 里的文字")}
+        self.assertIn("ocr_image", sel_ocr)
+        sel_pdf = {t["function"]["name"] for t in self.a._select_tools("合并 桌面/a.pdf 和 桌面/b.pdf")}
+        self.assertIn("pdf_tools", sel_pdf)
+        sel_ppt = {t["function"]["name"] for t in self.a._select_tools("把 桌面/课件.ppt 转为 PDF")}
+        self.assertIn("convert_file", sel_ppt)
+        self.assertIn("read_slides", sel_ppt)
 
 
 if __name__ == "__main__":
