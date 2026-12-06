@@ -20,6 +20,14 @@ from ..config import (
     WEB_CACHE_TTL,
 )
 from .browser import is_current_page_ref
+from .macos_native import native_render_webpage
+
+_MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024  # 200 MB
+_JS_STUB_RE = re.compile(
+    r"enable javascript|turn on javascript|javascript is required|javascript is disabled|"
+    r"please enable cookies|请开启\s*javascript|请启用\s*javascript|浏览器不支持\s*javascript",
+    re.I,
+)
 
 
 class WebSearchMixin:
@@ -530,12 +538,56 @@ class WebSearchMixin:
                 return target
         return url
 
-    def _search_bing(self, query, use_cn=False, limit=8):
+    @staticmethod
+    def _normalize_freshness(raw):
+        s = (raw or "").strip().lower()
+        mapping = {
+            "day": "day", "today": "day", "d": "day", "1d": "day", "24h": "day", "一天": "day", "今天": "day", "最近一天": "day",
+            "week": "week", "w": "week", "7d": "week", "一周": "week", "本周": "week", "最近一周": "week",
+            "month": "month", "m": "month", "30d": "month", "一月": "month", "本月": "month", "最近一月": "month", "一个月": "month",
+            "year": "year", "y": "year", "365d": "year", "一年": "year", "最近一年": "year",
+        }
+        return mapping.get(s, "")
+
+    @staticmethod
+    def _extract_links_from_html(raw_html, base_url, limit=30):
+        cleaned = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw_html or "")
+        links = []
+        seen = set()
+        for href, inner in re.findall(r'(?is)<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', cleaned):
+            href = _html.unescape(href).strip()
+            if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                continue
+            full = urllib.parse.urljoin(base_url, href)
+            if not full.startswith(("http://", "https://")) or full in seen:
+                continue
+            txt = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", inner))).strip()
+            if not txt:
+                continue
+            seen.add(full)
+            links.append({"text": txt[:120], "url": full})
+            if len(links) >= limit:
+                break
+        return links
+
+    @staticmethod
+    def _needs_js_render(content):
+        stripped = (content or "").strip()
+        if len(stripped) < 40:
+            return True
+        if len(stripped) < 500 and _JS_STUB_RE.search(stripped):
+            return True
+        return False
+
+    def _search_bing(self, query, use_cn=False, limit=8, freshness=""):
         if use_cn:
             url = "https://cn.bing.com/search?q=" + urllib.parse.quote(query)
         else:
             mkt = "zh-CN" if re.search(r"[\u4e00-\u9fff]", query) else "en-US"
             url = f"https://www.bing.com/search?q={urllib.parse.quote(query)}&mkt={mkt}&setlang={mkt}"
+        bing_ez = {"day": "ez1", "week": "ez2", "month": "ez3"}.get(freshness)
+        if bing_ez:
+            url += f"&filters=ex1%3a%22{bing_ez}%22"
         raw = self._fetch_html(url, timeout=15, use_proxy=(False if use_cn else None))
         if not raw:
             return []
@@ -559,8 +611,11 @@ class WebSearchMixin:
                     break
         return results
 
-    def _search_duckduckgo(self, query, limit=8):
+    def _search_duckduckgo(self, query, limit=8, freshness=""):
         url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
+        ddg_df = {"day": "d", "week": "w", "month": "m", "year": "y"}.get(freshness)
+        if ddg_df:
+            url += f"&df={ddg_df}"
         raw = self._fetch_html(url, timeout=15)
         if not raw:
             return []
@@ -627,6 +682,20 @@ class WebSearchMixin:
                 return name, res
         return "", []
 
+    def _fetch_excerpt(self, item, max_chars=2500):
+        url = item.get("url") or ""
+        if not url:
+            return None
+        res = self._tool_fetch_web({"url": url, "render_js": False})
+        text = (res.get("content") or "").strip()
+        if not text:
+            return None
+        return {
+            "title": item.get("title") or url,
+            "url": url,
+            "content": text[:max_chars],
+        }
+
     def _tool_search_web(self, args):
         site_raw = (args.get("site") or "bing").strip()
         site = self._normalize_site(site_raw) or "bing"
@@ -634,6 +703,12 @@ class WebSearchMixin:
         open_first = bool(args.get("open_first", False))
         open_browser = bool(args.get("open_browser", False))
         regex_str = (args.get("regex") or "").strip()
+        site_filter_raw = (args.get("site_filter") or "").strip()
+        freshness = self._normalize_freshness(args.get("freshness") or "")
+        try:
+            fetch_top = max(0, min(3, int(args.get("fetch_top") or 0)))
+        except (TypeError, ValueError):
+            fetch_top = 0
         if not query:
             return {"error": "搜索关键词不能为空"}
 
@@ -644,7 +719,7 @@ class WebSearchMixin:
             except re.error as exc:
                 return {"error": f"正则表达式语法错误：{exc}"}
 
-        if not compiled_rx and re.match(r"^(?:https?://|www\.)\S+$", query, re.I):
+        if not compiled_rx and not site_filter_raw and re.match(r"^(?:https?://|www\.)\S+$", query, re.I):
             direct_url = query if re.match(r"^https?://", query, re.I) else "https://" + query
             opened = False
             if open_first or open_browser:
@@ -666,10 +741,18 @@ class WebSearchMixin:
             self._audit("search_web", args, {"ok": True, "count": 1, "opened": opened, "direct": True}, True)
             return direct_res
 
-        template = SEARCH_URLS.get(site) or SEARCH_URLS["bing"]
-        search_url = template.format(urllib.parse.quote(query))
+        site_filter = ""
+        effective_query = query
+        if site_filter_raw:
+            sf = re.sub(r"^https?://", "", site_filter_raw, flags=re.I).split("/")[0].strip()
+            if sf and f"site:{sf}".lower() not in query.lower():
+                site_filter = sf
+                effective_query = f"site:{sf} {query}"
 
-        cache_key = (site, query.casefold())
+        template = SEARCH_URLS.get(site) or SEARCH_URLS["bing"]
+        search_url = template.format(urllib.parse.quote(effective_query))
+
+        cache_key = (site, effective_query.casefold(), freshness)
         now = time.monotonic()
         cached = self._search_cache.get(cache_key)
         if cached and now - cached[0] < WEB_CACHE_TTL:
@@ -704,15 +787,15 @@ class WebSearchMixin:
             else:
                 if site == "duckduckgo":
                     order = [
-                        ("duckduckgo", lambda: self._search_duckduckgo(query)),
-                        ("bing_cn", lambda: self._search_bing(query, use_cn=True)),
-                        ("bing_intl", lambda: self._search_bing(query, use_cn=False)),
+                        ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
+                        ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
+                        ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
                     ]
                 else:
                     order = [
-                        ("bing_cn", lambda: self._search_bing(query, use_cn=True)),
-                        ("duckduckgo", lambda: self._search_duckduckgo(query)),
-                        ("bing_intl", lambda: self._search_bing(query, use_cn=False)),
+                        ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
+                        ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
+                        ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
                     ]
                 engine_used, results = self._race_search(order)
             if results:
@@ -726,6 +809,14 @@ class WebSearchMixin:
                 it for it in results
                 if compiled_rx.search(f"{it.get('title', '')} {it.get('url', '')} {it.get('snippet', '')}")
             ]
+
+        page_excerpts = []
+        if fetch_top > 0 and results:
+            targets = results[:fetch_top]
+            with ThreadPoolExecutor(max_workers=len(targets)) as ex:
+                for exc_item in ex.map(self._fetch_excerpt, targets):
+                    if exc_item:
+                        page_excerpts.append(exc_item)
 
         opened_url = ""
         opened = False
@@ -744,13 +835,14 @@ class WebSearchMixin:
                 return {"error": f"联网检索失败且无法打开浏览器：{err}"}
 
         if compiled_rx is not None and not results:
-            action = f"已检索「{query}」（共 {unfiltered_count} 条），但没有结果匹配正则 {regex_str!r}"
+            action = f"已检索「{effective_query}」（共 {unfiltered_count} 条），但没有结果匹配正则 {regex_str!r}"
         else:
             action = (
-                f"已检索「{query}」，找到 {len(results)} 条结果"
+                f"已检索「{effective_query}」，找到 {len(results)} 条结果"
                 + (f"（正则 {regex_str!r} 过滤自 {unfiltered_count} 条）" if compiled_rx is not None else "")
+                + (f"，并已并发读取前 {len(page_excerpts)} 篇正文" if page_excerpts else "")
                 + (f"，并已打开 {opened_url}" if opened else "")
-                if results else f"已在浏览器打开 {site} 搜索页：{query}"
+                if results else f"已在浏览器打开 {site} 搜索页：{effective_query}"
             )
         result = {
             "ok": True,
@@ -764,12 +856,18 @@ class WebSearchMixin:
             "opened_url": opened_url,
             "action": action,
         }
+        if site_filter:
+            result["site_filter"] = site_filter
+        if freshness:
+            result["freshness"] = freshness
         if regex_str:
             result["regex"] = regex_str
+        if page_excerpts:
+            result["page_excerpts"] = page_excerpts
         self._audit("search_web", args, {"ok": True, "count": len(results), "opened": opened}, True)
         return result
 
-    # ---------- 网页内容抓取与正则提取 ----------
+    # ---------- 网页内容抓取（含 WebKit 无头 JS 兜底、链接提取与正则提取） ----------
 
     def _tool_fetch_web(self, args):
         raw = (args.get("url") or "").strip()
@@ -781,6 +879,8 @@ class WebSearchMixin:
                 return {"error": err}
             raw = info["url"]
         regex_str = (args.get("regex") or "").strip()
+        extract_links = bool(args.get("extract_links", False))
+        render_js = args.get("render_js")  # True=强制, False=禁用, None=自动兜底
         compiled_rx = None
         if regex_str:
             try:
@@ -793,22 +893,60 @@ class WebSearchMixin:
         target = self._normalize_media_url(normalized)
         yt = shutil.which("yt-dlp")
         raw_html_text = ""
+        rendered_links = None
+        render_engine = "curl"
         try:
             if yt and ("youtube.com" in target or "youtu.be" in target or "bilibili.com" in target):
                 content = self._fetch_video_or_channel(target, yt)
+                render_engine = "yt-dlp"
                 if not content.strip():
                     return {"error": "没能从该页面提取到内容（站点反爬或页面结构变化）"}
             else:
-                raw_html_text = self._fetch_html(target) or ""
-                if not raw_html_text:
-                    return {"error": f"抓取失败：{target}（网络不通、HTTP 错误或站点拦截）"}
-                content = self._html_to_text(raw_html_text)
+                content = ""
+                if render_js is not True:
+                    raw_html_text = self._fetch_html(target) or ""
+                    if raw_html_text:
+                        content = self._html_to_text(raw_html_text)
+                rx_already_matched = compiled_rx is not None and bool(compiled_rx.search(content))
+                should_fallback_js = (
+                    render_js is True
+                    or (
+                        render_js is not False
+                        and not rx_already_matched
+                        and (not raw_html_text or self._needs_js_render(content))
+                    )
+                )
+                if should_fallback_js:
+                    try:
+                        wk = native_render_webpage(target)
+                        wk_text = (wk.get("text") or "").strip()
+                        wk_title = (wk.get("title") or "").strip()
+                        if wk_text:
+                            content = f"标题：{wk_title}\n\n{wk_text}" if wk_title else wk_text
+                            rendered_links = wk.get("links") or []
+                            render_engine = "webkit"
+                            if wk.get("url"):
+                                target = wk["url"]
+                    except Exception:
+                        if not content.strip():
+                            if not raw_html_text:
+                                return {"error": f"抓取失败：{target}（静态抓取与 WebKit 渲染均未拿到内容）"}
+                            return {"error": "页面没有提取到文字（JS 渲染兜底也未成功）"}
                 if not content.strip() and compiled_rx is None:
-                    return {"error": "页面没有提取到文字（可能是纯 JS 渲染）"}
+                    return {"error": f"抓取失败或页面无文字：{target}"}
         except subprocess.TimeoutExpired:
             return {"error": "抓取超时（页面过大或网络慢）"}
         except Exception as exc:
             return {"error": f"抓取失败：{exc}"}
+
+        links = None
+        if extract_links:
+            if rendered_links is not None:
+                links = rendered_links[:30]
+            elif raw_html_text:
+                links = self._extract_links_from_html(raw_html_text, target, limit=30)
+            else:
+                links = []
 
         if compiled_rx is not None:
             matched_values = []
@@ -832,19 +970,111 @@ class WebSearchMixin:
                         matched_values.append(val)
                         if len(matched_values) >= 50:
                             break
-            return {
+            out = {
                 "ok": True,
                 "url": target,
+                "render_engine": render_engine,
                 "regex": regex_str,
                 "match_count": len(matched_values),
                 "matches": matched_values[:50],
                 "matched_lines": matched_lines[:50],
                 "content": "\n".join(matched_lines[:50])[:MAX_READ_CHARS] if matched_lines else content[:4000],
             }
+            if links is not None:
+                out["links"] = links
+            return out
 
         truncated = len(content) > MAX_READ_CHARS
-        return {
+        out = {
             "url": target,
+            "render_engine": render_engine,
             "content": content[:MAX_READ_CHARS],
             "truncated": truncated,
         }
+        if links is not None:
+            out["links"] = links
+        return out
+
+    # ---------- 安全文件下载 ----------
+
+    @staticmethod
+    def _infer_download_name(url):
+        parsed = urllib.parse.urlparse(url)
+        base = urllib.parse.unquote(os.path.basename((parsed.path or "").rstrip("/")))
+        base = re.sub(r"[/\\:\x00-\x1f]", "_", base).strip(" .")
+        if not base or len(base) > 160:
+            base = f"download-{int(time.time())}"
+        return base
+
+    def _tool_download_file(self, args):
+        """安全下载网络文件到 root 或主目录（默认 ~/Downloads），带确认与 200MB 上限。"""
+        raw_url = (args.get("url") or "").strip()
+        if is_current_page_ref(raw_url) and hasattr(self, "_get_current_tab"):
+            info, err = self._get_current_tab()
+            if err:
+                return {"error": err}
+            raw_url = info["url"]
+        if not raw_url:
+            return {"error": "url 不能为空"}
+        url = self._normalize_url(raw_url) or raw_url
+        if not re.match(r"^https?://", url, re.I):
+            return {"error": f"仅支持 http/https 下载链接：{raw_url}"}
+
+        raw_dst = (args.get("dst") or args.get("output") or "").strip()
+        inferred = self._infer_download_name(url)
+        if not raw_dst:
+            dst = self._resolve(os.path.join("~/Downloads", inferred), write=True)
+        else:
+            dst = self._resolve(raw_dst, write=True)
+            if os.path.isdir(dst) or raw_dst.endswith(("/", os.sep)):
+                dst = self._resolve(os.path.join(dst, inferred), write=True)
+
+        rel_dst = self._display(dst)
+        if not self._ask([f"下载文件 {url} → {rel_dst}"]):
+            return {"error": "用户取消", "cancelled": True}
+
+        os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+        tmp_dst = dst + f".part.{os.getpid()}"
+        proxy = self._http_proxy()
+        plans = (["", proxy] if self._is_domestic_url(url) else [proxy, ""]) if proxy else [""]
+        last_err = ""
+        ok = False
+        try:
+            for p in plans:
+                cmd = [
+                    "curl", "-fsSL", "--connect-timeout", "8", "--max-time", "180",
+                    "--max-filesize", str(_MAX_DOWNLOAD_BYTES),
+                    "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+                    "-o", tmp_dst,
+                ]
+                cmd += ["-x", p] if p else ["--noproxy", "*"]
+                cmd.append(url)
+                try:
+                    proc = subprocess.run(cmd, timeout=190, capture_output=True, text=True)
+                except subprocess.TimeoutExpired:
+                    last_err = "下载超时（180 秒）"
+                    continue
+                if proc.returncode == 0 and os.path.isfile(tmp_dst) and os.path.getsize(tmp_dst) > 0:
+                    ok = True
+                    break
+                last_err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:240]
+            if not ok:
+                return {"error": f"下载失败：{last_err}"}
+            os.replace(tmp_dst, dst)
+        finally:
+            if os.path.exists(tmp_dst):
+                try:
+                    os.remove(tmp_dst)
+                except OSError:
+                    pass
+
+        size = os.path.getsize(dst)
+        result = {
+            "ok": True,
+            "url": url,
+            "path": rel_dst,
+            "size_bytes": size,
+            "action": f"已下载 {rel_dst}（{size} 字节）",
+        }
+        self._audit("download_file", args, result, True)
+        return result

@@ -64,6 +64,7 @@ class ToolDispatcherMixin(
             "search_creator": self._tool_search_creator,
             "lookup_creator": self._tool_lookup_creator,
             "fetch_web": self._tool_fetch_web,
+            "download_file": self._tool_download_file,
             "write_file": self._tool_write,
             "move_file": self._tool_move,
             "copy_file": self._tool_copy,

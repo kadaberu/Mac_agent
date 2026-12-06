@@ -749,10 +749,94 @@ class TestCoreAndFileSafety(unittest.TestCase):
             self.assertEqual(self.a.execute_tool("list_bookmarks", {})["count"], 0)
 
             # fetch_web(url="current") automatically reads Safari current tab
-            with patch.object(self.a, "_fetch_html", return_value="<html><body><p>Hello Safari Page</p></body></html>"):
+            with patch.object(self.a, "_fetch_html", return_value="<html><body><p>Hello Safari Page — static documentation content loaded cleanly.</p></body></html>"):
                 fw = self.a.execute_tool("fetch_web", {"url": "current"})
             self.assertEqual(fw["url"], "https://docs.python.org/3/")
             self.assertIn("Hello Safari Page", fw["content"])
+
+    def test_search_web_site_filter_freshness_and_fetch_top(self):
+        captured = {}
+        def fake_bing(q, use_cn=False, limit=8, freshness=""):
+            captured["q"] = q
+            captured["freshness"] = freshness
+            return [
+                {"title": "Doc A", "url": "https://docs.python.org/3/a.html", "snippet": "a"},
+                {"title": "Doc B", "url": "https://docs.python.org/3/b.html", "snippet": "b"},
+            ]
+        def fake_fetch(url, **kwargs):
+            return f"<html><body><main><p>Full body content for {url} " + ("detail " * 25) + "</p></main></body></html>"
+
+        self.a._search_cache.clear()
+        with patch.object(self.a, "_search_bing", side_effect=fake_bing), \
+             patch.object(self.a, "_search_duckduckgo", return_value=[]), \
+             patch.object(self.a, "_fetch_html", side_effect=fake_fetch):
+            res = self.a.execute_tool("search_web", {
+                "query": "asyncio",
+                "site_filter": "https://docs.python.org/3/",
+                "freshness": "一周",
+                "fetch_top": 2,
+            })
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["site_filter"], "docs.python.org")
+        self.assertEqual(res["freshness"], "week")
+        self.assertTrue(captured["q"].startswith("site:docs.python.org "))
+        self.assertEqual(captured["freshness"], "week")
+        self.assertEqual(len(res.get("page_excerpts", [])), 2)
+        self.assertIn("Full body content", res["page_excerpts"][0]["content"])
+
+    def test_fetch_web_js_fallback_and_link_extraction(self):
+        spa_stub = "<html><body><noscript>You need to enable JavaScript to run this app.</noscript></body></html>"
+        fake_wk = {
+            "ok": True,
+            "title": "Rendered SPA",
+            "url": "https://spa.example.com/app",
+            "text": "Hydrated content from WebKit JS execution.",
+            "links": [{"text": "Download PDF", "url": "https://spa.example.com/guide.pdf"}],
+        }
+        with patch.object(self.a, "_fetch_html", return_value=spa_stub), \
+             patch("agent.tools.web_search.native_render_webpage", return_value=fake_wk) as mock_wk:
+            res = self.a.execute_tool("fetch_web", {"url": "https://spa.example.com", "extract_links": True})
+        self.assertEqual(res["render_engine"], "webkit")
+        self.assertIn("Hydrated content", res["content"])
+        self.assertEqual(res["links"][0]["url"], "https://spa.example.com/guide.pdf")
+        mock_wk.assert_called_once()
+
+        # Static HTML link extraction without triggering WebKit
+        static_html = (
+            "<html><body><main><p>" + ("Static content paragraph. " * 10) + "</p>"
+            "<a href='/docs/start'>Get Started</a><a href='javascript:void(0)'>Ignore</a></main></body></html>"
+        )
+        with patch.object(self.a, "_fetch_html", return_value=static_html), \
+             patch("agent.tools.web_search.native_render_webpage", side_effect=AssertionError("Should not run WebKit")):
+            res2 = self.a.execute_tool("fetch_web", {"url": "https://example.org", "extract_links": True})
+        self.assertEqual(res2["render_engine"], "curl")
+        self.assertEqual(res2["links"], [{"text": "Get Started", "url": "https://example.org/docs/start"}])
+
+    def test_download_file_confirmed_and_sandboxed(self):
+        out_path = os.path.join(self.tmpdir, "sample.txt")
+
+        def fake_curl(cmd, **kwargs):
+            o_idx = cmd.index("-o") + 1
+            with open(cmd[o_idx], "wb") as fh:
+                fh.write(b"downloaded-ok")
+            return unittest.mock.MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch("subprocess.run", side_effect=fake_curl):
+            res = self.a.execute_tool("download_file", {
+                "url": "https://example.com/files/sample.txt",
+                "dst": self.tmpdir,
+            })
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["size_bytes"], 13)
+        self.assertTrue(os.path.isfile(out_path))
+
+        # Outside sandbox must be rejected
+        bad = self.a.execute_tool("download_file", {
+            "url": "https://example.com/a.txt",
+            "dst": "/etc/evil.txt",
+        })
+        self.assertIn("不可修改", bad["error"])
 
 
 if __name__ == "__main__":

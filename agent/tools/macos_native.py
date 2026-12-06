@@ -726,3 +726,150 @@ def native_vision_ocr(path, page_spec="", timeout=180):
         tail = err or (proc.stderr or raw)[-300:] or "Vision OCR 执行失败"
         raise RuntimeError(tail)
     return data
+
+
+_WEB_RENDER_SWIFT = r'''
+import AppKit
+import Foundation
+import WebKit
+
+let args = CommandLine.arguments
+guard args.count >= 2, let targetURL = URL(string: args[1]) else {
+    fputs("Usage: webrender <url> [wait_seconds]\n", stderr)
+    exit(1)
+}
+let waitSec = args.count >= 3 ? (Double(args[2]) ?? 1.8) : 1.8
+
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+
+func emitJSON(_ obj: [String: Any]) {
+    if let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+       let str = String(data: data, encoding: .utf8) {
+        print(str)
+    }
+}
+
+class PageRenderer: NSObject, WKNavigationDelegate {
+    let webView: WKWebView
+    let targetURL: URL
+    let waitSec: Double
+    var finished = false
+
+    init(url: URL, waitSec: Double) {
+        self.targetURL = url.isFileURL ? url.resolvingSymlinksInPath() : url
+        self.waitSec = waitSec
+        let cfg = WKWebViewConfiguration()
+        cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        self.webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 900), configuration: cfg)
+        self.webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"
+        super.init()
+        self.webView.navigationDelegate = self
+    }
+
+    func start() {
+        if targetURL.isFileURL {
+            webView.loadFileURL(targetURL, allowingReadAccessTo: targetURL.deletingLastPathComponent())
+        } else {
+            var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
+            req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+            webView.load(req)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) {
+            if !self.finished {
+                self.extractAndExit()
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + self.waitSec) {
+            if !self.finished {
+                self.extractAndExit()
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if !finished {
+            finished = true
+            emitJSON(["ok": false, "error": error.localizedDescription])
+            exit(1)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if !finished {
+            finished = true
+            emitJSON(["ok": false, "error": "WebKit content process terminated"])
+            exit(1)
+        }
+    }
+
+    func extractAndExit() {
+        finished = true
+        let js = """
+        (() => {
+            const title = (document.title || '').trim();
+            const href = window.location.href || '';
+            const mainEl = document.querySelector('main, article, [role="main"]') || document.body;
+            let text = mainEl ? (mainEl.innerText || '') : '';
+            if (text.trim().length < 80 && document.body) {
+                text = document.body.innerText || '';
+            }
+            const seen = new Set();
+            const links = [];
+            for (const a of document.querySelectorAll('a[href]')) {
+                const u = a.href || '';
+                if (!u.startsWith('http://') && !u.startsWith('https://')) continue;
+                if (seen.has(u)) continue;
+                const t = (a.innerText || a.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
+                if (!t) continue;
+                seen.add(u);
+                links.push({ text: t.slice(0, 120), url: u });
+                if (links.length >= 40) break;
+            }
+            return JSON.stringify({ ok: true, title, url: href, text, links });
+        })();
+        """
+        webView.evaluateJavaScript(js) { res, err in
+            if let jsonStr = res as? String {
+                print(jsonStr)
+                exit(0)
+            }
+            emitJSON(["ok": false, "error": err?.localizedDescription ?? "JS extraction failed"])
+            exit(1)
+        }
+    }
+}
+
+let renderer = PageRenderer(url: targetURL, waitSec: waitSec)
+renderer.start()
+app.run()
+'''
+
+
+def native_render_webpage(url, wait_sec=1.8, timeout=25):
+    """用 macOS 原生 WKWebView 无头加载并执行 JS，提取 SPA / 动态网页正文与链接。"""
+    helper = ensure_swift_helper("mac-agent-webrender", _WEB_RENDER_SWIFT)
+    proc = subprocess.run(
+        [helper, url, str(wait_sec)],
+        timeout=timeout,
+        capture_output=True,
+        text=True,
+    )
+    raw = (proc.stdout or "").strip()
+    data = None
+    for line in reversed(raw.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+                break
+            except json.JSONDecodeError:
+                pass
+    if proc.returncode != 0 or not isinstance(data, dict) or not data.get("ok"):
+        err = (data or {}).get("error") if isinstance(data, dict) else ""
+        tail = err or (proc.stderr or raw)[-300:] or "WebKit 渲染失败"
+        raise RuntimeError(tail)
+    return data

@@ -1,4 +1,4 @@
-"""Ollama / OpenAI function-calling tool schemas (39 tools)."""
+"""Ollama / OpenAI function-calling tool schemas (40 tools)."""
 
 TOOLS = [
     {
@@ -524,13 +524,16 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "search_web",
-            "description": "联网检索网站与脚本资源，直接返回标题、真实网址与摘要；open_first=true 自动打开第 1 条真实网页，open_browser=true 打开搜索引擎结果页。",
+            "description": "联网检索网站与脚本资源，直接返回标题、真实网址与摘要；支持站内限定（site_filter）、时效过滤（freshness）、正则筛选（regex）及并发读取前几条正文（fetch_top）。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "搜索关键词（若本身是完整 https:// 或 www. 网址则毫秒级直达）"},
                     "site": {"type": "string", "description": "可选引擎：bing（默认）/ google / baidu / duckduckgo / bilibili / youtube"},
-                    "regex": {"type": "string", "description": "可选正则表达式，用于按标题/网址/摘要精确过滤搜索结果（如 'github\\.com/.+/releases'）"},
+                    "site_filter": {"type": "string", "description": "可选站内限定域名，如 'github.com'、'stackoverflow.com'、'docs.python.org'"},
+                    "freshness": {"type": "string", "description": "可选时效过滤：day（一天）/ week（一周）/ month（一月）/ year（一年）"},
+                    "fetch_top": {"type": "integer", "description": "可选：并发读取前 1~3 条结果的网页正文一并返回（默认 0）"},
+                    "regex": {"type": "string", "description": "可选正则表达式，按标题/网址/摘要精确过滤搜索结果"},
                     "open_first": {"type": "boolean", "description": "是否自动在浏览器打开第 1 条真实结果（默认 false）"},
                     "open_browser": {"type": "boolean", "description": "是否在浏览器打开搜索引擎结果页（默认 false）"},
                 },
@@ -589,12 +592,29 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fetch_web",
-            "description": "抓取网页内容并提取标题与正文文字，供分析和汇报；提供 regex 时直接按正则精准提取匹配片段与所在行。支持完整网址、域名（如 python.org）或常见网站名；YouTube/B站自动提取视频/频道结构化信息。",
+            "description": "抓取网页正文（静态页极速直抓，JS 动态渲染页自动走 macOS 原生 WebKit 无头兜底）；支持 url='current' 直接抓 Safari 当前页、extract_links 提取页面链接、regex 正则精准提取。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "url": {"type": "string", "description": "要抓取的网址、域名，或 'current' 表示直接抓取 Safari 当前正在看的网页"},
-                    "regex": {"type": "string", "description": "可选正则表达式，直接从抓取的网页正文或链接中提取全部匹配项"},
+                    "regex": {"type": "string", "description": "可选正则表达式，直接从网页正文或链接中提取全部匹配项"},
+                    "extract_links": {"type": "boolean", "description": "是否一并提取页面中的主要链接列表（默认 false）"},
+                    "render_js": {"type": "boolean", "description": "可选：true 强制使用 WebKit 执行 JS 渲染，false 禁用自动 JS 兜底"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "download_file",
+            "description": "安全下载网络文件（PDF、脚本、压缩包、图片等）到 root 或主目录（默认 ~/Downloads，上限 200MB）。执行前会请求用户确认。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "http/https 下载链接（或 'current' 使用 Safari 当前页链接）"},
+                    "dst": {"type": "string", "description": "可选保存路径或目标目录（默认 ~/Downloads/原文件名）"},
                 },
                 "required": ["url"],
             },

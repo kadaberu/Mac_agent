@@ -44,7 +44,7 @@ Mac_agent/
 │   ├── __init__.py          # Public exports (Agent, main, constants)
 │   ├── __main__.py          # Allows `python3 -m agent`
 │   ├── config.py            # Environment variables, limits, aliases, surgical intent regexes
-│   ├── schemas.py           # 39 function-calling tool schemas
+│   ├── schemas.py           # 40 function-calling tool schemas
 │   ├── ollama_client.py     # Streaming Ollama HTTP client, keep_alive, auto-launcher
 │   ├── paths.py             # Path sandbox resolver, loose filename matching, confirmation, audit log
 │   ├── guards.py            # Chat/tool routing, anti-hallucination guards, pair-safe trimming
@@ -53,13 +53,13 @@ Mac_agent/
 │       ├── __init__.py      # Tool handler registry & concurrent executor (PARALLEL_TOOLS)
 │       ├── files.py         # os.scandir scan, Spotlight (mdfind), regex search/replace/rename, zip, backup
 │       ├── documents.py     # PDF/Word/RTF/PPT/Excel readers, Vision OCR, native conversion, PDF toolkit, sips images
-│       ├── macos_native.py  # Cached Swift WebKit/PDFKit/Vision helpers & QuickLook Symbol glyph repair
+│       ├── macos_native.py  # Cached Swift WebKit/PDFKit/Vision helpers (PDF, OCR, JS render) & glyph repair
 │       ├── system.py        # Clipboard, persistent memory, macOS apps (with aliases), bookmarks
 │       ├── browser.py       # Safari tab control (current/list/switch/close/dedup) & local history search
-│       ├── web_search.py    # Fuzzy official-site resolver, real search_web, fetch_web, browser opening
+│       ├── web_search.py    # Fuzzy site resolver, search_web (filters + fetch_top), fetch_web (JS fallback + links), download_file
 │       └── video.py         # YouTube & Bilibili video search, creator lookup, media metadata
 ├── tests/
-│   └── test_agent.py        # 36 stdlib unittest regression tests
+│   └── test_agent.py        # 39 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
 ├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper
@@ -168,7 +168,7 @@ Configure via `MAC_AGENT_*` environment variables (legacy `QWEN_AGENT_*` names r
 | `MAC_AGENT_BOOKMARKS` | `~/.local-file-agent/bookmarks.json` | Local bookmark store |
 | `MAC_AGENT_HISTORY` | `~/.local-file-agent/history` | Persistent REPL command history |
 
-## Tools (39 Built-in)
+## Tools (40 Built-in)
 
 | Category | Tools | Capabilities |
 | --- | --- | --- |
@@ -177,7 +177,7 @@ Configure via `MAC_AGENT_*` environment variables (legacy `QWEN_AGENT_*` names r
 | **Documents, OCR & PDF** | `read_pdf`, `read_word`, `read_rtf`, `read_slides`, `read_excel`, `ocr_image`, `pdf_tools`, `convert_file`, `process_image` | Bundled `pypdf` + automatic offline Apple Vision OCR for scanned PDFs/images, native `.docx`/`.pptx`/`.xlsx` XML readers, native macOS PPT/Word/RTF/HTML → PDF conversion (no LibreOffice needed), PDF `info`/`merge`/`split`/`images_to_pdf`, macOS `sips` images |
 | **System & Memory** | `read_clipboard`, `write_clipboard`, `remember`, `open_app`, `close_app` | macOS clipboard, persistent memory, app launch & graceful AppleScript quit with alias support (blocks critical OS apps) |
 | **Safari & Bookmarks** | `browser_tabs`, `browser_history`, `open_url`, `open_tab`, `add_bookmark`, `list_bookmarks`, `open_bookmark`, `delete_bookmark` | Safari active tab reading, tab listing/switching/closing/deduping, local Safari history search (with regex & date filter), fuzzy site opening, and bookmark management (including bookmarking/fetching the current Safari tab) |
-| **Web & Video** | `search_web`, `fetch_web`, `search_video`, `search_creator`, `lookup_creator` | Real structured web search (`title`, `url`, `snippet`) with full-URL short-circuit, regex filtering & `open_first`; charset-aware clean HTML extraction (supports `url="current"` & regex extraction); video search & creator channel lookup |
+| **Web & Video** | `search_web`, `fetch_web`, `download_file`, `search_video`, `search_creator`, `lookup_creator` | Real structured web search (`site_filter`, `freshness`, `regex`, concurrent `fetch_top`, full-URL short-circuit); HTML + automatic headless WebKit JS rendering with link & regex extraction; confirmed file downloads (`download_file`); video & creator lookup |
 
 ## Security Model
 

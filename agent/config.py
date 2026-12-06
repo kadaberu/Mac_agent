@@ -163,6 +163,7 @@ TOOL_GROUPS = {
     "clipboard": ["read_clipboard", "write_clipboard"],
     "memory": ["remember"],
     "web_search": ["search_web", "fetch_web", "open_url"],
+    "download": ["download_file", "fetch_web"],
     "browser_ctl": ["browser_tabs", "browser_history", "fetch_web", "add_bookmark"],
     "video": ["search_video", "search_creator", "lookup_creator", "fetch_web", "open_url"],
     "bookmark": ["add_bookmark", "list_bookmarks", "open_bookmark", "delete_bookmark", "open_tab", "open_url"],
@@ -212,6 +213,7 @@ TOOL_GROUP_RE = {
         r"search|open|fetch|website|url|link",
         re.I,
     ),
+    "download": re.compile(r"下载|下到本地|保存到桌面|保存到下载|download", re.I),
     "browser_ctl": re.compile(
         r"标签页|当前页|当前网页|正在看.{0,6}(?:网页|页面)|浏览历史|访问历史|历史记录|昨天看过|之前看过|"
         r"重复.{0,4}标签|切到.{0,6}标签|切换.{0,6}标签|关掉.{0,6}标签|关闭.{0,6}标签|"

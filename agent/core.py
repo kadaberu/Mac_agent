@@ -115,7 +115,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             "2. 路径：桌面/下载/文档/图片/影片自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
             "3. 本地检索与联网回退：目录内检索用 search_text（支持 regex=true 正则匹配文件名与正文、show_lines=true 返回命中行；非正则且本地未找到会自动联网回退）；跨目录/按最近修改天数秒搜本机文件用 spotlight_search（支持 regex 二次过滤）；批量正则替换文本或批量正则重命名文件用 regex_replace。\n"
             "4. 文档与 PDF：PDF/Word/RTF/PPT/Excel 分别用 read_pdf（扫描件自动离线 Vision OCR）/ read_word / read_rtf / read_slides / read_excel；图片文字识别用 ocr_image；格式转换（含 PPT/Word/HTML 转 PDF）用 convert_file（零 LibreOffice 依赖）；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
-            "5. 网页与 Safari：search_web 返回真实标题/网址/摘要（支持 regex 过滤与完整 URL 直达）；fetch_web 抓正文总结（支持 regex 提取，url='current' 直接抓 Safari 当前页）；browser_tabs 管理 Safari 当前页/列表/切换/关闭/去重；browser_history 查 Safari 本地历史；书签支持增查开删（add/list/open/delete_bookmark）。\n"
+            "5. 网页与 Safari：search_web 返回真实结果（支持 site_filter 站内、freshness 时效、fetch_top 并发读正文、regex 过滤与完整 URL 直达）；fetch_web 抓正文（JS 页自动 WebKit 兜底，支持 url='current'、extract_links、regex）；download_file 安全下载网络文件；browser_tabs / browser_history 控制 Safari 与历史；书签支持增查开删。\n"
             "6. 视频与创作者：播视频用 search_video（支持 sort='播放量'/'最新'）；查中文博主主页先用 lookup_creator 拿真实句柄/UID，禁止硬拼 youtube.com/@中文 或 space.bilibili.com/中文。\n"
             "7. 多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English）。\n"
         )
