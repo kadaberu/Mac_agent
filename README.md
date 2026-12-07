@@ -25,13 +25,28 @@ Installs `agent` and `run` into `~/.local/bin` (or `~/bin`).
 
 ## Usage
 
-Start the interactive REPL (supports `/use`, `/profile`, `/model`, `/root`, `/lang`, `/undo`, `/memory`, `/clear`, `/help`):
+Start the interactive REPL (type `exit` or press `Ctrl-D` to quit):
 
 ```zsh
 agent
 ```
 
-One-shot examples:
+REPL slash commands:
+
+```text
+/profile                   # list saved profiles and presets
+/profile add deepseek      # add a provider (saves API key to macOS Keychain)
+/use claude                # switch active profile (/use ollama to switch back)
+/model [name]              # view or switch model
+/root <dir>                # change working directory
+/lang [auto|en|zh|ja]      # set interface & reply language
+/undo                      # undo the last file change
+/memory                    # show saved long-term memory
+/clear                     # clear conversation context
+/help                      # list all commands
+```
+
+One-shot mode:
 
 ```zsh
 agent "find PDFs modified in the last 7 days using Spotlight"
@@ -42,7 +57,7 @@ agent "tile Safari to the left half and Terminal to the right half"
 agent --profile claude "summarize README.md"
 ```
 
-Switch providers inside the REPL with `/profile add <provider>` and `/use <profile>`. User interaction automatically adapts to **English, Chinese, and Japanese** (`--lang` / `/lang`).
+User prompts and replies automatically adapt to **English, Chinese, and Japanese** (`--lang` / `/lang`).
 
 ## Capabilities
 
