@@ -1111,12 +1111,16 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertIsNone(self.a._try_fast_path("YouTubeを開いて要約して"))
         self.assertIsNone(self.a._try_fast_path("デスクトップを開いて"))
 
-        # 5) /lang command switches UI messages to Japanese and back to auto
+        # 5) /lang command switches UI messages to Japanese and back to auto + REPL banner smoke check
         sw = self.a._handle_slash_command("/lang ja")
         self.assertIn("言語モードを設定しました", sw)
         self.assertIn("組み込みコマンド", self.a._handle_slash_command("/help"))
         self.assertIn("リセット", self.a._handle_slash_command("/clear"))
+        with patch("builtins.input", side_effect=EOFError):
+            self.a.repl()
         self.a._handle_slash_command("/lang auto")
+        with patch("builtins.input", side_effect=EOFError):
+            self.a.repl()
 
     def test_japanese_instant_data_and_ocr_language_support(self):
         from agent.tools.instant_data import fetch_instant_answer

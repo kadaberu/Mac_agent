@@ -941,7 +941,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         print(t("banner_profile", lang, profile=self.profile_name, backend=self.backend))
         print(t("banner_model", lang, model=self.model))
         print(t("banner_root", lang, root=self.root))
-        print(t("banner_lang", lang, lang=self.lang_pref))
+        print(t("banner_lang", lang, mode=self.lang_pref))
         print(t("banner_hint", lang))
         try:
             while True:

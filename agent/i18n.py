@@ -57,7 +57,7 @@ _MESSAGES = {
         "banner_profile": "Profile: {profile} ({backend})",
         "banner_model": "Model: {model}",
         "banner_root": "Working dir: {root}",
-        "banner_lang": "Language: {lang}",
+        "banner_lang": "Language: {mode}",
         "banner_hint": "Type /help for commands, exit / quit or Ctrl-D to leave\n",
         "help": (
             "Built-in commands:\n"
@@ -107,7 +107,7 @@ _MESSAGES = {
         "banner_profile": "配置：{profile}（{backend}）",
         "banner_model": "模型：{model}",
         "banner_root": "工作目录：{root}",
-        "banner_lang": "语言：{lang}",
+        "banner_lang": "语言：{mode}",
         "banner_hint": "输入 /help 查看内置命令，输入 exit / quit / 退出 或 Ctrl-D 离开\n",
         "help": (
             "内置命令：\n"
@@ -157,7 +157,7 @@ _MESSAGES = {
         "banner_profile": "プロファイル: {profile} ({backend})",
         "banner_model": "モデル: {model}",
         "banner_root": "作業ディレクトリ: {root}",
-        "banner_lang": "言語: {lang}",
+        "banner_lang": "言語: {mode}",
         "banner_hint": "/help でコマンド一覧、exit / quit / 終了 または Ctrl-D で終了\n",
         "help": (
             "組み込みコマンド:\n"
@@ -205,7 +205,7 @@ _MESSAGES = {
 }
 
 
-def t(key, lang="en", **kwargs):
-    table = _MESSAGES.get(lang) or _MESSAGES["en"]
+def t(key, _lang="en", **kwargs):
+    table = _MESSAGES.get(_lang) or _MESSAGES["en"]
     template = table.get(key) or _MESSAGES["en"].get(key, key)
     return template.format(**kwargs) if kwargs else template
