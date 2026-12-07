@@ -2,9 +2,11 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
+from .apple_apps import AppleProductivityMixin
 from .browser import BrowserToolsMixin
 from .documents import DocumentToolsMixin
 from .files import FileToolsMixin
+from .mac_control import MacControlMixin
 from .system import SystemToolsMixin
 from .video import VideoToolsMixin
 from .web_search import WebSearchMixin
@@ -19,11 +21,18 @@ PARALLEL_TOOLS = {
     "read_slides", "read_excel", "ocr_image", "spotlight_search",
     "search_text", "read_clipboard", "list_bookmarks",
     "lookup_creator", "fetch_web", "search_web", "browser_history",
+    "finder_selection", "system_status",
 }
 
 
 class ToolDispatcherMixin(
-    FileToolsMixin, DocumentToolsMixin, SystemToolsMixin, BrowserToolsMixin, WebToolsMixin
+    FileToolsMixin,
+    DocumentToolsMixin,
+    SystemToolsMixin,
+    BrowserToolsMixin,
+    WebToolsMixin,
+    AppleProductivityMixin,
+    MacControlMixin,
 ):
     PARALLEL_TOOLS = PARALLEL_TOOLS
 
@@ -69,6 +78,17 @@ class ToolDispatcherMixin(
             "move_file": self._tool_move,
             "copy_file": self._tool_copy,
             "delete_file": self._tool_delete,
+            "finder_selection": self._tool_finder_selection,
+            "reveal_in_finder": self._tool_reveal_in_finder,
+            "apple_notes": self._tool_apple_notes,
+            "apple_reminders": self._tool_apple_reminders,
+            "apple_calendar": self._tool_apple_calendar,
+            "apple_shortcuts": self._tool_apple_shortcuts,
+            "manage_apps": self._tool_manage_apps,
+            "window_layout": self._tool_window_layout,
+            "mac_system_control": self._tool_mac_system_control,
+            "system_status": self._tool_system_status,
+            "capture_screen": self._tool_capture_screen,
             "load_tools": self._tool_load_tools,
         }
         fn = handlers.get(name)
@@ -116,4 +136,6 @@ __all__ = [
     "WebSearchMixin",
     "VideoToolsMixin",
     "WebToolsMixin",
+    "AppleProductivityMixin",
+    "MacControlMixin",
 ]

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
@@ -1620,6 +1620,790 @@ class TestCoreAndFileSafety(unittest.TestCase):
             yt_res = self.a.execute_tool("search_web", {"site": "youtube", "query": "yt_drift_probe"})
         self.assertTrue(yt_res.get("degraded"))
         self.assertIn("youtube_web", yt_res.get("degradation_notice", ""))
+
+    def test_apple_datetime_parser_and_rrule_expansion(self):
+        import datetime as _dt
+        from agent.tools.apple_apps import (
+            _expand_rrule_occurrences,
+            _format_notes_html,
+            _parse_datetime_spec,
+        )
+
+        ref = _dt.datetime(2026, 12, 7, 20, 0)  # Monday
+        self.assertEqual(_parse_datetime_spec("2026-12-08 15:30", now=ref)["parts"], [2026, 12, 8, 15, 30])
+        self.assertTrue(_parse_datetime_spec("2026-12-08 15:30", now=ref)["has_time"])
+        self.assertFalse(_parse_datetime_spec("2026-12-08", now=ref)["has_time"])
+        self.assertEqual(_parse_datetime_spec("tomorrow 14:15", now=ref)["parts"], [2026, 12, 8, 14, 15])
+        self.assertEqual(_parse_datetime_spec("明天下午3点", now=ref)["parts"], [2026, 12, 8, 15, 0])
+        self.assertEqual(_parse_datetime_spec("明天上午9点半", now=ref)["parts"], [2026, 12, 8, 9, 30])
+        self.assertEqual(_parse_datetime_spec("后天", now=ref)["parts"][:3], [2026, 12, 9])
+        self.assertEqual(_parse_datetime_spec("明日の10:45", now=ref)["parts"], [2026, 12, 8, 10, 45])
+        self.assertEqual(_parse_datetime_spec("+3d 08:00", now=ref)["parts"], [2026, 12, 10, 8, 0])
+        self.assertEqual(_parse_datetime_spec("16:45", now=ref)["parts"], [2026, 12, 7, 16, 45])
+        with self.assertRaises(ValueError):
+            _parse_datetime_spec("not-a-valid-date", now=ref)
+
+        # Notes HTML escapes unsafe tags and quotes cleanly
+        html_out = _format_notes_html('Trip <2026> & "Plan"', "Line 1 <script>alert(1)</script>\n\nLine 2")
+        self.assertIn("<h1>Trip &lt;2026&gt; &amp; &quot;Plan&quot;</h1>", html_out)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_out)
+        self.assertIn("<div><br></div>", html_out)
+
+        # Calendar recurrence expansion: weekly Mon/Wed with an excluded date
+        ev_weekly = {
+            "uid": "u-wk",
+            "title": "Team Standup",
+            "calendar": "Work",
+            "start": "2026-11-02 10:00",
+            "end": "2026-11-02 10:30",
+            "all_day": False,
+            "location": "Zoom",
+            "notes": "",
+            "recurrence": "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE",
+            "excluded_dates": ["2026-12-09 10:00"],
+        }
+        occs = _expand_rrule_occurrences(
+            ev_weekly,
+            _dt.datetime(2026, 12, 7, 0, 0),
+            _dt.datetime(2026, 12, 15, 0, 0),
+        )
+        starts = [o["start"] for o in occs]
+        self.assertEqual(starts, ["2026-12-07 10:00", "2026-12-14 10:00"])
+        self.assertTrue(all(o["recurring"] for o in occs))
+
+        # Daily with COUNT limit
+        ev_daily = {
+            "uid": "u-day",
+            "title": "Check-in",
+            "calendar": "Work",
+            "start": "2026-12-07 09:00",
+            "end": "2026-12-07 09:15",
+            "recurrence": "FREQ=DAILY;INTERVAL=2;COUNT=3",
+        }
+        d_occs = _expand_rrule_occurrences(
+            ev_daily,
+            _dt.datetime(2026, 12, 7, 0, 0),
+            _dt.datetime(2026, 12, 20, 0, 0),
+        )
+        self.assertEqual([o["start"] for o in d_occs], ["2026-12-07 09:00", "2026-12-09 09:00", "2026-12-11 09:00"])
+
+    def test_finder_selection_reveal_and_pdf_merge_combo(self):
+        from pypdf import PdfWriter
+
+        self.a.audit_log = os.path.join(self.tmpdir, "audit.log")
+        pdf1 = os.path.join(self.tmpdir, "part1.pdf")
+        pdf2 = os.path.join(self.tmpdir, "part2.pdf")
+        for p in (pdf1, pdf2):
+            w = PdfWriter()
+            w.add_blank_page(width=200, height=200)
+            with open(p, "wb") as fh:
+                w.write(fh)
+
+        # 1) finder_selection enriches JXA output with size/ext/display_path
+        with patch.object(
+            self.a, "_run_jxa",
+            return_value=({"ok": True, "paths": [pdf1, pdf2], "current_folder": self.tmpdir}, ""),
+        ):
+            sel = self.a.execute_tool("finder_selection", {})
+        self.assertTrue(sel["ok"])
+        self.assertEqual(sel["count"], 2)
+        self.assertEqual(sel["paths"], [os.path.realpath(pdf1), os.path.realpath(pdf2)])
+        self.assertEqual(sel["selected"][0]["ext"], "pdf")
+        self.assertGreater(sel["selected"][0]["size"], 0)
+
+        # 2) reveal_in_finder resolves loose name and calls `open -R`
+        seen_cmds = []
+
+        def fake_open(cmd, **kw):
+            seen_cmds.append(cmd)
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_open):
+            rev = self.a.execute_tool("reveal_in_finder", {"path": "part1"})
+        self.assertTrue(rev["ok"])
+        self.assertEqual(seen_cmds[0], ["open", "-R", os.path.realpath(pdf1)])
+
+        # 3) Multi-step combo: "把 Finder 选中的几个 PDF 合并" loads BOTH finder_selection + pdf_tools on Round 1
+        merged_out = os.path.join(self.tmpdir, "merged.pdf")
+        seen_tool_sets = []
+        replies = iter([
+            {"message": {"content": "", "tool_calls": [{"function": {"name": "finder_selection", "arguments": {}}}]}},
+            {"message": {"content": "", "tool_calls": [{"function": {"name": "pdf_tools", "arguments": {"action": "merge", "files": [os.path.realpath(pdf1), os.path.realpath(pdf2)], "dst": merged_out}}}]}},
+            {"message": {"content": "已把 Finder 选中的 2 个 PDF 合并为 merged.pdf。"}},
+        ])
+
+        def fake_chat(msgs, tools=None, stream_cb=None):
+            seen_tool_sets.append({t["function"]["name"] for t in (tools or [])})
+            return next(replies)
+
+        with patch.object(self.a, "_chat", side_effect=fake_chat), \
+             patch.object(self.a, "_run_jxa", return_value=({"ok": True, "paths": [pdf1, pdf2], "current_folder": self.tmpdir}, "")), \
+             patch.object(self.a, "_ask", return_value=True):
+            reply = self.a.run_turn("把 Finder 选中的几个 PDF 合并")
+        self.assertIn("merged.pdf", reply)
+        self.assertTrue(os.path.isfile(merged_out))
+        self.assertIn("finder_selection", seen_tool_sets[0])
+        self.assertIn("pdf_tools", seen_tool_sets[0])
+        self.assertLess(len(seen_tool_sets[0]), 20)
+
+    def test_apple_notes_reminders_and_calendar_workflows(self):
+        self.a.audit_log = os.path.join(self.tmpdir, "audit.log")
+
+        # 1) Automation -1743 TCC error surfaces localized System Settings guidance
+        with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="", stderr="execution error: Not authorized to send Apple events to Notes. (-1743)")):
+            self.a.active_lang = "zh"
+            tcc_err_zh = self.a.execute_tool("apple_notes", {"action": "list"})
+            self.a.active_lang = "en"
+            tcc_err_en = self.a.execute_tool("apple_notes", {"action": "list"})
+            self.a.active_lang = "ja"
+            tcc_err_ja = self.a.execute_tool("apple_notes", {"action": "list"})
+        self.assertIn("自动化权限", tcc_err_zh["error"])
+        self.assertIn("Automation permission", tcc_err_en["error"])
+        self.assertIn("オートメーション権限", tcc_err_ja["error"])
+        self.assertIn("Notes", tcc_err_en["error"])
+        self.a.active_lang = "en"
+
+        # 2) Notes create: cancel vs confirm + JSON argv payload (zero source interpolation)
+        with patch.object(self.a, "_ask", return_value=False):
+            cancelled = self.a.execute_tool("apple_notes", {"action": "create", "title": "Secret", "body": "Body"})
+        self.assertTrue(cancelled.get("cancelled"))
+
+        captured_jxa_cmds = []
+
+        def fake_jxa_subproc(cmd, **kw):
+            captured_jxa_cmds.append(cmd)
+            payload = json.loads(cmd[-1])
+            if payload.get("action") == "create" and "html_body" in payload:
+                return MagicMock(returncode=0, stdout=json.dumps({"ok": True, "id": "note-1", "title": payload["title"], "folder": "Notes"}), stderr="")
+            return MagicMock(returncode=0, stdout=json.dumps({"ok": True}), stderr="")
+
+        malicious_title = 'Quote" \\ \n do shell script "whoami"'
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch("subprocess.run", side_effect=fake_jxa_subproc):
+            created = self.a.execute_tool("apple_notes", {"action": "create", "title": malicious_title, "body": "Line 1\nLine 2"})
+        self.assertTrue(created["ok"])
+        # User payload is strictly passed in argv[-1], never interpolated into script source (cmd[4])
+        self.assertNotIn("whoami", captured_jxa_cmds[0][4])
+        sent_payload = json.loads(captured_jxa_cmds[0][-1])
+        self.assertEqual(sent_payload["title"], malicious_title)
+        self.assertIn("&quot;", sent_payload["html_body"])
+
+        # 3) Reminders: create + complete (ambiguous protection vs exact match)
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch.object(self.a, "_run_jxa", return_value=({"ok": True, "id": "r-1", "title": "提交报销单", "list": "工作", "due": "2026-12-08 15:00"}, "")) as mock_jxa:
+            r_add = self.a.execute_tool("apple_reminders", {"action": "create", "title": "提交报销单", "due": "2026-12-08 15:00", "priority": "high", "list_name": "工作"})
+        self.assertTrue(r_add["ok"])
+        self.assertEqual(mock_jxa.call_args[1]["payload"]["priority"], 1)
+        self.assertTrue(mock_jxa.call_args[1]["payload"]["has_time"])
+
+        # Ambiguous complete must fail WITHOUT invoking _ask
+        ambig_items = [
+            {"id": "r-1", "title": "买牛奶", "list": "家庭", "due": ""},
+            {"id": "r-2", "title": "买牛奶和鸡蛋", "list": "家庭", "due": ""},
+        ]
+        with patch.object(self.a, "_run_jxa", return_value=({"ok": True, "reminders": ambig_items}, "")), \
+             patch.object(self.a, "_ask") as mock_ask:
+            amb = self.a.execute_tool("apple_reminders", {"action": "complete", "title": "牛奶"})
+        self.assertIn("error", amb)
+        self.assertEqual(len(amb.get("candidates", [])), 2)
+        mock_ask.assert_not_called()
+
+        # Unique complete prompts _ask and calls complete_by_id
+        with patch.object(
+            self.a, "_run_jxa",
+            side_effect=[
+                ({"ok": True, "reminders": [ambig_items[0]]}, ""),
+                ({"ok": True, "id": "r-1", "title": "买牛奶", "list": "家庭"}, ""),
+            ],
+        ), patch.object(self.a, "_ask", return_value=True):
+            done = self.a.execute_tool("apple_reminders", {"action": "complete", "title": "买牛奶"})
+        self.assertTrue(done["ok"])
+
+        # 4) Calendar: events with recurring expansion + create validation
+        raw_cal = {
+            "ok": True,
+            "events": [
+                {"uid": "e1", "title": "Product Review", "calendar": "Work", "start": "2026-12-08 15:00", "end": "2026-12-08 16:00", "all_day": False, "location": "Room A", "notes": "", "recurrence": ""},
+                {"uid": "e2", "title": "Weekly Sync", "calendar": "Work", "start": "2026-11-03 10:00", "end": "2026-11-03 10:30", "all_day": False, "location": "", "notes": "", "recurrence": "FREQ=WEEKLY;INTERVAL=1"},
+            ],
+        }
+        with patch.object(self.a, "_run_jxa", return_value=(raw_cal, "")):
+            evs = self.a.execute_tool("apple_calendar", {"action": "events", "start": "2026-12-08", "days": 1})
+        self.assertTrue(evs["ok"])
+        self.assertEqual([e["title"] for e in evs["events"]], ["Weekly Sync", "Product Review"])
+        self.assertTrue(evs["events"][0]["recurring"])
+
+        # Create calendar event defaults end to +1 hour and validates end > start
+        bad_ev = self.a.execute_tool("apple_calendar", {"action": "create", "title": "Bad", "start": "2026-12-08 15:00", "end": "2026-12-08 14:00"})
+        self.assertIn("结束时间", bad_ev["error"])
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch.object(self.a, "_run_jxa", return_value=({"ok": True, "uid": "u-new", "title": "Demo", "calendar": "Work", "start": "2026-12-08 15:00", "end": "2026-12-08 16:00"}, "")) as mock_cal:
+            ok_ev = self.a.execute_tool("apple_calendar", {"action": "create", "title": "Demo", "start": "2026-12-08 15:00"})
+        self.assertTrue(ok_ev["ok"])
+        self.assertEqual(mock_cal.call_args[1]["payload"]["end_parts"], [2026, 12, 8, 16, 0])
+
+        # Verify audit log recorded write operations
+        with open(self.a.audit_log, "r", encoding="utf-8") as fh:
+            audit_lines = [json.loads(ln) for ln in fh if ln.strip()]
+        audited_tools = {rec["tool"] for rec in audit_lines}
+        self.assertTrue({"apple_notes", "apple_reminders", "apple_calendar"}.issubset(audited_tools))
+
+    def test_apple_shortcuts_list_run_inputs_and_safety(self):
+        self.a.audit_log = os.path.join(self.tmpdir, "audit.log")
+        sample_file = os.path.join(self.tmpdir, "photo.txt")
+        with open(sample_file, "w", encoding="utf-8") as fh:
+            fh.write("img")
+
+        # 1) List + query filter + folders
+        with patch.object(self.a, "_shortcuts_bin", return_value="/usr/bin/shortcuts"), \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="Dark Mode\nSummarize Clipboard\nDaily Brief\n", stderr="")):
+            lst = self.a.execute_tool("apple_shortcuts", {"action": "list", "query": "dark"})
+        self.assertTrue(lst["ok"])
+        self.assertEqual(lst["shortcuts"], ["Dark Mode"])
+
+        # 2) Control-character injection rejected
+        with patch.object(self.a, "_shortcuts_bin", return_value="/usr/bin/shortcuts"):
+            bad = self.a.execute_tool("apple_shortcuts", {"action": "run", "name": "Bad\nName"})
+        self.assertIn("非法控制字符", bad["error"])
+
+        # 3) Nonexistent shortcut returns fuzzy candidates without invoking _ask
+        with patch.object(self.a, "_shortcuts_bin", return_value="/usr/bin/shortcuts"), \
+             patch.object(self.a, "_list_shortcuts_raw", return_value=(["Dark Mode", "Daily Brief"], "")), \
+             patch.object(self.a, "_ask") as mock_ask:
+            miss = self.a.execute_tool("apple_shortcuts", {"action": "run", "name": "Dark"})
+        self.assertIn("找不到", miss["error"])
+        self.assertEqual(miss["candidates"], ["Dark Mode"])
+        mock_ask.assert_not_called()
+
+        # 4) Confirmed run passes input_text temp file + input_files, captures output, and cleans up temp files
+        captured_cmds = []
+        created_tmps = []
+
+        def fake_run_shortcut(cmd, **kw):
+            captured_cmds.append(list(cmd))
+            # Inspect input temp file exists during execution, write output file at -o path
+            for idx, tok in enumerate(cmd):
+                if tok == "-i" and idx + 1 < len(cmd) and "mac-agent-sc-in-" in cmd[idx + 1]:
+                    created_tmps.append(cmd[idx + 1])
+                    self.assertTrue(os.path.isfile(cmd[idx + 1]))
+                if tok == "-o" and idx + 1 < len(cmd):
+                    created_tmps.append(cmd[idx + 1])
+                    with open(cmd[idx + 1], "w", encoding="utf-8") as fh:
+                        fh.write("Shortcut output OK")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch.object(self.a, "_shortcuts_bin", return_value="/usr/bin/shortcuts"), \
+             patch.object(self.a, "_list_shortcuts_raw", return_value=(["Dark Mode", "Daily Brief"], "")), \
+             patch.object(self.a, "_ask", return_value=True), \
+             patch("subprocess.run", side_effect=fake_run_shortcut):
+            ran = self.a.execute_tool("apple_shortcuts", {
+                "action": "run",
+                "name": "dark mode",  # case-insensitive exact match → "Dark Mode"
+                "input_text": "hello shortcut",
+                "input_files": ["photo.txt"],
+            })
+        self.assertTrue(ran["ok"])
+        self.assertEqual(ran["name"], "Dark Mode")
+        self.assertEqual(ran["output"], "Shortcut output OK")
+        self.assertIn(os.path.realpath(sample_file), captured_cmds[0])
+        self.assertEqual(len(created_tmps), 2)
+        for tmp in created_tmps:
+            self.assertFalse(os.path.exists(tmp), f"Temp file not cleaned up: {tmp}")
+
+    def test_apple_productivity_trilingual_routing_fast_path_and_protocols(self):
+        import io
+
+        # 1) Trilingual surgical routing for all 5 new groups
+        samples = [
+            ("show selected files in Finder", "finder_selection"),
+            ("在访达里定位这个文件", "reveal_in_finder"),
+            ("Finderで選択中のPDFを結合して", "finder_selection"),
+            ("search my notes for passport", "apple_notes"),
+            ("新建一条备忘录：明天买牛奶", "apple_notes"),
+            ("メモを検索して", "apple_notes"),
+            ("add a reminder to submit report", "apple_reminders"),
+            ("加一个明天上午9点的待办提醒", "apple_reminders"),
+            ("リマインダー一覧を見せて", "apple_reminders"),
+            ("check tomorrow's calendar schedule", "apple_calendar"),
+            ("查一下今明两天有什么日程", "apple_calendar"),
+            ("明日の予定を教えて", "apple_calendar"),
+            ("run my Dark Mode shortcut", "apple_shortcuts"),
+            ("列出我的快捷指令", "apple_shortcuts"),
+            ("ショートカット一覧を表示", "apple_shortcuts"),
+        ]
+        for query, expected_tool in samples:
+            self.assertFalse(self.a._is_chat_turn(query), f"Should route to tools: {query}")
+            sel = self.a._select_tools(query)
+            self.assertIsNotNone(sel)
+            names = {t["function"]["name"] for t in sel}
+            self.assertIn(expected_tool, names, f"{expected_tool} missing for: {query}")
+
+        # 2) load_tools("apple") and aliases expand the apple pack cleanly
+        for alias in ("apple", "finder", "notes", "reminders", "calendar", "shortcuts"):
+            res = self.a._tool_load_tools({"pack": alias})
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["pack"], "apple")
+            self.assertIn("apple_calendar", res["loaded_tools"])
+
+        # 3) Fast-path triggers for simple Finder selection & Shortcuts list, NOT compound tasks
+        with patch.object(
+            self.a, "execute_tool",
+            return_value={"ok": True, "count": 1, "selected": [{"display_path": "a.pdf", "is_dir": False}], "current_folder": "."},
+        ):
+            self.assertIn("a.pdf", self.a._try_fast_path("查看访达选中的文件"))
+            self.assertIn("a.pdf", self.a._try_fast_path("show finder selection"))
+            self.assertIn("a.pdf", self.a._try_fast_path("Finderで選択中のファイル"))
+        self.assertIsNone(self.a._try_fast_path("把 Finder 选中的几个 PDF 合并"))
+
+        with patch.object(self.a, "execute_tool", return_value={"ok": True, "count": 2, "shortcuts": ["Morning", "Night"]}):
+            self.assertIn("Morning", self.a._try_fast_path("列出我的快捷指令"))
+            self.assertIn("Night", self.a._try_fast_path("list shortcuts"))
+            self.assertIn("Morning", self.a._try_fast_path("ショートカット一覧"))
+
+        # 4) Protocol adapter round-trip check (OpenAI + Anthropic) with new Apple tool schemas & results
+        class FakeResp:
+            def __init__(self, payload):
+                self._buf = io.BytesIO(json.dumps(payload).encode("utf-8"))
+            def read(self):
+                return self._buf.read()
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        apple_tools = self.a._merge_tool_names([], ["finder_selection", "apple_calendar", "apple_shortcuts"])
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "check today's schedule"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c_cal", "function": {"name": "apple_calendar", "arguments": {"action": "events", "days": 2}}}]},
+            {"role": "tool", "tool_call_id": "c_cal", "content": json.dumps({"ok": True, "count": 1, "events": [{"title": "Standup", "start": "2026-12-08 10:00"}]})},
+        ]
+
+        oa = ag.Agent(self.tmpdir, profiles_file=os.path.join(self.tmpdir, "p.json"), backend="openai", base_url="https://api.deepseek.com/v1", model="deepseek-chat", api_key="sk-test")
+        seen_oa = {}
+        with patch.object(oa, "_urlopen_api", side_effect=lambda req, timeout=180: (seen_oa.setdefault("body", json.loads(req.data.decode("utf-8"))), FakeResp({"choices": [{"message": {"role": "assistant", "content": "You have Standup tomorrow."}}]}))[1]):
+            r_oa = oa._chat(msgs, tools=apple_tools)
+        self.assertIn("Standup", r_oa["message"]["content"])
+        self.assertEqual([t["function"]["name"] for t in seen_oa["body"]["tools"]], ["finder_selection", "apple_calendar", "apple_shortcuts"])
+
+        cl = ag.Agent(self.tmpdir, profiles_file=os.path.join(self.tmpdir, "p.json"), backend="anthropic", base_url="https://api.anthropic.com", model="claude-sonnet-4-5", api_key="sk-ant")
+        seen_cl = {}
+        with patch.object(cl, "_urlopen_api", side_effect=lambda req, timeout=180: (seen_cl.setdefault("body", json.loads(req.data.decode("utf-8"))), FakeResp({"content": [{"type": "text", "text": "You have Standup tomorrow."}]}))[1]):
+            r_cl = cl._chat(msgs, tools=apple_tools)
+        self.assertIn("Standup", r_cl["message"]["content"])
+        self.assertEqual([t["name"] for t in seen_cl["body"]["tools"]], ["finder_selection", "apple_calendar", "apple_shortcuts"])
+        self.assertEqual(seen_cl["body"]["messages"][-1]["content"][0]["type"], "tool_result")
+
+    def test_open_app_with_files_manage_apps_and_window_layout(self):
+        from agent.tools.mac_control import _compute_window_rect
+
+        self.a.audit_log = os.path.join(self.tmpdir, "audit.log")
+        img = os.path.join(self.tmpdir, "photo.png")
+        with open(img, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+
+        # 1) open_app with path/paths resolves aliases & loose filenames
+        seen_cmds = []
+
+        def fake_open(cmd, **kw):
+            seen_cmds.append(cmd)
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_open):
+            r1 = self.a.execute_tool("open_app", {"name": "VSCode", "path": "."})
+            r2 = self.a.execute_tool("open_app", {"name": "Photoshop", "paths": ["photo"]})
+        self.assertTrue(r1["ok"])
+        self.assertEqual(seen_cmds[0], ["open", "-a", "Visual Studio Code", self.a.root])
+        self.assertTrue(r2["ok"])
+        self.assertEqual(seen_cmds[1], ["open", "-a", "Adobe Photoshop 2025", os.path.realpath(img)])
+        bad_open = self.a.execute_tool("open_app", {"name": "Safari\nEvil"})
+        self.assertIn("非法控制字符", bad_open["error"])
+
+        # 2) manage_apps: list, frontmost, activate, hide (blocks critical OS process)
+        with patch.object(self.a, "_run_mac_jxa", return_value=({"ok": True, "count": 2, "frontmost": "Safari", "apps": [{"name": "Safari", "frontmost": True, "hidden": False}]}, "")):
+            ml = self.a.execute_tool("manage_apps", {"action": "list"})
+        self.assertTrue(ml["ok"])
+        self.assertEqual(ml["frontmost"], "Safari")
+
+        blocked_hide = self.a.execute_tool("manage_apps", {"action": "hide", "name": "loginwindow"})
+        self.assertIn("安全考虑", blocked_hide["error"])
+
+        with patch.object(self.a, "_run_mac_jxa", return_value=({"ok": True, "name": "Visual Studio Code"}, "")) as mock_ma:
+            act = self.a.execute_tool("manage_apps", {"action": "activate", "name": "vscode"})
+        self.assertTrue(act["ok"])
+        self.assertEqual(mock_ma.call_args[0][2]["name"], "Visual Studio Code")
+
+        # 3) Window geometry math on real visible screen frame (0, 33, 1470, 847)
+        left = _compute_window_rect("左半屏", 0, 33, 1470, 847)
+        self.assertEqual((left["x"], left["y"], left["width"], left["height"]), (0, 33, 735, 847))
+        right = _compute_window_rect("right", 0, 33, 1470, 847)
+        self.assertEqual((right["x"], right["y"], right["width"], right["height"]), (735, 33, 735, 847))
+        full = _compute_window_rect("最大化", 0, 33, 1470, 847)
+        self.assertEqual((full["x"], full["y"], full["width"], full["height"]), (0, 33, 1470, 847))
+        center = _compute_window_rect("居中", 0, 33, 1470, 847)
+        self.assertGreater(center["x"], 0)
+        self.assertLess(center["width"], 1470)
+
+        # 4) window_layout execution & Accessibility (-25211) error guidance
+        with patch.object(self.a, "_run_mac_jxa", return_value=({"ok": True, "app": "Safari", "layout": "left", "bounds": {"x": 0, "y": 33, "width": 735, "height": 847}}, "")) as mock_wl:
+            wl = self.a.execute_tool("window_layout", {"app": "Safari", "layout": "左半屏"})
+        self.assertTrue(wl["ok"])
+        self.assertEqual(mock_wl.call_args[0][2]["fractions"], [0.0, 0.0, 0.5, 1.0])
+
+        with patch.object(self.a, "_run_jxa", return_value=(None, "System Events 执行失败：osascript is not allowed assistive access. (-25211)")):
+            self.a.active_lang = "zh"
+            acc_zh = self.a.execute_tool("window_layout", {"layout": "right"})
+            self.a.active_lang = "en"
+            acc_en = self.a.execute_tool("window_layout", {"layout": "right"})
+            self.a.active_lang = "ja"
+            acc_ja = self.a.execute_tool("window_layout", {"layout": "right"})
+        self.assertIn("辅助功能", acc_zh["error"])
+        self.assertIn("Accessibility permission", acc_en["error"])
+        self.assertIn("アクセシビリティ権限", acc_ja["error"])
+        self.a.active_lang = "en"
+
+    def test_mac_system_control_volume_dark_mode_notify_sleep_caffeinate(self):
+        self.a.audit_log = os.path.join(self.tmpdir, "audit.log")
+        self.a.caffeinate_state_file = os.path.join(self.tmpdir, "caffeinate.json")
+
+        # 1) Volume clamping & validation
+        with patch.object(self.a, "_run_mac_jxa", return_value=({"ok": True, "volume": 100, "muted": False}, "")) as mock_vol:
+            v = self.a.execute_tool("mac_system_control", {"action": "set_volume", "volume": 150})
+        self.assertTrue(v["ok"])
+        self.assertEqual(mock_vol.call_args[0][2]["volume"], 100)
+        self.assertIn("error", self.a.execute_tool("mac_system_control", {"action": "set_volume", "volume": "loud"}))
+
+        # 2) Dark mode & system notification (JSON argv payload, zero injection)
+        with patch.object(self.a, "_run_mac_jxa", return_value=({"ok": True, "dark_mode": True, "theme": "dark"}, "")):
+            dm = self.a.execute_tool("mac_system_control", {"action": "dark_mode", "mode": "深色"})
+        self.assertTrue(dm["ok"])
+        self.assertTrue(dm["dark_mode"])
+
+        self.assertIn("error", self.a.execute_tool("mac_system_control", {"action": "notify", "title": "Hi"}))
+        seen_notify_cmds = []
+
+        def fake_notify(cmd, **kw):
+            seen_notify_cmds.append(cmd)
+            return MagicMock(returncode=0, stdout=json.dumps({"ok": True, "title": "Alert", "message": "Done"}), stderr="")
+
+        with patch("subprocess.run", side_effect=fake_notify):
+            nf = self.a.execute_tool("mac_system_control", {"action": "notify", "title": 'Alert "1"', "message": 'Body\ndo shell script "id"'})
+        self.assertTrue(nf["ok"])
+        self.assertNotIn("do shell script", seen_notify_cmds[0][4])
+
+        # 3) Sleep MUST require _ask confirmation
+        with patch.object(self.a, "_ask", return_value=False), \
+             patch("subprocess.run") as mock_sub:
+            sl_no = self.a.execute_tool("mac_system_control", {"action": "sleep"})
+        self.assertTrue(sl_no.get("cancelled"))
+        mock_sub.assert_not_called()
+
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as mock_sub:
+            sl_ok = self.a.execute_tool("mac_system_control", {"action": "sleep"})
+        self.assertTrue(sl_ok["ok"])
+        self.assertEqual(mock_sub.call_args[0][0][-1], "sleepnow")
+
+        # 4) Caffeinate lifecycle: cancel, confirm start, status, stop
+        with patch.object(self.a, "_ask", return_value=False):
+            caf_no = self.a.execute_tool("mac_system_control", {"action": "caffeinate", "minutes": 45})
+        self.assertTrue(caf_no.get("cancelled"))
+
+        fake_proc = MagicMock(pid=987654)
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch("subprocess.Popen", return_value=fake_proc) as mock_popen:
+            caf_ok = self.a.execute_tool("mac_system_control", {"action": "caffeinate", "minutes": 45})
+        self.assertTrue(caf_ok["ok"])
+        self.assertEqual(caf_ok["pid"], 987654)
+        self.assertEqual(mock_popen.call_args[0][0][-3:], ["-di", "-t", "2700"])
+        self.assertTrue(os.path.isfile(self.a.caffeinate_state_file))
+
+        with patch("os.kill") as mock_kill, \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="caffeinate\n", stderr="")):
+            st = self.a.execute_tool("mac_system_control", {"action": "caffeinate_status"})
+            self.assertTrue(st["active"])
+            self.assertEqual(st["pid"], 987654)
+            stopped = self.a.execute_tool("mac_system_control", {"action": "caffeinate_stop"})
+            self.assertTrue(stopped["stopped"])
+            self.assertFalse(os.path.exists(self.a.caffeinate_state_file))
+            self.assertGreaterEqual(mock_kill.call_count, 2)
+
+    def test_system_status_parsers_and_tool(self):
+        from agent.tools.mac_control import (
+            _parse_cpu_usage,
+            _parse_pmset_battery,
+            _parse_vm_stat_memory,
+            _parse_wifi_info,
+        )
+
+        # Battery: laptop discharging vs desktop AC-only
+        b1 = _parse_pmset_battery(
+            "Now drawing from 'Battery Power'\n"
+            " -InternalBattery-0 (id=123)\t82%; discharging; 5:14 remaining present: true\n"
+        )
+        self.assertTrue(b1["present"])
+        self.assertEqual(b1["percent"], 82)
+        self.assertEqual(b1["state"], "discharging")
+        self.assertEqual(b1["remaining"], "5:14 remaining")
+
+        b2 = _parse_pmset_battery("Now drawing from 'AC Power'\n")
+        self.assertFalse(b2["present"])
+        self.assertEqual(b2["power_source"], "AC Power")
+
+        # Memory: Apple Silicon 16384-byte pages + compressor
+        vm = (
+            "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+            "Pages active: 262144.\n"
+            "Pages wired down: 131072.\n"
+            "Pages occupied by compressor: 131072.\n"
+        )
+        mem = _parse_vm_stat_memory(vm, 16 * (1024 ** 3))
+        self.assertEqual(mem["page_size"], 16384)
+        self.assertEqual(mem["total_gb"], 16.0)
+        self.assertEqual(mem["used_gb"], 8.0)
+        self.assertEqual(mem["available_gb"], 8.0)
+        self.assertEqual(mem["used_percent"], 50.0)
+
+        # CPU: top format + ps fallback
+        c1 = _parse_cpu_usage(top_raw="CPU usage: 14.5% user, 5.5% sys, 80.0% idle", cores=10, load_avg=(1.2, 1.5, 1.4), brand="Apple M4")
+        self.assertEqual(c1["used_percent"], 20.0)
+        self.assertEqual(c1["brand"], "Apple M4")
+        c2 = _parse_cpu_usage(ps_raw="%CPU\n100.0\n60.0\n", cores=8)
+        self.assertEqual(c2["used_percent"], 20.0)
+
+        # Wi-Fi: normal SSID + macOS Sequoia redacted fallback
+        w1 = _parse_wifi_info(
+            ports_raw="Hardware Port: Wi-Fi\nDevice: en0\n",
+            airport_raw="Current Wi-Fi Network: Office5G\n",
+            ip_raw="192.168.1.42\n",
+            ifconfig_raw="\tstatus: active\n",
+        )
+        self.assertTrue(w1["connected"])
+        self.assertEqual(w1["ssid"], "Office5G")
+        self.assertEqual(w1["ip"], "192.168.1.42")
+
+        w2 = _parse_wifi_info(
+            ports_raw="",
+            airport_raw="",
+            ip_raw="",
+            ifconfig_raw="\tinet 10.0.0.8 netmask 0xffffff00\n\tstatus: active\n",
+        )
+        self.assertTrue(w2["connected"])
+        self.assertEqual(w2["ip"], "10.0.0.8")
+
+        # Tool dispatch
+        with patch.object(self.a, "_run_status_cmd", return_value="Now drawing from 'AC Power'\n -InternalBattery-0\t95%; charged; 0:00 remaining\n"):
+            st = self.a.execute_tool("system_status", {"section": "battery"})
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["battery"]["percent"], 95)
+        self.assertIn("error", self.a.execute_tool("system_status", {"section": "gpu"}))
+
+    def test_capture_screen_modes_ocr_chain_and_cleanup(self):
+        self.a.audit_log = os.path.join(self.tmpdir, "audit.log")
+
+        # 1) Fullscreen capture saved inside workspace
+        def fake_cap_ok(cmd, **kw):
+            out_path = cmd[-1]
+            with open(out_path, "wb") as fh:
+                fh.write(b"\x89PNG\r\n\x1a\nfakeimg")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch("shutil.which", return_value="/usr/sbin/screencapture"), \
+             patch("subprocess.run", side_effect=fake_cap_ok) as mock_run:
+            saved = self.a.execute_tool("capture_screen", {"mode": "fullscreen", "dst": "screen.png"})
+        self.assertTrue(saved["ok"])
+        self.assertTrue(saved["saved"])
+        self.assertTrue(os.path.isfile(os.path.join(self.tmpdir, "screen.png")))
+        self.assertEqual(mock_run.call_args[0][0][:2], ["/usr/sbin/screencapture", "-x"])
+
+        # 2) Interactive selection + direct Apple Vision OCR (transient temp PNG auto-cleaned!)
+        cap_paths = []
+
+        def fake_cap_ocr(cmd, **kw):
+            cap_paths.append(cmd[-1])
+            with open(cmd[-1], "wb") as fh:
+                fh.write(b"\x89PNG\r\n\x1a\nfakeocr")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch("shutil.which", return_value="/usr/sbin/screencapture"), \
+             patch("subprocess.run", side_effect=fake_cap_ocr) as mock_run, \
+             patch("agent.tools.mac_control.native_vision_ocr", return_value={"text": "エラー: 接続が拒否されました"}):
+            ocr_cap = self.a.execute_tool("capture_screen", {"mode": "selection", "ocr": True})
+        self.assertTrue(ocr_cap["ok"])
+        self.assertFalse(ocr_cap["saved"])
+        self.assertEqual(ocr_cap["engine"], "apple_vision")
+        self.assertIn("接続が拒否されました", ocr_cap["ocr_text"])
+        self.assertIn("-i", mock_run.call_args[0][0])
+        self.assertFalse(os.path.exists(cap_paths[0]), "Transient OCR capture must be cleaned up")
+
+        # 3) Window mode with delay + Esc cancellation + permission error + sandbox rejection
+        with patch("shutil.which", return_value="/usr/sbin/screencapture"), \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as mock_esc:
+            esc = self.a.execute_tool("capture_screen", {"mode": "window", "delay": 3, "ocr": True})
+        self.assertTrue(esc.get("cancelled"))
+        self.assertIn("-w", mock_esc.call_args[0][0])
+        self.assertIn("-T", mock_esc.call_args[0][0])
+
+        with patch("shutil.which", return_value="/usr/sbin/screencapture"), \
+             patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="", stderr="screencapture: could not create image from display")):
+            self.a.active_lang = "zh"
+            perm_zh = self.a.execute_tool("capture_screen", {"mode": "fullscreen", "ocr": True})
+            self.a.active_lang = "en"
+            perm_en = self.a.execute_tool("capture_screen", {"mode": "fullscreen", "ocr": True})
+            self.a.active_lang = "ja"
+            perm_ja = self.a.execute_tool("capture_screen", {"mode": "fullscreen", "ocr": True})
+        self.assertIn("录屏权限", perm_zh["error"])
+        self.assertIn("Screen Recording permission", perm_en["error"])
+        self.assertIn("画面収録権限", perm_ja["error"])
+        self.a.active_lang = "en"
+
+        outside = self.a.execute_tool("capture_screen", {"mode": "fullscreen", "dst": "/etc/evil.png"})
+        self.assertIn("不可修改", outside["error"])
+
+    def test_mac_control_trilingual_routing_fast_path_and_protocols(self):
+        import io
+
+        # 1) Trilingual routing for apps, windows, system control, status, and screenshot OCR
+        samples = [
+            ("list running apps", "manage_apps"),
+            ("当前前台是哪个软件", "manage_apps"),
+            ("起動中のアプリを見せて", "manage_apps"),
+            ("tile Safari to left half of screen", "window_layout"),
+            ("把 Safari 放到左半屏", "window_layout"),
+            ("Safariのウィンドウを右半分にして", "window_layout"),
+            ("set volume to 50 and toggle dark mode", "mac_system_control"),
+            ("把音量调到40并切换深色模式", "mac_system_control"),
+            ("音量を下げてダークモードにして", "mac_system_control"),
+            ("check battery and disk space", "system_status"),
+            ("查看电脑电量和磁盘剩余空间", "system_status"),
+            ("バッテリーと空き容量を確認して", "system_status"),
+            ("take a screenshot and extract the error text", "capture_screen"),
+            ("截一下屏把里面的日文报错提取出来翻译", "capture_screen"),
+            ("スクリーンショットを撮って文字を抽出して", "capture_screen"),
+        ]
+        for query, expected_tool in samples:
+            self.assertFalse(self.a._is_chat_turn(query), f"Should route to tools: {query}")
+            sel = self.a._select_tools(query)
+            self.assertIsNotNone(sel)
+            names = {t["function"]["name"] for t in sel}
+            self.assertIn(expected_tool, names, f"{expected_tool} missing for: {query}")
+
+        # 2) Pack aliases map cleanly to 'system'
+        for alias in ("window", "volume", "battery", "screenshot", "sleep"):
+            res = self.a._tool_load_tools({"pack": alias})
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["pack"], "system")
+            self.assertIn("capture_screen", res["loaded_tools"])
+
+        # 3) Fast-path for running apps & dark mode toggle across EN / ZH / JA
+        with patch.object(self.a, "execute_tool", return_value={"ok": True, "count": 2, "frontmost": "Safari", "apps": [{"name": "Safari", "frontmost": True}, {"name": "Finder", "frontmost": False}]}):
+            self.assertIn("Safari", self.a._try_fast_path("正在运行哪些软件"))
+            self.assertIn("Safari", self.a._try_fast_path("list running apps"))
+            self.assertIn("Safari", self.a._try_fast_path("起動中のアプリ"))
+
+        with patch.object(self.a, "execute_tool", return_value={"ok": True, "dark_mode": True}):
+            self.assertIn("深色模式", self.a._try_fast_path("切换深色模式"))
+            self.assertIn("Dark Mode", self.a._try_fast_path("toggle dark mode"))
+            self.assertIn("ダークモード", self.a._try_fast_path("ダークモード切替"))
+
+        # 4) Protocol adapter round-trip check (OpenAI + Anthropic) with new system/window/capture schemas
+        class FakeResp:
+            def __init__(self, payload):
+                self._buf = io.BytesIO(json.dumps(payload).encode("utf-8"))
+            def read(self):
+                return self._buf.read()
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        sys_tools = self.a._merge_tool_names([], ["window_layout", "system_status", "capture_screen"])
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "capture screen and OCR"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c_cap", "function": {"name": "capture_screen", "arguments": {"mode": "selection", "ocr": True}}}]},
+            {"role": "tool", "tool_call_id": "c_cap", "content": json.dumps({"ok": True, "mode": "selection", "engine": "apple_vision", "ocr_text": "TimeoutError: port 8080"})},
+        ]
+
+        oa = ag.Agent(self.tmpdir, profiles_file=os.path.join(self.tmpdir, "p.json"), backend="openai", base_url="https://api.deepseek.com/v1", model="deepseek-chat", api_key="sk-test")
+        seen_oa = {}
+        with patch.object(oa, "_urlopen_api", side_effect=lambda req, timeout=180: (seen_oa.setdefault("body", json.loads(req.data.decode("utf-8"))), FakeResp({"choices": [{"message": {"role": "assistant", "content": "Port 8080 timed out."}}]}))[1]):
+            r_oa = oa._chat(msgs, tools=sys_tools)
+        self.assertIn("8080", r_oa["message"]["content"])
+        self.assertEqual([t["function"]["name"] for t in seen_oa["body"]["tools"]], ["window_layout", "system_status", "capture_screen"])
+
+        cl = ag.Agent(self.tmpdir, profiles_file=os.path.join(self.tmpdir, "p.json"), backend="anthropic", base_url="https://api.anthropic.com", model="claude-sonnet-4-5", api_key="sk-ant")
+        seen_cl = {}
+        with patch.object(cl, "_urlopen_api", side_effect=lambda req, timeout=180: (seen_cl.setdefault("body", json.loads(req.data.decode("utf-8"))), FakeResp({"content": [{"type": "text", "text": "Port 8080 timed out."}]}))[1]):
+            r_cl = cl._chat(msgs, tools=sys_tools)
+        self.assertIn("8080", r_cl["message"]["content"])
+        self.assertEqual([t["name"] for t in seen_cl["body"]["tools"]], ["window_layout", "system_status", "capture_screen"])
+        self.assertEqual(seen_cl["body"]["messages"][-1]["content"][0]["type"], "tool_result")
+
+    def test_trilingual_completeness_en_zh_ja_across_all_new_features(self):
+        import datetime as _dt
+        import re as _re
+        from agent.tools.apple_apps import _parse_datetime_spec
+        from agent.tools.mac_control import _compute_window_rect
+
+        # 1) EN / ZH / JA flexible datetime expressions (including am/pm and CJK 時/分)
+        ref = _dt.datetime(2026, 12, 7, 20, 0)
+        self.assertEqual(_parse_datetime_spec("tomorrow at 3pm", now=ref)["parts"], [2026, 12, 8, 15, 0])
+        self.assertEqual(_parse_datetime_spec("today 9am", now=ref)["parts"], [2026, 12, 7, 9, 0])
+        self.assertEqual(_parse_datetime_spec("tomorrow 3:30 pm", now=ref)["parts"], [2026, 12, 8, 15, 30])
+        self.assertEqual(_parse_datetime_spec("3pm", now=ref)["parts"], [2026, 12, 7, 15, 0])
+        self.assertEqual(_parse_datetime_spec("2026年12月8日 15時30分", now=ref)["parts"], [2026, 12, 8, 15, 30])
+        self.assertEqual(_parse_datetime_spec("2026年12月8日 午後3時半", now=ref)["parts"], [2026, 12, 8, 15, 30])
+        self.assertEqual(_parse_datetime_spec("明日の午後3時半", now=ref)["parts"], [2026, 12, 8, 15, 30])
+        self.assertEqual(_parse_datetime_spec("明後日午前9時", now=ref)["parts"], [2026, 12, 9, 9, 0])
+        self.assertEqual(_parse_datetime_spec("明天下午3点半", now=ref)["parts"], [2026, 12, 8, 15, 30])
+
+        # 2) Previously tricky natural EN / ZH / JA routing phrasings
+        tricky = [
+            ("put Safari on the left", "window_layout"),
+            ("keep my Mac awake for 1 hour", "mac_system_control"),
+            ("capture this area and OCR it", "capture_screen"),
+            ("スクショ撮ってエラーを翻訳して", "capture_screen"),
+            ("Safariを全画面にして", "window_layout"),
+            ("Macをスリープしないようにして", "mac_system_control"),
+            ("フォトショップでデスクトップの画像を開いて", "open_app"),
+            ("把 Safari 全屏最大化", "window_layout"),
+            ("让电脑保持不休眠两小时", "mac_system_control"),
+        ]
+        for q, exp in tricky:
+            sel = self.a._select_tools(q) or []
+            names = {t["function"]["name"] for t in sel}
+            self.assertIn(exp, names, f"{exp} missing for: {q}")
+
+        # 3) Japanese aliases for window layout, dark mode, capture mode, and apps
+        self.assertEqual(_compute_window_rect("全画面", 0, 33, 1470, 847)["width"], 1470)
+        self.assertEqual(_compute_window_rect("左3分の1", 0, 33, 1470, 847)["width"], 490)
+        self.assertEqual(self.a._resolve_app_alias("フォトショップ"), "Adobe Photoshop 2025")
+        self.assertEqual(self.a._resolve_app_alias("VSコード"), "Visual Studio Code")
+        with patch.object(self.a, "_run_mac_jxa", return_value=({"ok": True, "dark_mode": True, "theme": "dark"}, "")) as mock_dm:
+            self.a.execute_tool("mac_system_control", {"action": "dark_mode", "mode": "ダーク"})
+        self.assertEqual(mock_dm.call_args[0][2]["mode"], "dark")
+
+        # 4) Interactive _ask confirmation plans follow active_lang cleanly (no Chinese leakage in EN/JA!)
+        for lang, must_contain, forbid_zh in (
+            ("en", "Create Apple Reminder", True),
+            ("zh", "新建提醒事项", False),
+            ("ja", "リマインダーを新規作成", False),
+        ):
+            self.a.active_lang = lang
+            seen_steps = []
+            with patch.object(self.a, "_ask", side_effect=lambda steps: (seen_steps.extend(steps), False)[1]):
+                self.a.execute_tool("apple_reminders", {"action": "create", "title": "Buy milk", "due": "tomorrow at 9am"})
+            joined = " ".join(seen_steps)
+            self.assertIn(must_contain, joined)
+            if forbid_zh:
+                self.assertIsNone(_re.search(r"[\u4e00-\u9fff]", joined), f"Chinese leaked in EN plan: {joined}")
+        self.a.active_lang = "en"
+
+        # 5) Fast-path explicit light mode vs toggle
+        with patch.object(self.a, "execute_tool", return_value={"ok": True, "dark_mode": False}) as mock_ex:
+            self.a._try_fast_path("切换浅色模式")
+        self.assertEqual(mock_ex.call_args[0][1]["mode"], "light")
 
 
 if __name__ == "__main__":

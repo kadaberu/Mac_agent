@@ -1,4 +1,4 @@
-"""Ollama / OpenAI function-calling tool schemas (40 tools)."""
+"""Ollama / OpenAI / Anthropic function-calling tool schemas (52 tools)."""
 
 TOOLS = [
     {
@@ -390,11 +390,17 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "open_app",
-            "description": "打开 macOS 上的应用程序（如 Safari、QQ、微信、VSCode、网易云音乐）。支持简称或 .app 路径。",
+            "description": "打开 macOS 应用程序（如 Safari、VSCode、Photoshop、Preview、微信），并可选用该应用直接打开指定本地文件或目录（如用 VSCode 打开当前目录、用 Photoshop 打开桌面图片）。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "应用名称、简称或路径"},
+                    "name": {"type": "string", "description": "应用名称、简称或 .app 路径"},
+                    "path": {"type": "string", "description": "可选：要用该应用打开的单个本地文件或目录路径"},
+                    "paths": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选：要用该应用同时打开的多个本地文件路径",
+                    },
                 },
                 "required": ["name"],
             },
@@ -623,14 +629,222 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "finder_selection",
+            "description": "读取 macOS 访达（Finder）中当前选中的全部文件/文件夹绝对路径以及当前打开的访达目录，可直接串联 pdf_tools / read_pdf / move_file / apple_shortcuts 等工具。",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "reveal_in_finder",
+            "description": "在 macOS 访达（Finder）中定位并高亮显示指定本地文件或文件夹（支持桌面/下载/文档别名与模糊文件名匹配）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "要定位的本地文件或文件夹路径"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "apple_notes",
+            "description": "操作 macOS 原生「备忘录」（Apple Notes）：支持 list（列出最近备忘录）、search（按关键词或正则搜索标题与正文）、read（读取指定备忘录全文）、create（新建备忘录，执行前弹窗确认）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "list / search / read / create"},
+                    "query": {"type": "string", "description": "search 时的搜索关键词或正则（也用于 read 按标题查找）"},
+                    "title": {"type": "string", "description": "read 时的备忘录标题，或 create 时的标题"},
+                    "body": {"type": "string", "description": "create 时的正文内容（支持多行纯文本）"},
+                    "folder": {"type": "string", "description": "可选备忘录文件夹名称"},
+                    "note_id": {"type": "string", "description": "可选：read 时精确指定备忘录 id"},
+                    "regex": {"type": "boolean", "description": "search 时是否按正则匹配（默认 false）"},
+                    "limit": {"type": "integer", "description": "最多返回条数（默认 20，最大 50）"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "apple_reminders",
+            "description": "操作 macOS 原生「提醒事项」（Apple Reminders）：支持 lists（查看全部列表）、list（列出待办/筛选截止时间与关键词）、create（新建提醒事项，支持截止时间/列表/优先级，执行前确认）、complete（勾选完成指定提醒，执行前确认）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "lists / list / create / complete"},
+                    "title": {"type": "string", "description": "create 时的待办标题，或 complete 时要勾选完成的标题"},
+                    "due": {"type": "string", "description": "可选截止时间，如 '2026-12-08 09:00'、'2026-12-08'、'tomorrow 10:00'、'明天下午3点'"},
+                    "list_name": {"type": "string", "description": "可选提醒事项列表名"},
+                    "notes": {"type": "string", "description": "create 时的可选备注"},
+                    "priority": {"type": "string", "description": "可选优先级：high / medium / low / none（或 1 / 5 / 9 / 0）"},
+                    "flagged": {"type": "boolean", "description": "create 时是否加旗标（默认 false）"},
+                    "query": {"type": "string", "description": "list 时的关键词筛选"},
+                    "due_before": {"type": "string", "description": "list 时筛选截止时间不晚于该时间的待办"},
+                    "include_completed": {"type": "boolean", "description": "list 时是否包含已完成项（默认 false）"},
+                    "reminder_id": {"type": "string", "description": "complete 时可选精确 id"},
+                    "limit": {"type": "integer", "description": "list 最多返回条数（默认 30）"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "apple_calendar",
+            "description": "操作 macOS 原生「日历」（Apple Calendar）：支持 calendars（列出全部日历）、events（查询指定日期或未来 N 天日程，默认今明 2 天，支持展开重复日程）、create（新建日程，执行前弹窗确认）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "calendars / events / create"},
+                    "start": {"type": "string", "description": "开始时间/日期，如 '2026-12-08 15:00'、'today'、'tomorrow'、'明天下午3点'"},
+                    "end": {"type": "string", "description": "结束时间/日期（create 未填时默认开始后 1 小时或全天）"},
+                    "days": {"type": "integer", "description": "events 查询天数（默认 2，即今明两天；最大 90）"},
+                    "title": {"type": "string", "description": "create 时的日程标题"},
+                    "calendar": {"type": "string", "description": "可选日历名称"},
+                    "location": {"type": "string", "description": "create 时的可选地点"},
+                    "notes": {"type": "string", "description": "create 时的可选备注"},
+                    "all_day": {"type": "boolean", "description": "create 时是否为全天日程"},
+                    "query": {"type": "string", "description": "events 时的可选关键词过滤"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "apple_shortcuts",
+            "description": "操作 macOS 原生「快捷指令」（Apple Shortcuts）：支持 list（列出所有快捷指令）、folders（列出文件夹）、run（触发运行指定快捷指令，可传文本或本地文件作为输入，执行前弹窗确认）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "list / folders / run"},
+                    "name": {"type": "string", "description": "run 时要运行的快捷指令名称"},
+                    "query": {"type": "string", "description": "list 时的可选名称关键词过滤"},
+                    "folder": {"type": "string", "description": "list 时的可选文件夹名"},
+                    "input_text": {"type": "string", "description": "run 时可选传给快捷指令的文本输入"},
+                    "input_files": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "run 时可选传给快捷指令的本地文件路径列表",
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_apps",
+            "description": "深度管理 macOS 正在运行的应用：list（查看当前运行中的全部软件）、frontmost（查看当前前台应用与窗口标题）、activate（一键切换到前台）、hide / show（隐藏或重新显示应用）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "list / frontmost / activate / hide / show"},
+                    "name": {"type": "string", "description": "activate / hide / show 时的目标应用名称或简称"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "window_layout",
+            "description": "智能排布 macOS 应用窗口（自动避开顶部菜单栏与 Dock）：支持 left（左半屏）、right（右半屏）、top/bottom、maximize（全屏铺满）、center（居中）、四角/三分屏，或 info（查看窗口位置与屏幕尺寸）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "layout": {
+                        "type": "string",
+                        "description": "left / right / top / bottom / maximize / center / top_left / top_right / bottom_left / bottom_right / left_third / right_third / left_two_thirds / right_two_thirds / info",
+                    },
+                    "app": {"type": "string", "description": "可选目标应用名或简称（留空则操作当前前台应用）"},
+                },
+                "required": ["layout"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "mac_system_control",
+            "description": "控制 macOS 系统状态：调节音量/静音（get_volume/set_volume/mute/unmute/toggle_mute）、切换深色/浅色外观（dark_mode）、发送系统通知弹窗（notify）、触发休眠（sleep，需确认）与定时防休眠（caffeinate/caffeinate_status/caffeinate_stop，开启需确认）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "description": "get_volume / set_volume / mute / unmute / toggle_mute / dark_mode / notify / sleep / caffeinate / caffeinate_status / caffeinate_stop",
+                    },
+                    "volume": {"type": "integer", "description": "set_volume 时的目标音量（0-100）"},
+                    "mode": {"type": "string", "description": "dark_mode 时的模式：dark / light / toggle / status"},
+                    "title": {"type": "string", "description": "notify 时的通知标题"},
+                    "subtitle": {"type": "string", "description": "notify 时的可选副标题"},
+                    "message": {"type": "string", "description": "notify 时的通知正文"},
+                    "sound": {"type": "string", "description": "notify 时的可选系统提示音名（如 Glass / Ping）"},
+                    "minutes": {"type": "integer", "description": "caffeinate 防休眠时长（分钟，默认 30，最大 1440）"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "system_status",
+            "description": "只读查询 Mac 本机硬件与网络状态：电池电量与充电状态（battery）、磁盘剩余空间（disk）、内存占用（memory）、CPU 负载（cpu）、Wi-Fi 连接与局域网 IP（wifi），或 all 一次查看全部。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "section": {"type": "string", "description": "all（默认） / battery / disk / memory / cpu / wifi"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "capture_screen",
+            "description": "调用 macOS 原生 screencapture 截全屏/交互选区/交互窗口，并可直接串联本地离线 Apple Vision OCR（设 ocr=true 即可一步提取屏幕里的报错/日文/英文/中文文字供分析或翻译）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "description": "fullscreen（全屏，默认）/ selection（交互框选区域）/ window（交互点击窗口）"},
+                    "ocr": {"type": "boolean", "description": "是否截图后直接执行本地 Apple Vision 离线 OCR 提取文字（默认 false）"},
+                    "dst": {"type": "string", "description": "可选保存路径（如 桌面/screen.png；仅做临时 OCR 时可留空）"},
+                    "save": {"type": "boolean", "description": "是否保留截图文件（ocr=false 或填了 dst 时默认 true；纯 ocr 且未填 dst 时默认 false）"},
+                    "delay": {"type": "integer", "description": "可选延时截图秒数（0-30）"},
+                    "sound": {"type": "boolean", "description": "是否播放快门音（默认 false 静音）"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "load_tools",
-            "description": "当当前可用工具不够用时，按能力包动态加载对应工具（files=文件读写/重命名/压缩/Spotlight，documents=PDF/Word/PPT/Excel/OCR/转换，safari=Safari标签页/历史/书签，web=联网/下载，video=视频/博主，system=应用/剪贴板/记忆）。",
+            "description": "当当前可用工具不够用时，按能力包动态加载对应工具（files=文件读写/重命名/压缩/Spotlight，documents=PDF/Word/PPT/Excel/OCR/转换，safari=Safari标签页/历史/书签，web=联网/下载，video=视频/博主，system=应用与窗口排布/系统控制与本机状态/截屏OCR/剪贴板/记忆，apple=访达选中与定位/Apple备忘录/提醒事项/日历/快捷指令）。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "pack": {
                         "type": "string",
-                        "description": "要加载的工具包名：files / documents / safari / web / video / system",
+                        "description": "要加载的工具包名：files / documents / safari / web / video / system / apple",
                     },
                 },
                 "required": ["pack"],

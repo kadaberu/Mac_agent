@@ -155,6 +155,10 @@ EVIDENCE_TOOLS = {
     "lookup_creator", "fetch_web", "search_video", "search_web",
     "search_creator", "open_url", "open_tab", "open_bookmark",
     "browser_tabs", "browser_history",
+    "finder_selection", "reveal_in_finder",
+    "apple_notes", "apple_reminders", "apple_calendar", "apple_shortcuts",
+    "open_app", "manage_apps", "window_layout",
+    "mac_system_control", "system_status", "capture_screen",
 }
 
 # 精细化工具分组：显著降低每轮传给 7B 模型的 tool schema token 数（加速 2~3x）
@@ -180,7 +184,15 @@ TOOL_PACKS = {
     ],
     "web": ["search_web", "fetch_web", "open_url", "download_file"],
     "video": ["search_video", "search_creator", "lookup_creator", "fetch_web", "open_url"],
-    "system": ["open_app", "close_app", "read_clipboard", "write_clipboard", "remember"],
+    "system": [
+        "open_app", "close_app", "manage_apps", "window_layout",
+        "mac_system_control", "system_status", "capture_screen",
+        "read_clipboard", "write_clipboard", "remember",
+    ],
+    "apple": [
+        "finder_selection", "reveal_in_finder",
+        "apple_notes", "apple_reminders", "apple_calendar", "apple_shortcuts",
+    ],
 }
 
 TOOL_GROUPS = {
@@ -201,7 +213,15 @@ TOOL_GROUPS = {
     "browser_ctl": ["browser_tabs", "browser_history", "fetch_web", "add_bookmark"],
     "video": ["search_video", "search_creator", "lookup_creator", "fetch_web", "open_url"],
     "bookmark": ["add_bookmark", "list_bookmarks", "open_bookmark", "delete_bookmark", "open_tab", "open_url"],
-    "app": ["open_app", "close_app"],
+    "app": ["open_app", "close_app", "manage_apps"],
+    "window": ["window_layout", "manage_apps"],
+    "sys_ctl": ["mac_system_control", "system_status"],
+    "screenshot": ["capture_screen", "ocr_image"],
+    "finder": ["finder_selection", "reveal_in_finder"],
+    "notes": ["apple_notes"],
+    "reminders": ["apple_reminders"],
+    "calendar": ["apple_calendar"],
+    "shortcuts": ["apple_shortcuts"],
 }
 
 # 数据驱动的三语关键词清单（每个工具组按 en / zh / ja 分语言维护，由工厂函数统一编译）
@@ -328,9 +348,84 @@ TOOL_GROUP_KEYWORDS = {
         "ja": ["ブックマーク", "お気に入り", "タブ"],
     },
     "app": {
-        "en": ["Safari", "Chrome", "WeChat", "VSCode", "Photoshop", "QQ", "Outlook", "Word", "Excel", "PPT", "app"],
-        "zh": ["应用", "软件", "程序", "关闭", "退出", "打开", "微信", "网易云"],
-        "ja": ["アプリ", "起動", "終了", "閉じて", "閉じる", "開いて", "サファリ", "メモ", "ターミナル", "ファインダー", "クローム", "ライン"],
+        "en": [
+            "Safari", "Chrome", "WeChat", "VSCode", "Photoshop", "QQ", "Outlook", "Word", "Excel", "PPT",
+            "Cursor", "Xcode", "Preview", "iTerm", "Slack", "Notion", "Obsidian", "app",
+            r"running\s+apps?", "frontmost", r"active\s+app", r"switch\s+to", r"hide\s+(?:app|window)",
+        ],
+        "zh": ["应用", "软件", "程序", "关闭", "退出", "打开", "微信", "网易云", "预览", "运行哪些", "正在运行", "前台", "切到", "切换到", "隐藏"],
+        "ja": ["アプリ", "起動", "起動中", "実行中", "最前面", "終了", "閉じて", "閉じる", "開いて", "切り替え", "隠して", "非表示", "サファリ", "メモ", "ターミナル", "ファインダー", "クローム", "ライン", "プレビュー"],
+    },
+    "window": {
+        "en": [
+            "window", r"split\s+screen", r"left\s+half", r"right\s+half",
+            r"(?:on|to)\s+the\s+(?:left|right)\b", r"\bsnap\s+.{1,24}\s+(?:left|right)\b",
+            "maximize", "fullscreen", r"center\s+window", r"tile\s+window",
+        ],
+        "zh": ["窗口", "左半屏", "右半屏", "上半屏", "下半屏", "分屏", "全屏", "最大化", "铺满", "居中"],
+        "ja": ["ウィンドウ", "左半分", "右半分", "画面分割", "全画面", "フルスクリーン", "最大化", "中央に配置", "左寄せ", "右寄せ"],
+    },
+    "sys_ctl": {
+        "en": [
+            "volume", "mute", "unmute", r"dark\s+mode", r"light\s+mode", "notification", "notify",
+            "caffeinate", r"prevent\s+sleep", r"keep\s+.{1,20}\s+awake", r"stay\s+awake",
+            r"sleep\s+(?:my\s+)?mac", r"put\s+(?:my\s+)?mac\s+to\s+sleep",
+            "battery", r"disk\s+space", "storage", r"\bcpu\b", r"\bram\b", r"memory\s+usage", r"wi-?fi", r"system\s+status",
+        ],
+        "zh": [
+            "音量", "声音", "静音", "深色模式", "浅色模式", "暗黑模式", "亮色模式",
+            "系统通知", "发通知", "通知弹窗", "休眠", "防休眠",
+            "电量", "电池", "充电", "磁盘", "硬盘", "剩余空间", "内存", r"\bcpu\b", r"wi-?fi",
+            "本机状态", "电脑状态", "系统状态",
+        ],
+        "ja": [
+            "音量", "ボリューム", "ミュート", "消音", "ダークモード", "ライトモード",
+            "通知", "スリープ", "バッテリー", "充電", "ディスク", "空き容量", "メモリ", r"\bcpu\b", r"wi-?fi", "システム状態",
+        ],
+    },
+    "screenshot": {
+        "en": [
+            "screenshot", "screencapture",
+            r"capture\s+(?:this|the|an?)?\s*(?:screen|window|area|region|selection)",
+            r"take\s+a\s+screenshot",
+        ],
+        "zh": ["截屏", "截一下屏", "截个屏", "截全屏", "截选区", "截窗口", "截图并", "截图提取", "截图识别", "截图翻译", "帮我截图", "截张图"],
+        "ja": ["スクリーンショット", r"スクショ.{0,3}撮", "スクショして", "画面キャプチャ", "画面をキャプチャ", "画面を撮"],
+    },
+    "finder": {
+        "en": ["finder", r"selected\s+(?:files?|items?|folders?|pdfs?)", r"reveal\s+.{1,40}\s+in\s+finder"],
+        "zh": ["访达", r"选中的.{0,8}(?:文件|照片|图片|pdf|文档|项目|文件夹)", r"定位.{0,8}(?:文件|文件夹|路径)"],
+        "ja": ["ファインダー", r"選択中の.{0,8}(?:ファイル|フォルダ|画像|PDF)", r"Finderで(?:表示|開)"],
+    },
+    "notes": {
+        "en": [
+            r"\bapple\s+notes?\b", r"\bnotes?\s+app\b", r"\bmy\s+notes?\b",
+            r"\b(?:search|find|list|read|show|create|new|add|write)\s+(?:an?\s+|my\s+)?notes?\b",
+        ],
+        "zh": ["备忘录", "笔记"],
+        "ja": ["メモアプリ", "Appleメモ", r"メモ(?:を?(?:検索|探|見|読|一覧|作成|新規|追加|書)|一覧|の中|から)"],
+    },
+    "reminders": {
+        "en": ["reminders?", r"\bto-?dos?\b", r"\bremind\s+me\b", r"\bmark\s+.{1,30}\s+(?:done|complete|completed)\b"],
+        "zh": ["提醒事项", "待办", "提醒我", r"(?:加|建|设|添加|新建|创建|查|看|列|完成|勾选).{0,6}提醒"],
+        "ja": ["リマインダー", "リマインド", r"\bToDo\b", "やること", r"タスク(?:を?(?:追加|作成|完了|一覧|確認)|一覧)"],
+    },
+    "calendar": {
+        "en": [
+            "calendar", "schedule", "agenda", "meetings?", "appointments?",
+            r"(?:today|tomorrow|this\s+week)'?s?\s+(?:events?|meetings?|schedule|agenda|calendar)",
+            r"\b(?:add|create|check|show|list)\s+(?:an?\s+)?(?:event|meeting|appointment)\b",
+        ],
+        "zh": [
+            "日历", "日程", "行程", "会议", "约会",
+            r"(?:今天|明天|今明|后天|本周|下周|这周).{0,6}(?:日程|安排|行程|会议|活动|有什么事|有啥事|几场)",
+        ],
+        "ja": ["カレンダー", "予定", "スケジュール", "会議", "アポ", r"(?:今日|明日|今週|来週)の(?:予定|スケジュール|会議)"],
+    },
+    "shortcuts": {
+        "en": ["shortcuts?", r"\bapple\s+shortcuts?\b"],
+        "zh": ["快捷指令", "捷径"],
+        "ja": ["ショートカット"],
     },
 }
 
@@ -379,6 +474,20 @@ APP_ALIASES = {
     "premiere": "Adobe Premiere Pro 2025",
     "vscode": "Visual Studio Code",
     "code": "Visual Studio Code",
+    "cursor": "Cursor",
+    "xcode": "Xcode",
+    "iterm": "iTerm",
+    "preview": "Preview",
+    "预览": "Preview",
+    "プレビュー": "Preview",
+    "slack": "Slack",
+    "discord": "Discord",
+    "spotify": "Spotify",
+    "notion": "Notion",
+    "obsidian": "Obsidian",
+    "keynote": "Keynote",
+    "pages": "Pages",
+    "numbers": "Numbers",
     "chrome": "Google Chrome",
     "edge": "Microsoft Edge",
     "wechat": "WeChat",
@@ -391,6 +500,15 @@ APP_ALIASES = {
     "访达": "Finder",
     "notes": "Notes",
     "备忘录": "Notes",
+    "reminders": "Reminders",
+    "提醒事项": "Reminders",
+    "リマインダー": "Reminders",
+    "calendar": "Calendar",
+    "日历": "Calendar",
+    "カレンダー": "Calendar",
+    "shortcuts": "Shortcuts",
+    "快捷指令": "Shortcuts",
+    "ショートカット": "Shortcuts",
     "steam": "Steam",
     "clash": "Clash Verge",
     "quark": "Quark",
@@ -405,6 +523,14 @@ APP_ALIASES = {
     "ミュージック": "Music",
     "ライン": "LINE",
     "line": "LINE",
+    "フォトショップ": "Adobe Photoshop 2025",
+    "ワード": "Microsoft Word",
+    "エクセル": "Microsoft Excel",
+    "パワーポイント": "Microsoft PowerPoint",
+    "スラック": "Slack",
+    "vsコード": "Visual Studio Code",
+    "写真": "Photos",
+    "システム設定": "System Settings",
 }
 
 SEARCH_URLS = {

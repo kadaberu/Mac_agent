@@ -27,6 +27,14 @@ _PACK_ALIASES = {
     "media": "video", "bilibili": "video", "youtube": "video", "creator": "video",
     "app": "system", "apps": "system", "clipboard": "system",
     "memory": "system", "remember": "system", "mac": "system",
+    "window": "system", "windows": "system", "layout": "system",
+    "volume": "system", "audio": "system", "sound": "system", "darkmode": "system",
+    "battery": "system", "status": "system", "cpu": "system", "disk": "system", "wifi": "system",
+    "screen": "system", "screenshot": "system", "capture": "system", "sleep": "system", "notify": "system",
+    "finder": "apple", "notes": "apple", "note": "apple",
+    "reminders": "apple", "reminder": "apple", "todo": "apple", "todos": "apple",
+    "calendar": "apple", "schedule": "apple", "events": "apple", "event": "apple",
+    "shortcuts": "apple", "shortcut": "apple", "productivity": "apple", "macos": "apple",
 }
 
 
@@ -222,7 +230,7 @@ class GuardMixin:
     @classmethod
     def _looks_claim_without_evidence(cls, content, evidence_tools):
         if cls._OPEN_CLAIM_RE.search(content):
-            open_tools = {"open_url", "open_tab", "open_bookmark"}
+            open_tools = {"open_url", "open_tab", "open_bookmark", "reveal_in_finder", "open_app"}
             return not any(tool in evidence_tools for tool in open_tools)
         if cls._FIND_CLAIM_RE.search(content):
             find_tools = {"search_web", "search_video", "fetch_web", "lookup_creator"}

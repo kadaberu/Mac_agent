@@ -101,6 +101,20 @@ class SystemToolsMixin:
         name = self._resolve_app_alias(args.get("name") or "")
         if not name:
             return {"error": "应用名不能为空"}
+        if has_ascii_control_chars(name):
+            return {"error": "应用名包含非法控制字符，已拒绝执行"}
+
+        raw_paths = []
+        if args.get("path"):
+            raw_paths.append(args.get("path"))
+        extra_paths = args.get("paths") or []
+        if isinstance(extra_paths, str):
+            raw_paths.append(extra_paths)
+        elif isinstance(extra_paths, list):
+            raw_paths.extend(extra_paths)
+        resolved_files = [self._resolve(p, must_exist=True) for p in raw_paths if isinstance(p, str) and p.strip()]
+        disp_files = [self._display(p) for p in resolved_files]
+
         target = None
         if name.lower().endswith(".app") or "/" in name:
             target = self._resolve(name, must_exist=True) if "/" in name else None
@@ -110,9 +124,18 @@ class SystemToolsMixin:
                 return {"error": f"应用不存在：{name}"}
         try:
             if target is None:
-                proc = subprocess.run(["open", "-a", name], timeout=15, capture_output=True, text=True)
+                cmd = ["open", "-a", name] + resolved_files
+                proc = subprocess.run(cmd, timeout=15, capture_output=True, text=True)
                 if proc.returncode == 0:
-                    result = {"ok": True, "action": f"已打开 {name}"}
+                    if resolved_files:
+                        result = {
+                            "ok": True,
+                            "app": name,
+                            "paths": disp_files,
+                            "action": f"已用 {name} 打开 {', '.join(disp_files[:3])}",
+                        }
+                    else:
+                        result = {"ok": True, "action": f"已打开 {name}"}
                     self._audit("open_app", args, result, True)
                     return result
             candidates = [target] if target else self._find_app(name)
@@ -120,9 +143,21 @@ class SystemToolsMixin:
                 return {"error": f"找不到应用：{name}"}
             last_err = ""
             for candidate in candidates:
-                proc = subprocess.run(["open", candidate], timeout=15, capture_output=True, text=True)
+                cmd = (["open", "-a", candidate] + resolved_files) if resolved_files else ["open", candidate]
+                proc = subprocess.run(cmd, timeout=15, capture_output=True, text=True)
                 if proc.returncode == 0:
-                    result = {"ok": True, "action": f"已打开 {os.path.basename(candidate)[:-4]}"}
+                    app_label = os.path.basename(candidate)
+                    if app_label.lower().endswith(".app"):
+                        app_label = app_label[:-4]
+                    if resolved_files:
+                        result = {
+                            "ok": True,
+                            "app": app_label,
+                            "paths": disp_files,
+                            "action": f"已用 {app_label} 打开 {', '.join(disp_files[:3])}",
+                        }
+                    else:
+                        result = {"ok": True, "action": f"已打开 {app_label}"}
                     self._audit("open_app", args, result, True)
                     return result
                 last_err = (proc.stderr or "").strip()[:200]

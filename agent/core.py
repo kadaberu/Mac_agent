@@ -97,6 +97,30 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         r"|(?:Safariの?)?(?:現在の|今の|この)(?:タブ|ページ)をブックマーク(?:して|に追加(?:して)?)?(?:ください)?\s*[。！!]?)$",
         re.I,
     )
+    _FAST_FINDER_SEL_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:查看|看看|列出)?(?:访达|Finder)(?:当前)?选中(?:了什么|的文件|的项目)?\s*[。！!？?]?"
+        r"|(?:please\s+)?(?:show|get|list|what'?s?|what\s+is)?\s*(?:currently\s+)?(?:my\s+|the\s+)?(?:finder\s+selection|selected\s+(?:files?|items?)\s+in\s+finder)\s*[.!?]?"
+        r"|(?:Finder|ファインダー)(?:で|の)?選択中(?:のファイル|の項目)?(?:を?(?:教えて|見せて|表示|確認)(?:して)?(?:ください)?)?\s*[。！!？?]?)$",
+        re.I,
+    )
+    _FAST_SHORTCUTS_LIST_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:列出|查看|看看)(?:我的)?(?:全部|所有)?(?:Apple)?快捷指令(?:列表)?\s*[。！!]?"
+        r"|(?:please\s+)?(?:list|show|view)\s+(?:all\s+)?(?:my\s+)?(?:apple\s+)?shortcuts?\s*[.!]?"
+        r"|(?:すべての|マイ)?ショートカット(?:一覧|を?(?:一覧|表示|見せて|確認)(?:して)?(?:ください)?)?\s*[。！!]?)$",
+        re.I,
+    )
+    _FAST_RUNNING_APPS_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:查看|看看|列出)?(?:当前|现在)?(?:在|正在)?运行(?:哪些|什么|中的)?(?:软件|应用|程序)\s*[。！!？?]?"
+        r"|(?:please\s+)?(?:list|show|what\s+are)\s+(?:the\s+)?running\s+apps?\s*[.!?]?"
+        r"|(?:現在)?(?:起動中|実行中)のアプリ(?:一覧|を?(?:教えて|表示|見せて)(?:して)?(?:ください)?)?\s*[。！!？?]?)$",
+        re.I,
+    )
+    _FAST_DARK_MODE_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:一键)?切换(?:深色|浅色|暗黑|亮色)(?:模式)?\s*[。！!]?"
+        r"|(?:please\s+)?toggle\s+(?:dark|light)\s+mode\s*[.!]?"
+        r"|(?:ダークモード|ライトモード)(?:を?切り替え(?:て)?(?:ください)?|切替)\s*[。！!]?)$",
+        re.I,
+    )
     _FAST_BARE_URL_RE = re.compile(
         r"^(?:https?://\S+"
         r"|www\.[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:/\S*)?"
@@ -221,7 +245,9 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             "4. 文档与 PDF：PDF/Word/RTF/PPT/Excel 分别用 read_pdf（扫描件自动离线 Vision OCR，支持中/英/日）/ read_word / read_rtf / read_slides / read_excel；图片文字识别用 ocr_image；格式转换（含 PPT/Word/HTML 转 PDF）用 convert_file（零 LibreOffice 依赖）；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
             "5. 网页与 Safari：search_web 返回真实结果（含 instant_answer 实时直出数据如天气/汇率/股价/指数/金价/加密货币/世界时间；除非用户明确指定网站或时间，否则不填 site_filter/freshness）。回答搜索问题时必须直接从 instant_answer、snippet 和 page_excerpts 中给出明确数值与结论，严禁只列一堆“查看详情”网址让用户自己点；fetch_web 抓正文（JS 页自动 WebKit 兜底，支持 url='current'、extract_links、regex）；download_file 安全下载；browser_tabs / browser_history 控制 Safari 与历史；书签支持增查开删。\n"
             "6. 视频与创作者：播视频用 search_video（支持 sort='播放量'/'最新'）；查中文博主主页先用 lookup_creator 拿真实句柄/UID，禁止硬拼 youtube.com/@中文 或 space.bilibili.com/中文。\n"
-            "7. 按需加载：若所需工具尚未挂载，先调用 load_tools(pack)（files/documents/safari/web/video/system）动态加载后再执行；多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English，日本語→日本語）。\n"
+            "7. 苹果原生生产力联动：读取访达选中文件用 finder_selection（可直接串联 pdf_tools/move_file/apple_shortcuts），在访达定位文件用 reveal_in_finder；操作 Apple 备忘录/提醒事项/日历/快捷指令分别用 apple_notes / apple_reminders / apple_calendar / apple_shortcuts（不要用 write_file 替代 Apple 备忘录）。\n"
+            "8. 应用窗口、系统控制与截屏 OCR：用指定软件打开文件/目录用 open_app(name, path/paths)；查运行中/前台应用与切前/隐藏用 manage_apps；窗口左/右半屏/最大化/居中排布用 window_layout；音量/静音/深色模式/系统通知/休眠/防休眠用 mac_system_control；查电量/磁盘/内存/CPU/Wi-Fi 用 system_status；截全屏/选区/窗口并直连离线 Apple Vision OCR 用 capture_screen(ocr=true)。\n"
+            "9. 按需加载：若所需工具尚未挂载，先调用 load_tools(pack)（files/documents/safari/web/video/system/apple）动态加载后再执行；多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English，日本語→日本語）。\n"
         )
         if self.memory:
             prompt += f"长期记忆：\n{self.memory}\n"
@@ -232,7 +258,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         prompt = (
             f"你是运行在用户 Mac 上的 AI 助手（当前配置：{self.profile_name}，模型：{self.model}）。当前时间：{now}。\n"
             "仅对纯闲聊、写作、翻译或确定不变的通用常识直接简洁回复（语言跟随用户）。\n"
-            "凡涉及实时/变动信息（天气、汇率/货币兑换、价格、股价、新闻、比分、最新动态、当前时间相关事实）、不确定需查证的问题，或任何文件/文档/网页/Safari/视频/应用/剪贴板操作，严禁猜测，必须仅输出一行 TOOL_NEEDED。\n"
+            "凡涉及实时/变动信息（天气、汇率/货币兑换、价格、股价、新闻、比分、最新动态、当前时间相关事实）、不确定需查证的问题，或任何文件/文档/网页/Safari/视频/应用与窗口/音量外观休眠/本机硬件状态/截屏OCR/剪贴板/访达/备忘录/提醒事项/日历/快捷指令操作，严禁猜测，必须仅输出一行 TOOL_NEEDED。\n"
         )
         if self.memory:
             prompt += f"长期记忆：\n{self.memory}\n"
@@ -412,6 +438,54 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             if lang != "zh":
                 return t("fast_bookmarked", lang, name=res.get("name", ""), url=res.get("url", ""))
             return res.get("action") or "已收藏当前网页。"
+
+        if self._FAST_FINDER_SEL_RE.match(text):
+            res = self.execute_tool("finder_selection", {})
+            if "error" in res:
+                return res["error"]
+            items = res.get("selected") or []
+            if not items:
+                folder = res.get("current_folder") or ""
+                if folder:
+                    return t("fast_finder_empty_in", lang, folder=folder)
+                return t("fast_finder_empty", lang)
+            lines = [
+                f"- {it['display_path']}{'/' if it.get('is_dir') else ''}"
+                for it in items[:30]
+            ]
+            return t("fast_finder_hdr", lang, n=len(items)) + "\n".join(lines)
+
+        if self._FAST_SHORTCUTS_LIST_RE.match(text):
+            res = self.execute_tool("apple_shortcuts", {"action": "list"})
+            if "error" in res:
+                return res["error"]
+            scs = res.get("shortcuts") or []
+            if not scs:
+                return t("fast_shortcuts_empty", lang)
+            lines = [f"- {name}" for name in scs[:50]]
+            return t("fast_shortcuts_hdr", lang, n=len(scs)) + "\n".join(lines)
+
+        if self._FAST_RUNNING_APPS_RE.match(text):
+            res = self.execute_tool("manage_apps", {"action": "list"})
+            if "error" in res:
+                return res["error"]
+            apps = res.get("apps") or []
+            lines = [
+                f"{'*' if a.get('frontmost') else '-'} {a['name']}{' (hidden)' if a.get('hidden') else ''}"
+                for a in apps[:40]
+            ]
+            return t("fast_running_apps_hdr", lang, n=len(apps), front=res.get("frontmost") or "-") + "\n".join(lines)
+
+        if self._FAST_DARK_MODE_RE.match(text):
+            low_t = text.lower()
+            if "浅色" in text or "亮色" in text or ("light" in low_t and "toggle" not in low_t) or ("ライト" in text and "切替" not in text and "切り替え" not in text):
+                dm_mode = "light"
+            else:
+                dm_mode = "toggle"
+            res = self.execute_tool("mac_system_control", {"action": "dark_mode", "mode": dm_mode})
+            if "error" in res:
+                return res["error"]
+            return t("fast_dark_mode_on" if res.get("dark_mode") else "fast_dark_mode_off", lang)
 
         return None
 
