@@ -42,7 +42,6 @@ class CLIMixin:
         if cmd == "/clear":
             self.memory = self._load_memory()
             self.messages = [{"role": "system", "content": self._system_prompt()}]
-            self._failed_lookups.clear()
             return t("context_cleared", lang)
 
         if cmd == "/use":

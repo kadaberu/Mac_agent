@@ -2,6 +2,7 @@
 
 import base64
 import html as _html
+import json
 import os
 import re
 import shutil
@@ -10,7 +11,7 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from ..config import MAX_READ_CHARS, SEARCH_URLS, WEB_CACHE_TTL
+from ..config import MAX_READ_CHARS, MAX_TOOL_RESULT_CHARS, SEARCH_URLS, TOOL_GROUPS, WEB_CACHE_TTL
 from .browser import is_current_page_ref
 from .http_client import HttpClientMixin
 from .instant_data import fetch_instant_answer
@@ -999,3 +1000,76 @@ class WebSearchMixin(HttpClientMixin):
         }
         self._audit("download_file", args, result, True)
         return result
+
+    # ---------- Domain Recovery Helpers (Invoked via ToolDispatcherMixin Hooks) ----------
+
+    def _recover_open_url_claim(self, user_text, content, evidence_tools):
+        """If the model claimed to open an explicit URL from user_text without calling open_url, execute open_url safely."""
+        url = self._url_from_user_text(user_text)
+        if not url:
+            return False
+        result = self.execute_tool("open_url", {"url": url})
+        self.messages.append({
+            "role": "assistant",
+            "content": content,
+            "tool_calls": [{"function": {"name": "open_url", "arguments": {"url": url}}}],
+        })
+        self.messages.append({
+            "role": "tool",
+            "content": json.dumps(result, ensure_ascii=False),
+        })
+        if result.get("ok"):
+            evidence_tools.append("open_url")
+            self.messages.append({
+                "role": "system",
+                "content": "open_url has been executed. Confirm concisely in one sentence in the user's language.",
+            })
+        else:
+            self.messages.append({
+                "role": "system",
+                "content": f"open_url failed ({result.get('error', 'unknown error')}). Report the real error honestly.",
+            })
+        return True
+
+    def _auto_web_fallback(self, query, open_first, evidence_tools):
+        """Auto-search the web when a requested local script/file does not exist."""
+        args = {"query": query, "open_first": open_first}
+        result = self.execute_tool("search_web", args)
+        if not (result.get("ok") and result.get("results")):
+            return False
+        self.messages.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": "search_web", "arguments": args}}],
+        })
+        self.messages.append({
+            "role": "tool",
+            "content": json.dumps(result, ensure_ascii=False)[:MAX_TOOL_RESULT_CHARS],
+        })
+        evidence_tools.append("search_web")
+        if result.get("opened_in_browser"):
+            evidence_tools.append("open_url")
+        self.messages.append({
+            "role": "system",
+            "content": "The requested file was not found locally, so search_web ran automatically. Summarize the real results concisely with links in the user's language.",
+        })
+        return True
+
+    def _maybe_missing_file_web_fallback(self, user_text, executions, tools, evidence_tools):
+        """When read_file misses a requested local script, mount web tools and run search_web fallback."""
+        missing_target = None
+        for canon, args, result in executions:
+            if canon == "read_file" and "does not exist" in (result.get("error") or "").lower():
+                missing_target = os.path.basename((args.get("path") or "").strip())
+                if tools is not None:
+                    tools = self._merge_tool_names(tools, TOOL_GROUPS["web_search"])
+        if (
+            missing_target
+            and "search_web" not in evidence_tools
+            and re.search(r"脚本|script|工具|代码|找|搜|查|打开|find|search|open", user_text, re.I)
+        ):
+            want_open = bool(re.search(r"打开|跳转|访问|開いて|開く|open", user_text, re.I))
+            query = f"{missing_target} script" if "." in missing_target else missing_target
+            if self._auto_web_fallback(query, want_open, evidence_tools):
+                return tools, True
+        return tools, False

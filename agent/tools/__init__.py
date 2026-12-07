@@ -1,7 +1,9 @@
 """Tool mixins, unified 39-tool dispatcher, legacy alias compatibility, and declarative parallel policy."""
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 
+from ..config import EVIDENCE_TOOLS
 from .apple_apps import AppleProductivityMixin
 from .browser import BrowserToolsMixin
 from .documents import DocumentToolsMixin
@@ -203,6 +205,47 @@ class ToolDispatcherMixin(
                 results[i] = self.execute_tool(name, args)
         _flush_batch(batch)
         return results
+
+    def _prepare_tool_args(self, name, args, user_text):
+        """Apply tool-specific argument defaults from user intent without leaking domain rules into core.py."""
+        canon = self._canonical_tool_name(name)
+        if canon == "search_text" and "open_first" not in args:
+            if re.search(r"打开|跳转|访问|開いて|開く|open", user_text or "", re.I):
+                args = dict(args)
+                args["open_first"] = True
+        return args
+
+    @staticmethod
+    def _record_tool_evidence(canon, result, evidence_tools):
+        """Record verified tool evidence produced by a tool result."""
+        if not isinstance(result, dict):
+            return
+        web_fb = result.get("web_fallback") if canon == "search_text" else None
+        ok_evidence = (
+            result.get("ok")
+            or (canon == "fetch_web" and "content" in result)
+            or (canon == "search_web" and "results" in result)
+            or (isinstance(web_fb, dict) and web_fb.get("ok"))
+        )
+        if canon in EVIDENCE_TOOLS and ok_evidence:
+            evidence_tools.append(canon)
+        if isinstance(web_fb, dict) and web_fb.get("ok"):
+            evidence_tools.append("search_web")
+            if web_fb.get("opened_in_browser"):
+                evidence_tools.append("open_url")
+
+    def _post_tool_hooks(self, user_text, executions, tools, evidence_tools):
+        """Run post-batch tool hooks (dynamic pack mounting and missing-file web fallback)."""
+        for canon, _args, result in executions:
+            if canon == "load_tools" and result.get("ok") and result.get("loaded_tools"):
+                tools = self._merge_tool_names(tools, result["loaded_tools"])
+        return self._maybe_missing_file_web_fallback(user_text, executions, tools, evidence_tools)
+
+    def _recover_guard_claim(self, label, user_text, content, evidence_tools):
+        """Attempt safe tool-side recovery when an anti-hallucination guard fires."""
+        if label == "claim_without_evidence":
+            return self._recover_open_url_claim(user_text, content, evidence_tools)
+        return False
 
 
 __all__ = [

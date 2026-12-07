@@ -3,7 +3,6 @@
 import datetime as _dt
 import json
 import os
-import re
 import sys
 
 from .cli import CLIMixin, run_cli
@@ -15,13 +14,10 @@ from .config import (
     DEFAULT_LANG,
     DEFAULT_MODEL,
     DEFAULT_PROFILE,
-    EVIDENCE_TOOLS,
     MAX_TOOL_RESULT_CHARS,
     MAX_TOOL_ROUNDS,
     OLLAMA_URL,
     PROFILES_FILE,
-    SITE_NAMES,
-    TOOL_GROUPS,
     TRASH_DEFAULT,
     USER_FOLDER_NAMES,
 )
@@ -44,15 +40,6 @@ _KNOWN_TOOL_NAMES = frozenset({t["function"]["name"] for t in TOOLS} | set(_LEGA
 
 
 class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
-    _PLAY_INTENT_RE = re.compile(
-        r"播放|看.{0,6}视频|動画を?(?:見|再生)|再生して|\b(?:play|watch)\s+(?:a\s+|the\s+|some\s+)?(?:video|videos|youtube|bilibili)\b",
-        re.I,
-    )
-    _HOME_INTENT_RE = re.compile(
-        r"主页|首页|空间|频道|チャンネル|ホーム(?:ページ)?|\b(?:homepage|channel|profile)\b",
-        re.I,
-    )
-
     def __init__(
         self,
         root,
@@ -85,7 +72,6 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
         self.allowed_roots = [self.root, os.path.realpath(home)]
         self.memory = self._load_memory()
         self.messages = [{"role": "system", "content": self._system_prompt()}]
-        self._failed_lookups = set()
         self._reset_turn_security_state("")
 
     def _reset_turn_security_state(self, user_text=""):
@@ -187,88 +173,51 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
         core_names = set(CORE_TOOL_NAMES)
         return [t for t in TOOLS if t["function"]["name"] in core_names]
 
-    def _ensure_web_tools(self, tools):
-        """Ensure search_web / fetch_web / open_url are mounted for local-missing web fallback."""
-        if tools is None:
-            return self._fallback_core_tools()
-        return self._merge_tool_names(tools, TOOL_GROUPS["web_search"])
+    def _normalize_tool_calls(self, tool_calls, round_idx, user_text):
+        """Parse and normalize raw model tool calls into (call_ids, normalized_calls, parsed_pairs)."""
+        call_ids = []
+        normalized_calls = []
+        parsed = []
+        for idx, call in enumerate(tool_calls):
+            fn = call.get("function", {})
+            name = fn.get("name", "")
+            args = fn.get("arguments", {})
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {}
+            if not isinstance(args, dict):
+                args = {}
+            args = self._prepare_tool_args(name, args, user_text)
+            cid = call.get("id") or f"call_{round_idx + 1}_{idx + 1}"
+            call_ids.append(cid)
+            normalized_calls.append({"id": cid, "function": {"name": name, "arguments": args}})
+            print(f"[tool] {name} {json.dumps(args, ensure_ascii=False)[:120]}", file=sys.stderr)
+            parsed.append((name, args))
+        return call_ids, normalized_calls, parsed
 
-    def _auto_web_fallback(self, query, open_first, evidence_tools):
-        """Auto-search the web when a requested local script/file does not exist."""
-        args = {"query": query, "open_first": open_first}
-        result = self.execute_tool("search_web", args)
-        if not (result.get("ok") and result.get("results")):
-            return False
-        self.messages.append({
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"function": {"name": "search_web", "arguments": args}}],
-        })
-        self.messages.append({
-            "role": "tool",
-            "content": json.dumps(result, ensure_ascii=False)[:MAX_TOOL_RESULT_CHARS],
-        })
-        evidence_tools.append("search_web")
-        if result.get("opened_in_browser"):
-            evidence_tools.append("open_url")
-        self.messages.append({
-            "role": "system",
-            "content": "The requested file was not found locally, so search_web ran automatically. Summarize the real results concisely with links in the user's language.",
-        })
-        return True
+    def _run_response_guards(self, user_text, content, evidence_tools, tools, guard_hits, lang):
+        """Evaluate anti-hallucination guards on a plain-text reply.
 
-    def _maybe_auto_media_before_reply(self, user_text, content, last_calls, evidence_tools):
-        """Trilingual fallback for media playback / creator homepage requests when the model forgot to invoke tools."""
-        if self._PLAY_INTENT_RE.search(user_text) and "search_video" not in evidence_tools:
-            query, site, sort = self._play_params(user_text, last_calls)
-            if query and self._auto_play(query, site, content, evidence_tools, sort):
-                return True
-        if (
-            self._HOME_INTENT_RE.search(user_text)
-            and "lookup_creator" not in evidence_tools
-            and "open_url" not in evidence_tools
-        ):
-            name, site = self._creator_params(user_text, last_calls)
-            if (
-                name
-                and name.casefold() not in SITE_NAMES
-                and self._auto_home(name, site, content, evidence_tools)
-            ):
-                return True
-        return False
-
-    def _maybe_post_tool_followups(self, user_text, parsed, missing_local_target, want_open, evidence_tools):
-        """Optional follow-up auto-recovery after tool execution (missing local script -> web search, video/creator completion)."""
-        if (
-            missing_local_target
-            and "search_web" not in evidence_tools
-            and re.search(r"脚本|script|工具|代码|找|搜|查|打开|find|search|open", user_text, re.I)
-        ):
-            q = f"{missing_local_target} script" if "." in missing_local_target else missing_local_target
-            if self._auto_web_fallback(q, want_open, evidence_tools):
-                return True
-        if (
-            self._HOME_INTENT_RE.search(user_text)
-            and "lookup_creator" not in evidence_tools
-            and any(n == "search_creator" for n, _ in parsed)
-            and not any(n in ("open_url", "open_tab") for n, _ in parsed)
-        ):
-            name, site = self._creator_params(user_text, parsed)
-            if (
-                name
-                and name.casefold() not in SITE_NAMES
-                and self._auto_home(name, site, "", evidence_tools)
-            ):
-                return True
-        if (
-            self._PLAY_INTENT_RE.search(user_text)
-            and "search_video" not in evidence_tools
-            and not any(n == "search_video" for n, _ in parsed)
-        ):
-            query, site, sort = self._play_params(user_text, parsed)
-            if query and self._auto_play(query, site, "", evidence_tools, sort):
-                return True
-        return False
+        Returns (status, updated_tools, updated_guard_hits, abort_reply) where status is
+        'pass', 'retry', or 'abort'.
+        """
+        for label, check, message in self._build_response_guards(user_text, evidence_tools):
+            if not check(content):
+                continue
+            guard_hits += 1
+            print(f"[guard] {label} ({guard_hits}/3), retrying...", file=sys.stderr)
+            if guard_hits >= 3:
+                return "abort", tools, guard_hits, t("guard_abort", lang)
+            if guard_hits >= 2:
+                tools = self._merge_tool_names(tools, CORE_TOOL_NAMES)
+            if self._recover_guard_claim(label, user_text, content, evidence_tools):
+                return "retry", tools, guard_hits, None
+            self.messages.append({"role": "assistant", "content": content})
+            self.messages.append({"role": "system", "content": message})
+            return "retry", tools, guard_hits, None
+        return "pass", tools, guard_hits, None
 
     def run_turn(self, user_text, stream=False):
         """Run one conversation turn; when stream=True, stream final text output in real time to reduce TTFT."""
@@ -288,18 +237,13 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
         lang_hint = {"role": "system", "content": lang_system_hint(lang)}
         evidence_tools = []
         guard_hits = 0
-        last_calls = []
         repeat_error_counts = {}
-        self._failed_lookups = set()
-        want_open = bool(re.search(r"打开|跳转|访问|開いて|開く|open", user_text, re.I))
         tools = None if chat_turn else self._with_load_tools(self._select_tools(user_text) or self._fallback_core_tools())
 
-        for _round in range(MAX_TOOL_ROUNDS):
-            msgs = self.messages
-            if chat_turn:
-                msgs = [{"role": "system", "content": self._chat_system_prompt()}] + self.messages[1:]
+        for round_idx in range(MAX_TOOL_ROUNDS):
+            msgs = [{"role": "system", "content": self._chat_system_prompt()}] + self.messages[1:] if chat_turn else self.messages
             tool_note = f" (tools {len(tools)}/{len(TOOLS)})" if tools else ""
-            print(f"[Round {_round + 1}/{MAX_TOOL_ROUNDS}] thinking...{tool_note}", file=sys.stderr)
+            print(f"[Round {round_idx + 1}/{MAX_TOOL_ROUNDS}] thinking...{tool_note}", file=sys.stderr)
 
             stream_buf = []
             streamed_any = [False]
@@ -331,22 +275,19 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                     print(f"[recover] parsed {len(recovered)} raw tool_call(s) from text", file=sys.stderr)
                     tool_calls = recovered
                     content = ""
-            available = {t["function"]["name"] for t in tools} if tools else set()
 
-            if tool_calls and not all(
-                self._canonical_tool_name(c.get("function", {}).get("name", "")) in available
-                or c.get("function", {}).get("name") in available
-                for c in tool_calls
-            ):
+            available = {t["function"]["name"] for t in tools} if tools else set()
+            if tool_calls:
                 missing_names = [
                     self._canonical_tool_name(c.get("function", {}).get("name", "")) or c.get("function", {}).get("name", "")
                     for c in tool_calls
                     if c.get("function", {}).get("name") not in available
                     and self._canonical_tool_name(c.get("function", {}).get("name", "")) not in available
                 ]
-                tools, recovery_hint = self._recover_unloaded_tools(tools, missing_names)
-                self.messages.append({"role": "system", "content": recovery_hint})
-                continue
+                if missing_names:
+                    tools, recovery_hint = self._recover_unloaded_tools(tools, missing_names)
+                    self.messages.append({"role": "system", "content": recovery_hint})
+                    continue
 
             if not tool_calls:
                 if chat_turn:
@@ -362,146 +303,27 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                     self._trim()
                     return content
 
-                if self._maybe_auto_media_before_reply(user_text, content, last_calls, evidence_tools):
-                    continue
-
-                guards = [
-                    ("fabricated_json", self._looks_fabricated, (
-                        "Warning: you returned raw tool-like JSON or a </tool_call> tag in plain text without invoking a tool. "
-                        "Invoke the real tool via function calling before continuing."
-                    )),
-                    ("fabricated_media", self._looks_fabricated_media, (
-                        "Warning: do not fabricate external image links (![]() or imgur). "
-                        "Remove fabricated links and report only verified tool results."
-                    )),
-                    ("claim_without_evidence", lambda c: self._looks_claim_without_evidence(c, evidence_tools), (
-                        "Warning: you claimed to have opened, found, or played something without calling the corresponding tool. "
-                        "Call open_url / app_control / finder before claiming opened; search_web / lookup_creator / fetch_web / search_video before claiming found; "
-                        "and search_video before claiming played. Report strictly based on real tool output."
-                    )),
-                    ("refusal", lambda c: self._looks_refusal(c) and not re.search(
-                        r"写入|修改|清空|删除|覆写|覆盖|rm\b|sudo|终端|执行命令|命令行|shell|bash|write|modify|delete|clear",
-                        user_text,
-                        re.I,
-                    ), (
-                        "Hint: reading local files anywhere on disk (including system directories like /etc) is permitted. "
-                        "Call read_file or read_document directly and summarize the contents."
-                    )),
-                    ("incomplete", self._looks_incomplete, (
-                        "Warning: you only described what you plan to do next without calling a tool. "
-                        "Invoke the tool now to finish the task before summarizing."
-                    )),
-                    ("link_dump", lambda c: self._looks_link_dump(c, evidence_tools, user_text), (
-                        "Warning: you listed URLs without directly answering the user's question. "
-                        "State the exact values, figures, or facts from instant_answer, snippets, or page_excerpts (with at most 1-2 links), "
-                        "or call fetch_web first if exact details are still missing."
-                    )),
-                ]
-
-                guard_triggered = False
-                for label, check, message in guards:
-                    if check(content):
-                        guard_hits += 1
-                        print(f"[guard] {label} ({guard_hits}/3), retrying...", file=sys.stderr)
-                        if guard_hits >= 3:
-                            return t("guard_abort", lang)
-                        if guard_hits >= 2:
-                            tools = self._merge_tool_names(tools, CORE_TOOL_NAMES)
-                        if label == "claim_without_evidence":
-                            cname, csite = self._creator_params(user_text, last_calls)
-                            if cname and cname.casefold() in SITE_NAMES:
-                                cname = None
-                            url = None if cname else self._url_from_user_text(user_text)
-                            if url:
-                                ok, err = self._open_url_in_browser(url)
-                                result = (
-                                    {"ok": True, "action": f"Opened {url} in browser"}
-                                    if ok else {"error": err}
-                                )
-                                self._audit("open_url", {"url": url}, result, True)
-                                self.messages.append({
-                                    "role": "assistant",
-                                    "content": content,
-                                    "tool_calls": [{"function": {"name": "open_url", "arguments": {"url": url}}}],
-                                })
-                                self.messages.append({
-                                    "role": "tool",
-                                    "content": json.dumps(result, ensure_ascii=False),
-                                })
-                                evidence_tools.append("open_url")
-                                self.messages.append({
-                                    "role": "system",
-                                    "content": "open_url has been executed. Confirm concisely in one sentence in the user's language.",
-                                })
-                                guard_triggered = True
-                                break
-                            if self._PLAY_CLAIM_RE.search(content) and "search_video" not in evidence_tools:
-                                query, site, sort = self._play_params(user_text, last_calls)
-                                if query and self._auto_play(query, site, content, evidence_tools, sort):
-                                    guard_triggered = True
-                                    break
-                            if cname and self._HOME_INTENT_RE.search(content + user_text):
-                                if self._auto_home(cname, csite, content, evidence_tools):
-                                    guard_triggered = True
-                                    break
-                        self.messages.append({"role": "assistant", "content": content})
-                        self.messages.append({"role": "system", "content": message})
-                        guard_triggered = True
-                        break
-                if guard_triggered:
+                status, tools, guard_hits, abort_reply = self._run_response_guards(
+                    user_text, content, evidence_tools, tools, guard_hits, lang
+                )
+                if status == "abort":
+                    return abort_reply
+                if status == "retry":
                     continue
                 self.messages.append({"role": "assistant", "content": content})
                 self._trim()
                 return content
 
-            call_ids = []
-            normalized_calls = []
-            parsed = []
-            for idx, call in enumerate(tool_calls):
-                fn = call.get("function", {})
-                name = fn.get("name", "")
-                args = fn.get("arguments", {})
-                if isinstance(args, str):
-                    try:
-                        args = json.loads(args)
-                    except json.JSONDecodeError:
-                        args = {}
-                if not isinstance(args, dict):
-                    args = {}
-                if name == "search_text" and want_open and "open_first" not in args:
-                    args["open_first"] = True
-                cid = call.get("id") or f"call_{_round + 1}_{idx + 1}"
-                call_ids.append(cid)
-                normalized_calls.append({"id": cid, "function": {"name": name, "arguments": args}})
-                print(f"[tool] {name} {json.dumps(args, ensure_ascii=False)[:120]}", file=sys.stderr)
-                parsed.append((name, args))
-
+            call_ids, normalized_calls, parsed = self._normalize_tool_calls(tool_calls, round_idx, user_text)
             self.messages.append({"role": "assistant", "content": content, "tool_calls": normalized_calls})
 
-            missing_local_target = None
+            executions = []
             repeated_err_notice = None
             abort_err_msg = None
             for cid, (name, args), result in zip(call_ids, parsed, self._execute_tools(parsed)):
                 canon = self._canonical_tool_name(name) or name
-                ok_evidence = (
-                    result.get("ok")
-                    or (canon == "fetch_web" and "content" in result)
-                    or (canon == "search_web" and "results" in result)
-                    or (canon == "search_text" and isinstance(result.get("web_fallback"), dict) and result["web_fallback"].get("ok"))
-                )
-                if canon in EVIDENCE_TOOLS and ok_evidence:
-                    evidence_tools.append(canon)
-                if canon == "search_text" and isinstance(result.get("web_fallback"), dict) and result["web_fallback"].get("ok"):
-                    evidence_tools.append("search_web")
-                    if result["web_fallback"].get("opened_in_browser"):
-                        evidence_tools.append("open_url")
-                if canon == "lookup_creator" and not ok_evidence:
-                    self._failed_lookups.add((args.get("site") or "bilibili", args.get("name") or ""))
-                if canon == "load_tools" and result.get("ok") and result.get("loaded_tools"):
-                    tools = self._merge_tool_names(tools, result["loaded_tools"])
-                if canon == "read_file" and "does not exist" in (result.get("error") or "").lower():
-                    missing_local_target = os.path.basename((args.get("path") or "").strip())
-                    tools = self._ensure_web_tools(tools)
+                executions.append((canon, args, result))
+                self._record_tool_evidence(canon, result, evidence_tools)
                 if result.get("error") and not result.get("cancelled"):
                     sig = (canon, json.dumps(args, sort_keys=True, ensure_ascii=False))
                     cnt = repeat_error_counts.get(sig, 0) + 1
@@ -517,7 +339,6 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                 if len(result_text) > MAX_TOOL_RESULT_CHARS:
                     result_text = result_text[:MAX_TOOL_RESULT_CHARS] + " (truncated)"
                 self.messages.append({"role": "tool", "tool_call_id": cid, "name": name, "content": result_text})
-            last_calls = parsed
 
             if abort_err_msg:
                 self.messages.append({"role": "assistant", "content": abort_err_msg})
@@ -526,11 +347,11 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
             if repeated_err_notice:
                 self.messages.append({"role": "system", "content": repeated_err_notice})
 
-            if self._maybe_post_tool_followups(user_text, parsed, missing_local_target, want_open, evidence_tools):
-                self._trim()
+            tools, did_followup = self._post_tool_hooks(user_text, executions, tools, evidence_tools)
+            self._trim()
+            if did_followup:
                 continue
 
-            self._trim()
         return t("max_rounds", lang)
 
 

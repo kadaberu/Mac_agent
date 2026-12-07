@@ -8,132 +8,13 @@ import subprocess
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
-from ..config import CREATOR_SEARCH_URLS, SITE_NAMES
+from ..config import CREATOR_SEARCH_URLS
 
 # YouTube search page ytInitialData embedded video card marker (https://www.youtube.com/results)
 _YT_VIDEO_RENDERER_MARKER = '"videoRenderer":{'
 
 
 class VideoToolsMixin:
-    @classmethod
-    def _video_params(cls, user_text, last_calls):
-        site = cls._site_from_text(user_text)
-        for name, args in reversed(last_calls):
-            if name in ("search_video", "search_web", "search_creator", "lookup_creator"):
-                q = args.get("query") or args.get("name") or ""
-                if q:
-                    return q, site or args.get("site") or None
-        m = re.search(r"(?:播放|看|打开|搜)\s*(.{1,20}?)\s*(?:的)?\s*(?:视频|B站|bilibili|YouTube|油管)", user_text)
-        if m and m.group(1).strip():
-            return m.group(1).strip(), site
-        cleaned = re.sub(
-            r"(?:请|帮我|一下|打开|播放|看|搜|搜索|查找|B站|bilibili|哔哩哔哩|YouTube|youtube|油管|的|视频)",
-            "",
-            user_text,
-        ).strip()
-        if cleaned and re.search(r"播放|看|视频|搜|查找", user_text):
-            return cleaned[:20], site
-        return None, site
-
-    @classmethod
-    def _creator_params(cls, user_text, last_calls):
-        site = cls._site_from_text(user_text)
-        for name, args in reversed(last_calls):
-            if name in ("lookup_creator", "search_creator"):
-                n = args.get("name") or args.get("query") or ""
-                if n:
-                    return n, site or args.get("site") or None
-            if name in ("open_url", "open_tab"):
-                u = args.get("url") or ""
-                m = re.search(r"(?:youtube\.com/@|space\.bilibili\.com/)([^/?#]+)", u)
-                if m and not m.group(1).isdigit():
-                    return m.group(1), site
-        m = re.search(
-            r"(?:打开|去|进入|访问)\s*(.{1,20}?)\s*(?:的)?\s*"
-            r"(?:B站|bilibili|YouTube|油管)?\s*(?:主页|首页|空间|频道)",
-            user_text,
-        )
-        if m:
-            return m.group(1).strip(), site
-        return None, site
-
-    def _play_params(self, user_text, last_calls):
-        query, site = self._video_params(user_text, last_calls)
-        if query and re.match(r"^(他|她|它|他们|她们|其)", query.strip()):
-            cname, _ = self._creator_params(user_text, last_calls)
-            if cname and cname.casefold() not in SITE_NAMES:
-                query = cname
-        sort = ""
-        if re.search(r"最近|最新|newest", user_text):
-            sort = "newest"
-        elif re.search(r"播放量|最高|热门|views|popular", user_text, re.I):
-            sort = "views"
-        return query, site, sort
-
-    def _auto_play(self, query, site, content, evidence_tools, sort=""):
-        site = site or "bilibili"
-        args = {"site": site, "query": query}
-        if sort:
-            args["sort"] = sort
-        result = self.execute_tool("search_video", args)
-        if not result.get("ok"):
-            return False
-        self.messages.append({
-            "role": "assistant",
-            "content": content,
-            "tool_calls": [{"function": {"name": "search_video", "arguments": args}}],
-        })
-        self.messages.append({
-            "role": "tool",
-            "content": json.dumps(result, ensure_ascii=False),
-        })
-        evidence_tools.append("search_video")
-        self.messages.append({
-            "role": "system",
-            "content": "search_video has been executed and opened the video page; summarize factually based on the tool result.",
-        })
-        return True
-
-    def _auto_home(self, name, site, content, evidence_tools):
-        site = site or "bilibili"
-        key = (site, name)
-        if key in self._failed_lookups:
-            return False
-        lr = self.execute_tool("lookup_creator", {"site": site, "name": name})
-        if not (lr.get("ok") and lr.get("url")):
-            self._failed_lookups.add(key)
-            return False
-        ok2, err2 = self._open_url_in_browser(lr["url"])
-        result = (
-            {"ok": True, "action": f"Opened homepage for {name}: {lr['url']}"}
-            if ok2 else {"error": err2}
-        )
-        self.messages.append({
-            "role": "assistant",
-            "content": content,
-            "tool_calls": [{"function": {"name": "lookup_creator", "arguments": {"site": site, "name": name}}}],
-        })
-        self.messages.append({
-            "role": "tool",
-            "content": json.dumps({"ok": True, "site": site, "name": name, "url": lr["url"]}, ensure_ascii=False),
-        })
-        self.messages.append({
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"function": {"name": "open_url", "arguments": {"url": lr["url"]}}}],
-        })
-        self.messages.append({
-            "role": "tool",
-            "content": json.dumps(result, ensure_ascii=False),
-        })
-        evidence_tools.append("lookup_creator")
-        evidence_tools.append("open_url")
-        self.messages.append({
-            "role": "system",
-            "content": "Resolved and opened the verified creator homepage; summarize factually based on the tool result.",
-        })
-        return True
-
     @staticmethod
     def _add_youtube_autoplay(url):
         if ("youtube.com/watch" in url or "youtu.be/" in url) and "autoplay=" not in url:

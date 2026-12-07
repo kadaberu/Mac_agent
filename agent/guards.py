@@ -84,7 +84,7 @@ class GuardMixin:
     _GENERAL_CLAIM_RE = re.compile(r"(已经为你|已为你|\bi\s+have\s+done\s+that\s+for\s+you\b|完了しました)", re.I)
 
     def _is_chat_turn(self, user_text):
-        """纯聊天判定：最近没有工具活动，且本条消息没有工具意图关键词。"""
+        """Pure-chat heuristic: no recent tool activity and no tool-intent keyword in the message."""
         recent = self.messages[-6:]
         has_tools = any(
             m.get("tool_calls") or m.get("role") == "tool"
@@ -93,7 +93,7 @@ class GuardMixin:
         return not has_tools and not TOOL_INTENT_RE.search(user_text)
 
     def _select_tools(self, user_text):
-        """精细化按需加载工具子集：只挂载命中的能力组，避免 7B 模型每次背负 20+ 无关工具定义。"""
+        """Select only the matched domain tool subsets so local 7B models stay lean and focused."""
         if not TOOL_INTENT_RE.search(user_text):
             return None
         names = set()
@@ -113,7 +113,7 @@ class GuardMixin:
 
     @staticmethod
     def _merge_tool_names(tools, names):
-        """将指定工具名按 schema 顺序合并进当前工具列表，去重且绝不整包倾倒 40+ 工具。"""
+        """Merge tool names into the active tool list in schema order without duplicates."""
         existing = [t["function"]["name"] for t in (tools or [])]
         merged = list(existing)
         seen = set(existing)
@@ -188,7 +188,7 @@ class GuardMixin:
 
     @staticmethod
     def _extract_raw_tool_calls(content, known_names):
-        """容错恢复 Ollama/Qwen 等小模型吐出的残缺文本工具调用（如 `ronics\\n{"name":...}\\n</tool_call>`）。"""
+        """Recover malformed text-embedded tool calls emitted by small models (e.g. `...{"name":...}</tool_call>`)."""
         text = content or ""
         if "{" not in text or '"name"' not in text:
             return []
@@ -230,7 +230,7 @@ class GuardMixin:
         if not recovered:
             return []
         if not has_tag:
-            # 没有 <tool_call> 标签时，仅当文本主体几乎就是裸 JSON（无长段解释正文）才当作工具调用恢复
+            # Without <tool_call> tags, only treat the output as a raw tool call if almost no prose surrounds the JSON.
             chunks = []
             cur = 0
             for s, e in spans:
@@ -244,7 +244,7 @@ class GuardMixin:
 
     @staticmethod
     def _looks_fabricated(content):
-        """检测模型是否在正文里伪造了工具结果 JSON，或泄露了未解析的 <tool_call> 标签。"""
+        """Detect fabricated tool-result JSON blocks or leaked <tool_call> tags in plain assistant text."""
         if "</tool_call>" in content or "<tool_call>" in content:
             return True
         if "```json" not in content and "```" not in content:
@@ -276,7 +276,7 @@ class GuardMixin:
 
     @staticmethod
     def _looks_link_dump(content, evidence_tools, user_text=""):
-        """检测模型在联网搜索后只丢给用户一堆“查看详情”链接、却不提炼具体答案的敷衍回复。"""
+        """Detect replies that dump raw URLs after web search without summarizing the actual answer."""
         if "search_web" not in evidence_tools:
             return False
         if re.search(r"链接|网址|网站列表|给我几个网站|リンク|URL一覧|\b(?:urls?|links?)\b", user_text or "", re.I):
@@ -290,7 +290,7 @@ class GuardMixin:
         url_lines = sum(1 for ln in lines if "http://" in ln or "https://" in ln)
         if url_lines < 3 or (url_lines / len(lines)) < 0.6:
             return False
-        # 去掉链接、序号和站点标题后，检查是否几乎没有实质数据/结论
+        # Strip links, list markers, and site prefixes to see if meaningful answer prose remains.
         stripped_lines = []
         for ln in lines:
             s = re.sub(r"\[[^\]]*\]\(https?://[^)]+\)", "", ln)
@@ -325,8 +325,43 @@ class GuardMixin:
             return not evidence_tools
         return False
 
+    _WRITE_OR_SHELL_INTENT_RE = re.compile(
+        r"写入|修改|清空|删除|覆写|覆盖|rm\b|sudo|终端|执行命令|命令行|shell|bash|write|modify|delete|clear",
+        re.I,
+    )
+
+    def _build_response_guards(self, user_text, evidence_tools):
+        """Return the ordered anti-hallucination guard checks for non-tool assistant replies."""
+        return [
+            ("fabricated_json", self._looks_fabricated, (
+                "Warning: you returned raw tool-like JSON or a </tool_call> tag in plain text without invoking a tool. "
+                "Invoke the real tool via function calling before continuing."
+            )),
+            ("fabricated_media", self._looks_fabricated_media, (
+                "Warning: do not fabricate external image links (![]() or imgur). "
+                "Remove fabricated links and report only verified tool results."
+            )),
+            ("claim_without_evidence", lambda c: self._looks_claim_without_evidence(c, evidence_tools), (
+                "Warning: you claimed to have opened, found, or played something without calling the corresponding tool. "
+                "Call the required tool first and report strictly based on real tool output."
+            )),
+            ("refusal", lambda c: self._looks_refusal(c) and not self._WRITE_OR_SHELL_INTENT_RE.search(user_text), (
+                "Hint: reading local files anywhere on disk (including system directories like /etc) is permitted. "
+                "Call read_file or read_document directly and summarize the contents."
+            )),
+            ("incomplete", self._looks_incomplete, (
+                "Warning: you only described what you plan to do next without calling a tool. "
+                "Invoke the tool now to finish the task before summarizing."
+            )),
+            ("link_dump", lambda c: self._looks_link_dump(c, evidence_tools, user_text), (
+                "Warning: you listed URLs without directly answering the user's question. "
+                "State the exact values, figures, or facts from instant_answer, snippets, or page_excerpts (with at most 1-2 links), "
+                "or call fetch_web first if exact details are still missing."
+            )),
+        ]
+
     def _trim(self):
-        """按字符上限裁剪历史，同时保证 assistant(tool_calls) 与其 tool 响应成对删除。"""
+        """Trim conversation history within character/count budgets while keeping assistant/tool call pairs intact."""
         recent = self.messages[-6:]
         has_tools = any(
             m.get("tool_calls") or m.get("role") == "tool"
