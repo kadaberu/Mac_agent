@@ -1,8 +1,4 @@
-"""macOS deep app/window control, system toggles & hardware status, and native screencapture + Vision OCR.
-
-All dynamic values sent to osascript (JXA) are passed as a JSON argv payload
-(never interpolated into script source), keeping zero third-party dependencies.
-"""
+"""macOS system toggles (volume, dark mode, notify, sleep, caffeinate), hardware status, and screenshot + OCR."""
 
 import datetime as _dt
 import json
@@ -13,234 +9,13 @@ import signal
 import subprocess
 import tempfile
 
-from ..config import BLOCKED_APPS, MAX_READ_CHARS
+from ..config import MAX_READ_CHARS
 from ..i18n import t
-from .browser import has_ascii_control_chars
 from .macos_native import native_vision_ocr
+from .osascript_util import classify_tcc_error
+from .system import _compute_window_rect  # noqa: F401 (backward-compatible re-export)
 
 _CAFFEINATE_STATE_DEFAULT = os.path.expanduser("~/.local-file-agent/caffeinate.json")
-
-# Normalized screen fractions (x, y, width, height) relative to NSScreen.visibleFrame
-_LAYOUT_FRACTIONS = {
-    "left": (0.0, 0.0, 0.5, 1.0),
-    "right": (0.5, 0.0, 0.5, 1.0),
-    "top": (0.0, 0.0, 1.0, 0.5),
-    "bottom": (0.0, 0.5, 1.0, 0.5),
-    "maximize": (0.0, 0.0, 1.0, 1.0),
-    "center": (0.15, 0.1, 0.7, 0.8),
-    "top_left": (0.0, 0.0, 0.5, 0.5),
-    "top_right": (0.5, 0.0, 0.5, 0.5),
-    "bottom_left": (0.0, 0.5, 0.5, 0.5),
-    "bottom_right": (0.5, 0.5, 0.5, 0.5),
-    "left_third": (0.0, 0.0, 1.0 / 3.0, 1.0),
-    "right_third": (2.0 / 3.0, 0.0, 1.0 / 3.0, 1.0),
-    "left_two_thirds": (0.0, 0.0, 2.0 / 3.0, 1.0),
-    "right_two_thirds": (1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0),
-}
-
-_LAYOUT_ALIASES = {
-    "left": "left", "left_half": "left", "左": "left", "左半屏": "left", "左侧": "left", "左半分": "left",
-    "right": "right", "right_half": "right", "右": "right", "右半屏": "right", "右侧": "right", "右半分": "right",
-    "top": "top", "top_half": "top", "上半屏": "top", "上半分": "top",
-    "bottom": "bottom", "bottom_half": "bottom", "下半屏": "bottom", "下半分": "bottom",
-    "maximize": "maximize", "max": "maximize", "full": "maximize", "fullscreen": "maximize",
-    "全屏": "maximize", "最大化": "maximize", "铺满": "maximize", "フルスクリーン": "maximize", "全画面": "maximize",
-    "center": "center", "centre": "center", "centered": "center", "居中": "center", "中央": "center",
-    "top_left": "top_left", "左上": "top_left", "左上角": "top_left",
-    "top_right": "top_right", "右上": "top_right", "右上角": "top_right",
-    "bottom_left": "bottom_left", "左下": "bottom_left", "左下角": "bottom_left",
-    "bottom_right": "bottom_right", "右下": "bottom_right", "右下角": "bottom_right",
-    "left_third": "left_third", "左三分之一": "left_third", "左3分の1": "left_third",
-    "right_third": "right_third", "右三分之一": "right_third", "右3分の1": "right_third",
-    "left_two_thirds": "left_two_thirds", "左三分之二": "left_two_thirds", "左3分の2": "left_two_thirds",
-    "right_two_thirds": "right_two_thirds", "右三分之二": "right_two_thirds", "右3分の2": "right_two_thirds",
-    "info": "info", "status": "info", "信息": "info", "情報": "info",
-}
-
-_JXA_MANAGE_APPS = r"""
-function safeStr(v) { return (v === null || v === undefined) ? "" : String(v); }
-function findProc(se, target) {
-  const procs = se.applicationProcesses.whose({ backgroundOnly: false })();
-  const low = target.toLowerCase();
-  for (let i = 0; i < procs.length; i++) {
-    let n = "";
-    try { n = safeStr(procs[i].name()); } catch (e) { continue; }
-    if (n.toLowerCase() === low) return procs[i];
-  }
-  for (let i = 0; i < procs.length; i++) {
-    let n = "";
-    try { n = safeStr(procs[i].name()); } catch (e) { continue; }
-    if (n.toLowerCase().indexOf(low) >= 0) return procs[i];
-  }
-  return null;
-}
-
-function run(argv) {
-  const args = JSON.parse(argv[0]);
-  const se = Application("System Events");
-  const action = args.action;
-
-  if (action === "list") {
-    const procs = se.applicationProcesses.whose({ backgroundOnly: false });
-    const names = procs.name();
-    let bids = [], fronts = [], vis = [];
-    try { bids = procs.bundleIdentifier(); } catch (e) { bids = []; }
-    try { fronts = procs.frontmost(); } catch (e) { fronts = []; }
-    try { vis = procs.visible(); } catch (e) { vis = []; }
-    const apps = [];
-    let frontApp = "";
-    for (let i = 0; i < names.length; i++) {
-      const n = safeStr(names[i]);
-      const isFront = Boolean(fronts[i]);
-      if (isFront) frontApp = n;
-      apps.push({
-        name: n,
-        bundle_id: safeStr(bids[i]),
-        frontmost: isFront,
-        hidden: vis.length > i ? !Boolean(vis[i]) : false,
-      });
-    }
-    apps.sort((a, b) => (a.frontmost === b.frontmost ? a.name.localeCompare(b.name) : (a.frontmost ? -1 : 1)));
-    return JSON.stringify({ ok: true, count: apps.length, frontmost: frontApp, apps: apps });
-  }
-
-  if (action === "frontmost") {
-    const fronts = se.applicationProcesses.whose({ frontmost: true })();
-    if (!fronts || fronts.length === 0) {
-      return JSON.stringify({ error: "无法获取当前前台应用" });
-    }
-    const p = fronts[0];
-    const name = safeStr(p.name());
-    let bid = "", winTitle = "";
-    try { bid = safeStr(p.bundleIdentifier()); } catch (e) {}
-    try {
-      const wins = p.windows();
-      if (wins.length > 0) winTitle = safeStr(wins[0].name());
-    } catch (e) {}
-    return JSON.stringify({ ok: true, name: name, bundle_id: bid, window_title: winTitle });
-  }
-
-  if (action === "activate") {
-    const target = safeStr(args.name).trim();
-    let proc = findProc(se, target);
-    const resolved = proc ? safeStr(proc.name()) : target;
-    try {
-      Application(resolved).activate();
-    } catch (e) {
-      if (proc) {
-        proc.frontmost = true;
-      } else {
-        return JSON.stringify({ error: "切换应用失败（可能未安装或未运行）：" + target });
-      }
-    }
-    return JSON.stringify({ ok: true, name: resolved });
-  }
-
-  if (action === "hide" || action === "show") {
-    const target = safeStr(args.name).trim();
-    const proc = findProc(se, target);
-    if (!proc) {
-      return JSON.stringify({ error: "应用当前未运行：" + target });
-    }
-    const resolved = safeStr(proc.name());
-    proc.visible = (action === "show");
-    return JSON.stringify({ ok: true, name: resolved, hidden: action === "hide" });
-  }
-
-  return JSON.stringify({ error: "不支持的应用操作：" + action });
-}
-"""
-
-_JXA_WINDOW_LAYOUT = r"""
-ObjC.import("AppKit");
-function safeStr(v) { return (v === null || v === undefined) ? "" : String(v); }
-function getVisibleScreen() {
-  const screens = $.NSScreen.screens;
-  const primary = screens.objectAtIndex(0);
-  const main = $.NSScreen.mainScreen || primary;
-  const pf = primary.frame;
-  const vf = main.visibleFrame;
-  return {
-    x: Math.round(vf.origin.x),
-    y: Math.round(pf.size.height - (vf.origin.y + vf.size.height)),
-    width: Math.round(vf.size.width),
-    height: Math.round(vf.size.height),
-  };
-}
-function resolveProcess(se, target) {
-  if (!target) {
-    const fronts = se.applicationProcesses.whose({ frontmost: true })();
-    return (fronts && fronts.length > 0) ? fronts[0] : null;
-  }
-  const procs = se.applicationProcesses.whose({ backgroundOnly: false })();
-  const low = target.toLowerCase();
-  for (let i = 0; i < procs.length; i++) {
-    let n = "";
-    try { n = safeStr(procs[i].name()); } catch (e) { continue; }
-    if (n.toLowerCase() === low) return procs[i];
-  }
-  for (let i = 0; i < procs.length; i++) {
-    let n = "";
-    try { n = safeStr(procs[i].name()); } catch (e) { continue; }
-    if (n.toLowerCase().indexOf(low) >= 0) return procs[i];
-  }
-  return null;
-}
-
-function run(argv) {
-  const args = JSON.parse(argv[0]);
-  const se = Application("System Events");
-  const screen = getVisibleScreen();
-  const proc = resolveProcess(se, safeStr(args.app).trim());
-  if (!proc) {
-    return JSON.stringify({ error: args.app ? ("找不到运行中的应用：" + args.app) : "无法获取当前前台应用" });
-  }
-  const appName = safeStr(proc.name());
-  if (args.layout !== "info") {
-    try { Application(appName).activate(); } catch (e) {}
-  }
-  let wins = [];
-  try { wins = proc.windows(); } catch (e) {
-    return JSON.stringify({ error: "无法读取窗口（可能需要辅助功能权限）：" + e.message });
-  }
-  if (!wins || wins.length === 0) {
-    return JSON.stringify({ error: appName + " 当前没有可排布的窗口" });
-  }
-  const win = wins[0];
-  let winTitle = "";
-  try { winTitle = safeStr(win.name()); } catch (e) {}
-
-  if (args.layout === "info") {
-    const pos = win.position();
-    const sz = win.size();
-    return JSON.stringify({
-      ok: true,
-      app: appName,
-      window_title: winTitle,
-      window: { x: pos[0], y: pos[1], width: sz[0], height: sz[1] },
-      screen: screen,
-    });
-  }
-
-  const frac = args.fractions;
-  const tx = Math.round(screen.x + frac[0] * screen.width);
-  const ty = Math.round(screen.y + frac[1] * screen.height);
-  const tw = Math.round(frac[2] * screen.width);
-  const th = Math.round(frac[3] * screen.height);
-  win.position = [tx, ty];
-  win.size = [tw, th];
-  // 二次对齐 position，避免部分应用按比例缩放后偏移
-  try { win.position = [tx, ty]; } catch (e) {}
-  return JSON.stringify({
-    ok: true,
-    app: appName,
-    window_title: winTitle,
-    layout: args.layout,
-    bounds: { x: tx, y: ty, width: tw, height: th },
-    screen: screen,
-  });
-}
-"""
 
 _JXA_SYSTEM_CONTROL = r"""
 function run(argv) {
@@ -291,26 +66,6 @@ function run(argv) {
   return JSON.stringify({ error: "不支持的系统控制操作：" + action });
 }
 """
-
-
-def _normalize_layout(raw):
-    key = re.sub(r"[\s\-]+", "_", (raw or "").strip().lower())
-    return _LAYOUT_ALIASES.get(key, "")
-
-
-def _compute_window_rect(layout, vis_x, vis_y, vis_w, vis_h):
-    """Pure-Python screen rectangle calculation from normalized layout fractions."""
-    norm = _normalize_layout(layout)
-    if norm not in _LAYOUT_FRACTIONS:
-        raise ValueError(f"不支持的窗口排布：{layout}")
-    rx, ry, rw, rh = _LAYOUT_FRACTIONS[norm]
-    return {
-        "layout": norm,
-        "x": round(vis_x + rx * vis_w),
-        "y": round(vis_y + ry * vis_h),
-        "width": round(rw * vis_w),
-        "height": round(rh * vis_h),
-    }
 
 
 def _parse_pmset_battery(raw):
@@ -433,79 +188,18 @@ class MacControlMixin:
         return getattr(self, "caffeinate_state_file", None) or _CAFFEINATE_STATE_DEFAULT
 
     def _run_mac_jxa(self, label, script, payload, timeout=12):
-        """Run a static JXA script with Accessibility/Automation-friendly error hints."""
+        """Run a static JXA script and map Automation/Accessibility TCC errors cleanly."""
         lang = getattr(self, "active_lang", "en")
         data, err = self._run_jxa(label, script, payload=payload, timeout=timeout)
         if err:
-            low = err.lower()
-            if "-25211" in err or "-1719" in err or "assistive" in low or "辅助功能" in err or "accessibility" in low or "アクセシビリティ" in err:
-                return None, t("err_tcc_accessibility", lang)
-            return None, err
+            tcc = classify_tcc_error(err, app_name=label, lang=lang)
+            return None, (tcc or err)
         if isinstance(data, dict) and data.get("error"):
-            e = data["error"]
-            low = e.lower()
-            if "-25211" in e or "-1719" in e or "assistive" in low or "辅助功能" in e or "アクセシビリティ" in e:
-                return None, t("err_tcc_accessibility", lang)
-            return None, e
+            tcc = classify_tcc_error(str(data["error"]), app_name=label, lang=lang)
+            return None, (tcc or data["error"])
         return data, ""
 
-    # ---- 1) Running Apps & Focus / Hide ----
-
-    def _tool_manage_apps(self, args):
-        action = (args.get("action") or "list").strip().lower()
-        if action in ("list", "frontmost"):
-            data, err = self._run_mac_jxa("System Events", _JXA_MANAGE_APPS, {"action": action})
-            return {"error": err} if err else data
-
-        if action in ("activate", "focus", "switch", "hide", "show"):
-            norm_action = "activate" if action in ("activate", "focus", "switch") else action
-            raw_name = (args.get("name") or "").strip()
-            if not raw_name:
-                return {"error": "应用名 name 不能为空"}
-            name = self._resolve_app_alias(raw_name)
-            if has_ascii_control_chars(name):
-                return {"error": "应用名包含非法控制字符，已拒绝执行"}
-            check = name[:-4].lower() if name.lower().endswith(".app") else name.lower()
-            if norm_action == "hide" and check in (BLOCKED_APPS - {"finder"}):
-                return {"error": f"出于安全考虑，不隐藏系统关键进程：{name}"}
-
-            data, err = self._run_mac_jxa("System Events", _JXA_MANAGE_APPS, {"action": norm_action, "name": name})
-            if err:
-                return {"error": err}
-            verb = {"activate": "已切换到前台", "hide": "已隐藏", "show": "已显示"}[norm_action]
-            data["action"] = f"{verb}：{data.get('name') or name}"
-            self._audit("manage_apps", args, data, True)
-            return data
-
-        return {"error": f"不支持的应用管理操作：{action}（可选 list / frontmost / activate / hide / show）"}
-
-    # ---- 2) Window Layout Arrangement ----
-
-    def _tool_window_layout(self, args):
-        raw_layout = (args.get("layout") or args.get("action") or "").strip()
-        layout = _normalize_layout(raw_layout)
-        if not layout:
-            supported = ", ".join(sorted(_LAYOUT_FRACTIONS))
-            return {"error": f"不支持的窗口排布：{raw_layout or '(空)'}（可选：{supported} / info）"}
-
-        raw_app = (args.get("app") or args.get("name") or "").strip()
-        app_name = self._resolve_app_alias(raw_app) if raw_app else ""
-        if app_name and has_ascii_control_chars(app_name):
-            return {"error": "应用名包含非法控制字符，已拒绝执行"}
-
-        payload = {"layout": layout, "app": app_name}
-        if layout != "info":
-            payload["fractions"] = list(_LAYOUT_FRACTIONS[layout])
-
-        data, err = self._run_mac_jxa("System Events", _JXA_WINDOW_LAYOUT, payload)
-        if err:
-            return {"error": err}
-        if layout != "info":
-            data["action"] = f"已将 {data.get('app') or app_name or '当前窗口'} 排布为 {layout}"
-            self._audit("window_layout", args, data, True)
-        return data
-
-    # ---- 3) macOS System Control ----
+    # ---- System Control (Volume, Dark Mode, Notify, Sleep, Caffeinate) ----
 
     def _read_caffeinate_state(self):
         path = self._caffeinate_state_path()
@@ -514,8 +208,7 @@ class MacControlMixin:
                 data = json.load(fh)
             if not isinstance(data, dict) or not isinstance(data.get("pid"), int):
                 return None
-            pid = data["pid"]
-            os.kill(pid, 0)
+            os.kill(data["pid"], 0)
             return data
         except Exception:
             return None
@@ -552,10 +245,9 @@ class MacControlMixin:
             if raw_v is None:
                 return {"error": "请提供 volume 音量数值（0-100）"}
             try:
-                lvl = int(round(float(raw_v)))
+                lvl = max(0, min(100, int(round(float(raw_v)))))
             except (TypeError, ValueError):
                 return {"error": f"无效音量值：{raw_v}（应为 0-100）"}
-            lvl = max(0, min(100, lvl))
             data, err = self._run_mac_jxa("System", _JXA_SYSTEM_CONTROL, {"action": "set_volume", "volume": lvl})
             if err:
                 return {"error": err}
@@ -644,9 +336,7 @@ class MacControlMixin:
             return res
 
         if action == "caffeinate":
-            minutes = args.get("minutes")
-            if minutes is None:
-                minutes = 30
+            minutes = 30 if args.get("minutes") is None else args.get("minutes")
             try:
                 mins = max(1, min(24 * 60, int(round(float(minutes)))))
             except (TypeError, ValueError):
@@ -689,7 +379,7 @@ class MacControlMixin:
             )
         }
 
-    # ---- 4) Machine Hardware & Network Status ----
+    # ---- Hardware & Network Status ----
 
     @staticmethod
     def _run_status_cmd(cmd, timeout=5):
@@ -703,8 +393,7 @@ class MacControlMixin:
 
     def _tool_system_status(self, args):
         section = (args.get("section") or "all").strip().lower()
-        valid = {"all", "battery", "disk", "memory", "cpu", "wifi"}
-        if section not in valid:
+        if section not in {"all", "battery", "disk", "memory", "cpu", "wifi"}:
             return {"error": f"不支持的状态分类：{section}（可选 all / battery / disk / memory / cpu / wifi）"}
 
         out = {"ok": True}
@@ -713,22 +402,18 @@ class MacControlMixin:
 
         if section in ("all", "disk"):
             du = shutil.disk_usage("/")
-            total_gb = round(du.total / (1024 ** 3), 2)
-            used_gb = round(du.used / (1024 ** 3), 2)
-            free_gb = round(du.free / (1024 ** 3), 2)
             out["disk"] = {
                 "mount": "/",
-                "total_gb": total_gb,
-                "used_gb": used_gb,
-                "free_gb": free_gb,
+                "total_gb": round(du.total / (1024 ** 3), 2),
+                "used_gb": round(du.used / (1024 ** 3), 2),
+                "free_gb": round(du.free / (1024 ** 3), 2),
                 "used_percent": round((du.used / du.total) * 100, 1) if du.total else 0.0,
             }
 
         if section in ("all", "memory"):
             mem_raw = self._run_status_cmd(["sysctl", "-n", "hw.memsize"]).strip()
             total_bytes = int(mem_raw) if mem_raw.isdigit() else 0
-            vm_raw = self._run_status_cmd(["vm_stat"])
-            out["memory"] = _parse_vm_stat_memory(vm_raw, total_bytes)
+            out["memory"] = _parse_vm_stat_memory(self._run_status_cmd(["vm_stat"]), total_bytes)
 
         if section in ("all", "cpu"):
             brand = self._run_status_cmd(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
@@ -748,14 +433,16 @@ class MacControlMixin:
             m = re.search(r"Hardware Port:\s*(?:Wi-Fi|AirPort)\s*\nDevice:\s*(\S+)", ports_raw, re.I)
             if m:
                 dev = m.group(1).strip()
-            airport_raw = self._run_status_cmd(["networksetup", "-getairportnetwork", dev])
-            ip_raw = self._run_status_cmd(["ipconfig", "getifaddr", dev])
-            ifcfg_raw = self._run_status_cmd(["ifconfig", dev])
-            out["wifi"] = _parse_wifi_info(ports_raw, airport_raw, ip_raw, ifcfg_raw)
+            out["wifi"] = _parse_wifi_info(
+                ports_raw,
+                self._run_status_cmd(["networksetup", "-getairportnetwork", dev]),
+                self._run_status_cmd(["ipconfig", "getifaddr", dev]),
+                self._run_status_cmd(["ifconfig", dev]),
+            )
 
         return out
 
-    # ---- 5) Native Screenshot + Direct Apple Vision OCR ----
+    # ---- Native Screenshot + Direct Apple Vision OCR ----
 
     def _tool_capture_screen(self, args):
         mode = (args.get("mode") or "fullscreen").strip().lower()
@@ -822,11 +509,7 @@ class MacControlMixin:
             if not os.path.isfile(target) or os.path.getsize(target) == 0:
                 return {"error": "用户取消了截图或未生成图像文件", "cancelled": True}
 
-            res = {
-                "ok": True,
-                "mode": norm_mode,
-                "saved": keep_file,
-            }
+            res = {"ok": True, "mode": norm_mode, "saved": keep_file}
             if keep_file:
                 disp = self._display(target)
                 res["path"] = target

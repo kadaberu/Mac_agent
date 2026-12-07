@@ -230,7 +230,7 @@ class GuardMixin:
     @classmethod
     def _looks_claim_without_evidence(cls, content, evidence_tools):
         if cls._OPEN_CLAIM_RE.search(content):
-            open_tools = {"open_url", "open_tab", "open_bookmark", "reveal_in_finder", "open_app"}
+            open_tools = {"open_url", "bookmarks", "finder", "app_control"}
             return not any(tool in evidence_tools for tool in open_tools)
         if cls._FIND_CLAIM_RE.search(content):
             find_tools = {"search_web", "search_video", "fetch_web", "lookup_creator"}

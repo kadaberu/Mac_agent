@@ -349,6 +349,8 @@ class VideoToolsMixin:
         name = (args.get("name") or "").strip()
         if not name:
             return {"error": "创作者名称不能为空"}
+        if args.get("open_search_page"):
+            return self._tool_search_creator(args)
         if site in ("youtube", "油管"):
             search_url = "https://www.youtube.com/results?search_query={}&sp=EgIQAg%3D%3D".format(
                 urllib.parse.quote(name)

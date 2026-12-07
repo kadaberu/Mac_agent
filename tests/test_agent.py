@@ -441,7 +441,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertIn("pdf_tools", sel_pdf)
         sel_ppt = {t["function"]["name"] for t in self.a._select_tools("把 桌面/课件.ppt 转为 PDF")}
         self.assertIn("convert_file", sel_ppt)
-        self.assertIn("read_slides", sel_ppt)
+        self.assertIn("read_document", sel_ppt)
         sel_rx = {t["function"]["name"] for t in self.a._select_tools("用正则批量替换 docs 里的版本号")}
         self.assertIn("regex_replace", sel_rx)
 
@@ -730,7 +730,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
 
     def test_bookmarks_fuzzy_open_delete_and_current_page_fetch(self):
         bm_file = os.path.join(self.tmpdir, "bookmarks.json")
-        with patch("agent.tools.system.BOOKMARKS_FILE", bm_file), \
+        with patch("agent.tools.browser.BOOKMARKS_FILE", bm_file), \
              patch.object(self.a, "_get_current_tab", return_value=({"browser": "Safari", "title": "Python Docs", "url": "https://docs.python.org/3/"}, "")), \
              patch.object(self.a, "_open_url_in_browser", return_value=(True, "")), \
              patch.object(self.a, "_ask", return_value=True):
@@ -885,7 +885,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertIn("load_tools", seen_sets[1])
         self.assertNotIn("pdf_tools", seen_sets[1])
         self.assertIn("pdf_tools", seen_sets[2])
-        self.assertIn("read_pdf", seen_sets[2])
+        self.assertIn("read_document", seen_sets[2])
         self.assertLess(len(seen_sets[2]), 20)
 
         # 2) Calling an unloaded real tool triggers surgical pack load (never all 40+)
@@ -1524,9 +1524,9 @@ class TestCoreAndFileSafety(unittest.TestCase):
             ("rename files in folder", "regex_replace"),
             ("批量重命名这些文件", "regex_replace"),
             ("ファイル名を一括リネーム", "regex_replace"),
-            ("read slides.pptx", "read_slides"),
-            ("查看这份表格", "read_excel"),
-            ("スライドの資料を確認", "read_slides"),
+            ("read slides.pptx", "read_document"),
+            ("查看这份表格", "read_document"),
+            ("スライドの資料を確認", "read_document"),
             ("OCR screenshot.png", "ocr_image"),
             ("识别图片文字", "ocr_image"),
             ("スクショの文字認識", "ocr_image"),
@@ -1545,9 +1545,9 @@ class TestCoreAndFileSafety(unittest.TestCase):
             ("backup my folder", "backup_folder"),
             ("备份桌面", "backup_folder"),
             ("バックアップを作成", "backup_folder"),
-            ("read clipboard", "read_clipboard"),
-            ("看看剪贴板", "read_clipboard"),
-            ("クリップボードを確認", "read_clipboard"),
+            ("read clipboard", "clipboard"),
+            ("看看剪贴板", "clipboard"),
+            ("クリップボードを確認", "clipboard"),
             ("remember my preference", "remember"),
             ("记住我喜欢简洁回复", "remember"),
             ("これを覚えておいて", "remember"),
@@ -1563,12 +1563,12 @@ class TestCoreAndFileSafety(unittest.TestCase):
             ("play piano video on youtube", "search_video"),
             ("去B站看视频", "search_video"),
             ("ユーチューブで動画再生", "search_video"),
-            ("list my bookmarks", "list_bookmarks"),
-            ("查看我的书签", "list_bookmarks"),
-            ("ブックマーク一覧", "list_bookmarks"),
-            ("open Safari app", "open_app"),
-            ("关闭微信", "close_app"),
-            ("サファリを起動", "open_app"),
+            ("list my bookmarks", "bookmarks"),
+            ("查看我的书签", "bookmarks"),
+            ("ブックマーク一覧", "bookmarks"),
+            ("open Safari app", "app_control"),
+            ("关闭微信", "app_control"),
+            ("サファリを起動", "app_control"),
         ]
         for query, expected_tool in samples:
             self.assertFalse(self.a._is_chat_turn(query), f"Expected tool turn: {query}")
@@ -1742,9 +1742,9 @@ class TestCoreAndFileSafety(unittest.TestCase):
             reply = self.a.run_turn("把 Finder 选中的几个 PDF 合并")
         self.assertIn("merged.pdf", reply)
         self.assertTrue(os.path.isfile(merged_out))
-        self.assertIn("finder_selection", seen_tool_sets[0])
+        self.assertIn("finder", seen_tool_sets[0])
         self.assertIn("pdf_tools", seen_tool_sets[0])
-        self.assertLess(len(seen_tool_sets[0]), 20)
+        self.assertLess(len(seen_tool_sets[0]), 12)
 
     def test_apple_notes_reminders_and_calendar_workflows(self):
         self.a.audit_log = os.path.join(self.tmpdir, "audit.log")
@@ -1915,9 +1915,9 @@ class TestCoreAndFileSafety(unittest.TestCase):
 
         # 1) Trilingual surgical routing for all 5 new groups
         samples = [
-            ("show selected files in Finder", "finder_selection"),
-            ("在访达里定位这个文件", "reveal_in_finder"),
-            ("Finderで選択中のPDFを結合して", "finder_selection"),
+            ("show selected files in Finder", "finder"),
+            ("在访达里定位这个文件", "finder"),
+            ("Finderで選択中のPDFを結合して", "finder"),
             ("search my notes for passport", "apple_notes"),
             ("新建一条备忘录：明天买牛奶", "apple_notes"),
             ("メモを検索して", "apple_notes"),
@@ -1971,7 +1971,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
             def __exit__(self, *a):
                 return False
 
-        apple_tools = self.a._merge_tool_names([], ["finder_selection", "apple_calendar", "apple_shortcuts"])
+        apple_tools = self.a._merge_tool_names([], ["finder", "apple_calendar", "apple_shortcuts"])
         msgs = [
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "check today's schedule"},
@@ -1984,14 +1984,14 @@ class TestCoreAndFileSafety(unittest.TestCase):
         with patch.object(oa, "_urlopen_api", side_effect=lambda req, timeout=180: (seen_oa.setdefault("body", json.loads(req.data.decode("utf-8"))), FakeResp({"choices": [{"message": {"role": "assistant", "content": "You have Standup tomorrow."}}]}))[1]):
             r_oa = oa._chat(msgs, tools=apple_tools)
         self.assertIn("Standup", r_oa["message"]["content"])
-        self.assertEqual([t["function"]["name"] for t in seen_oa["body"]["tools"]], ["finder_selection", "apple_calendar", "apple_shortcuts"])
+        self.assertEqual([t["function"]["name"] for t in seen_oa["body"]["tools"]], ["finder", "apple_calendar", "apple_shortcuts"])
 
         cl = ag.Agent(self.tmpdir, profiles_file=os.path.join(self.tmpdir, "p.json"), backend="anthropic", base_url="https://api.anthropic.com", model="claude-sonnet-4-5", api_key="sk-ant")
         seen_cl = {}
         with patch.object(cl, "_urlopen_api", side_effect=lambda req, timeout=180: (seen_cl.setdefault("body", json.loads(req.data.decode("utf-8"))), FakeResp({"content": [{"type": "text", "text": "You have Standup tomorrow."}]}))[1]):
             r_cl = cl._chat(msgs, tools=apple_tools)
         self.assertIn("Standup", r_cl["message"]["content"])
-        self.assertEqual([t["name"] for t in seen_cl["body"]["tools"]], ["finder_selection", "apple_calendar", "apple_shortcuts"])
+        self.assertEqual([t["name"] for t in seen_cl["body"]["tools"]], ["finder", "apple_calendar", "apple_shortcuts"])
         self.assertEqual(seen_cl["body"]["messages"][-1]["content"][0]["type"], "tool_result")
 
     def test_open_app_with_files_manage_apps_and_window_layout(self):
@@ -2265,9 +2265,9 @@ class TestCoreAndFileSafety(unittest.TestCase):
 
         # 1) Trilingual routing for apps, windows, system control, status, and screenshot OCR
         samples = [
-            ("list running apps", "manage_apps"),
-            ("当前前台是哪个软件", "manage_apps"),
-            ("起動中のアプリを見せて", "manage_apps"),
+            ("list running apps", "app_control"),
+            ("当前前台是哪个软件", "app_control"),
+            ("起動中のアプリを見せて", "app_control"),
             ("tile Safari to left half of screen", "window_layout"),
             ("把 Safari 放到左半屏", "window_layout"),
             ("Safariのウィンドウを右半分にして", "window_layout"),
@@ -2366,7 +2366,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
             ("スクショ撮ってエラーを翻訳して", "capture_screen"),
             ("Safariを全画面にして", "window_layout"),
             ("Macをスリープしないようにして", "mac_system_control"),
-            ("フォトショップでデスクトップの画像を開いて", "open_app"),
+            ("フォトショップでデスクトップの画像を開いて", "app_control"),
             ("把 Safari 全屏最大化", "window_layout"),
             ("让电脑保持不休眠两小时", "mac_system_control"),
         ]
@@ -2404,6 +2404,64 @@ class TestCoreAndFileSafety(unittest.TestCase):
         with patch.object(self.a, "execute_tool", return_value={"ok": True, "dark_mode": False}) as mock_ex:
             self.a._try_fast_path("切换浅色模式")
         self.assertEqual(mock_ex.call_args[0][1]["mode"], "light")
+
+    def test_v110_architecture_consolidation_and_legacy_aliases(self):
+        from agent.config import TOOL_GROUPS, TOOL_PACKS
+        from agent.tools import _LEGACY_TOOL_ALIASES
+
+        # 1) Exactly 39 canonical, non-duplicated tools; every pack & group references only valid canonical tools
+        tool_names = [t["function"]["name"] for t in ag.TOOLS]
+        self.assertEqual(len(tool_names), 39)
+        self.assertEqual(len(tool_names), len(set(tool_names)))
+        valid_set = set(tool_names)
+        for pack, members in TOOL_PACKS.items():
+            for m in members:
+                self.assertIn(m, valid_set, f"Invalid tool {m} in pack {pack}")
+        for grp, members in TOOL_GROUPS.items():
+            for m in members:
+                self.assertIn(m, valid_set, f"Invalid tool {m} in group {grp}")
+
+        # 2) Every legacy alias resolves to a real canonical tool
+        for old_name, (canon, _preset) in _LEGACY_TOOL_ALIASES.items():
+            self.assertNotIn(old_name, valid_set, f"Retired tool {old_name} should not remain in TOOLS")
+            self.assertIn(canon, valid_set, f"Alias {old_name} targets unknown tool {canon}")
+
+        # 3) Declarative parallel safety separates read-only actions from mutating/UI actions
+        self.assertTrue(self.a._is_parallel_safe("clipboard", {"action": "read"}))
+        self.assertFalse(self.a._is_parallel_safe("clipboard", {"action": "write", "text": "x"}))
+        self.assertTrue(self.a._is_parallel_safe("bookmarks", {"action": "list"}))
+        self.assertFalse(self.a._is_parallel_safe("bookmarks", {"action": "delete", "name": "x"}))
+        self.assertTrue(self.a._is_parallel_safe("finder", {"action": "selection"}))
+        self.assertFalse(self.a._is_parallel_safe("finder", {"action": "reveal", "path": "a.txt"}))
+        self.assertTrue(self.a._is_parallel_safe("app_control", {"action": "list"}))
+        self.assertFalse(self.a._is_parallel_safe("app_control", {"action": "open", "name": "Safari"}))
+        self.assertTrue(self.a._is_parallel_safe("read_document", {"path": "a.pdf"}))
+        self.assertTrue(self.a._is_parallel_safe("system_status", {}))
+        # Legacy aliases also respect parallel safety accurately
+        self.assertTrue(self.a._is_parallel_safe("read_clipboard", {}))
+        self.assertFalse(self.a._is_parallel_safe("write_clipboard", {"text": "hi"}))
+
+        # 4) Unified read_document dispatches .docx / .xlsx / .pdf / .rtf cleanly by extension
+        docx_path = os.path.join(self.tmpdir, "memo.docx")
+        with zipfile.ZipFile(docx_path, "w") as zf:
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:body><w:p><w:r><w:t>Hello Unified Doc Reader</w:t></w:r></w:p></w:body></w:document>',
+            )
+        doc_res = self.a.execute_tool("read_document", {"path": "memo.docx"})
+        self.assertIn("Hello Unified Doc Reader", doc_res["content"])
+        # Legacy read_word alias returns identical content
+        leg_res = self.a.execute_tool("read_word", {"path": "memo.docx"})
+        self.assertIn("Hello Unified Doc Reader", leg_res["content"])
+
+        # 5) Unified lookup_creator supports open_search_page=True and legacy search_creator alias
+        with patch.object(self.a, "_open_and_audit", return_value={"ok": True, "action": "opened"}) as mock_open:
+            r_new = self.a.execute_tool("lookup_creator", {"site": "youtube", "name": "Linus", "open_search_page": True})
+            r_old = self.a.execute_tool("search_creator", {"site": "youtube", "name": "Linus"})
+        self.assertTrue(r_new["ok"])
+        self.assertTrue(r_old["ok"])
+        self.assertEqual(mock_open.call_count, 2)
 
 
 if __name__ == "__main__":

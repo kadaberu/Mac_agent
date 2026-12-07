@@ -1,15 +1,219 @@
-"""macOS clipboard, persistent memory, application control, and local bookmarks."""
+"""macOS application lifecycle control, window tiling, clipboard, and persistent memory."""
 
 import datetime as _dt
-import json
 import os
+import re
 import subprocess
 
-from ..config import APP_ALIASES, BLOCKED_APPS, BOOKMARKS_FILE, MAX_READ_CHARS, MEMORY_FILE
-from .browser import _escape_applescript_string, has_ascii_control_chars, is_current_page_ref
+from ..config import APP_ALIASES, BLOCKED_APPS, MAX_READ_CHARS, MEMORY_FILE
+from .osascript_util import (
+    JXA_PROCESS_HELPERS,
+    escape_applescript_string,
+    has_ascii_control_chars,
+)
+
+# Normalized screen fractions (x, y, width, height) relative to NSScreen.visibleFrame
+_LAYOUT_FRACTIONS = {
+    "left": (0.0, 0.0, 0.5, 1.0),
+    "right": (0.5, 0.0, 0.5, 1.0),
+    "top": (0.0, 0.0, 1.0, 0.5),
+    "bottom": (0.0, 0.5, 1.0, 0.5),
+    "maximize": (0.0, 0.0, 1.0, 1.0),
+    "center": (0.15, 0.1, 0.7, 0.8),
+    "top_left": (0.0, 0.0, 0.5, 0.5),
+    "top_right": (0.5, 0.0, 0.5, 0.5),
+    "bottom_left": (0.0, 0.5, 0.5, 0.5),
+    "bottom_right": (0.5, 0.5, 0.5, 0.5),
+    "left_third": (0.0, 0.0, 1.0 / 3.0, 1.0),
+    "right_third": (2.0 / 3.0, 0.0, 1.0 / 3.0, 1.0),
+    "left_two_thirds": (0.0, 0.0, 2.0 / 3.0, 1.0),
+    "right_two_thirds": (1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0),
+}
+
+_LAYOUT_ALIASES = {
+    "left": "left", "left_half": "left", "左": "left", "左半屏": "left", "左侧": "left", "左半分": "left",
+    "right": "right", "right_half": "right", "右": "right", "右半屏": "right", "右侧": "right", "右半分": "right",
+    "top": "top", "top_half": "top", "上半屏": "top", "上半分": "top",
+    "bottom": "bottom", "bottom_half": "bottom", "下半屏": "bottom", "下半分": "bottom",
+    "maximize": "maximize", "max": "maximize", "full": "maximize", "fullscreen": "maximize",
+    "全屏": "maximize", "最大化": "maximize", "铺满": "maximize", "フルスクリーン": "maximize", "全画面": "maximize",
+    "center": "center", "centre": "center", "centered": "center", "居中": "center", "中央": "center",
+    "top_left": "top_left", "左上": "top_left", "左上角": "top_left",
+    "top_right": "top_right", "右上": "top_right", "右上角": "top_right",
+    "bottom_left": "bottom_left", "左下": "bottom_left", "左下角": "bottom_left",
+    "bottom_right": "bottom_right", "右下": "bottom_right", "右下角": "bottom_right",
+    "left_third": "left_third", "左三分之一": "left_third", "左3分の1": "left_third",
+    "right_third": "right_third", "右三分之一": "right_third", "右3分の1": "right_third",
+    "left_two_thirds": "left_two_thirds", "左三分之二": "left_two_thirds", "左3分の2": "left_two_thirds",
+    "right_two_thirds": "right_two_thirds", "右三分之二": "right_two_thirds", "右3分の2": "right_two_thirds",
+    "info": "info", "status": "info", "信息": "info", "情報": "info",
+}
+
+_JXA_MANAGE_APPS = JXA_PROCESS_HELPERS + r"""
+function run(argv) {
+  const args = JSON.parse(argv[0]);
+  const se = Application("System Events");
+  const action = args.action;
+
+  if (action === "list") {
+    const procs = se.applicationProcesses.whose({ backgroundOnly: false });
+    const names = procs.name();
+    let bids = [], fronts = [], vis = [];
+    try { bids = procs.bundleIdentifier(); } catch (e) { bids = []; }
+    try { fronts = procs.frontmost(); } catch (e) { fronts = []; }
+    try { vis = procs.visible(); } catch (e) { vis = []; }
+    const apps = [];
+    let frontApp = "";
+    for (let i = 0; i < names.length; i++) {
+      const n = safeStr(names[i]);
+      const isFront = Boolean(fronts[i]);
+      if (isFront) frontApp = n;
+      apps.push({
+        name: n,
+        bundle_id: safeStr(bids[i]),
+        frontmost: isFront,
+        hidden: vis.length > i ? !Boolean(vis[i]) : false,
+      });
+    }
+    apps.sort((a, b) => (a.frontmost === b.frontmost ? a.name.localeCompare(b.name) : (a.frontmost ? -1 : 1)));
+    return JSON.stringify({ ok: true, count: apps.length, frontmost: frontApp, apps: apps });
+  }
+
+  if (action === "frontmost") {
+    const p = findGuiProcess(se, "");
+    if (!p) return JSON.stringify({ error: "无法获取当前前台应用" });
+    const name = safeStr(p.name());
+    let bid = "", winTitle = "";
+    try { bid = safeStr(p.bundleIdentifier()); } catch (e) {}
+    try {
+      const wins = p.windows();
+      if (wins.length > 0) winTitle = safeStr(wins[0].name());
+    } catch (e) {}
+    return JSON.stringify({ ok: true, name: name, bundle_id: bid, window_title: winTitle });
+  }
+
+  if (action === "activate") {
+    const target = safeStr(args.name).trim();
+    const proc = findGuiProcess(se, target);
+    const resolved = proc ? safeStr(proc.name()) : target;
+    try {
+      Application(resolved).activate();
+    } catch (e) {
+      if (proc) {
+        proc.frontmost = true;
+      } else {
+        return JSON.stringify({ error: "切换应用失败（可能未安装或未运行）：" + target });
+      }
+    }
+    return JSON.stringify({ ok: true, name: resolved });
+  }
+
+  if (action === "hide" || action === "show") {
+    const target = safeStr(args.name).trim();
+    const proc = findGuiProcess(se, target);
+    if (!proc) return JSON.stringify({ error: "应用当前未运行：" + target });
+    const resolved = safeStr(proc.name());
+    proc.visible = (action === "show");
+    return JSON.stringify({ ok: true, name: resolved, hidden: action === "hide" });
+  }
+
+  return JSON.stringify({ error: "不支持的应用操作：" + action });
+}
+"""
+
+_JXA_WINDOW_LAYOUT = "ObjC.import('AppKit');\n" + JXA_PROCESS_HELPERS + r"""
+function getVisibleScreen() {
+  const screens = $.NSScreen.screens;
+  const primary = screens.objectAtIndex(0);
+  const main = $.NSScreen.mainScreen || primary;
+  const pf = primary.frame;
+  const vf = main.visibleFrame;
+  return {
+    x: Math.round(vf.origin.x),
+    y: Math.round(pf.size.height - (vf.origin.y + vf.size.height)),
+    width: Math.round(vf.size.width),
+    height: Math.round(vf.size.height),
+  };
+}
+
+function run(argv) {
+  const args = JSON.parse(argv[0]);
+  const se = Application("System Events");
+  const screen = getVisibleScreen();
+  const proc = findGuiProcess(se, safeStr(args.app).trim());
+  if (!proc) {
+    return JSON.stringify({ error: args.app ? ("找不到运行中的应用：" + args.app) : "无法获取当前前台应用" });
+  }
+  const appName = safeStr(proc.name());
+  if (args.layout !== "info") {
+    try { Application(appName).activate(); } catch (e) {}
+  }
+  let wins = [];
+  try { wins = proc.windows(); } catch (e) {
+    return JSON.stringify({ error: "无法读取窗口（可能需要辅助功能权限）：" + e.message });
+  }
+  if (!wins || wins.length === 0) {
+    return JSON.stringify({ error: appName + " 当前没有可排布的窗口" });
+  }
+  const win = wins[0];
+  let winTitle = "";
+  try { winTitle = safeStr(win.name()); } catch (e) {}
+
+  if (args.layout === "info") {
+    const pos = win.position();
+    const sz = win.size();
+    return JSON.stringify({
+      ok: true,
+      app: appName,
+      window_title: winTitle,
+      window: { x: pos[0], y: pos[1], width: sz[0], height: sz[1] },
+      screen: screen,
+    });
+  }
+
+  const frac = args.fractions;
+  const tx = Math.round(screen.x + frac[0] * screen.width);
+  const ty = Math.round(screen.y + frac[1] * screen.height);
+  const tw = Math.round(frac[2] * screen.width);
+  const th = Math.round(frac[3] * screen.height);
+  win.position = [tx, ty];
+  win.size = [tw, th];
+  try { win.position = [tx, ty]; } catch (e) {}
+  return JSON.stringify({
+    ok: true,
+    app: appName,
+    window_title: winTitle,
+    layout: args.layout,
+    bounds: { x: tx, y: ty, width: tw, height: th },
+    screen: screen,
+  });
+}
+"""
+
+
+def _normalize_layout(raw):
+    key = re.sub(r"[\s\-]+", "_", (raw or "").strip().lower())
+    return _LAYOUT_ALIASES.get(key, "")
+
+
+def _compute_window_rect(layout, vis_x, vis_y, vis_w, vis_h):
+    """Pure-Python screen rectangle calculation from normalized layout fractions."""
+    norm = _normalize_layout(layout)
+    if norm not in _LAYOUT_FRACTIONS:
+        raise ValueError(f"不支持的窗口排布：{layout}")
+    rx, ry, rw, rh = _LAYOUT_FRACTIONS[norm]
+    return {
+        "layout": norm,
+        "x": round(vis_x + rx * vis_w),
+        "y": round(vis_y + ry * vis_h),
+        "width": round(rw * vis_w),
+        "height": round(rh * vis_h),
+    }
 
 
 class SystemToolsMixin:
+    # ---- Memory & Clipboard ----
+
     @staticmethod
     def _load_memory():
         try:
@@ -21,28 +225,30 @@ class SystemToolsMixin:
         except Exception:
             return ""
 
-    def _tool_read_clipboard(self, args):
-        try:
-            proc = subprocess.run(["pbpaste"], timeout=10, capture_output=True, text=True)
-            content = proc.stdout or ""
-        except Exception as exc:
-            return {"error": f"读取剪贴板失败：{exc}"}
-        return {
-            "content": content[:MAX_READ_CHARS],
-            "truncated": len(content) > MAX_READ_CHARS,
-        }
-
-    def _tool_write_clipboard(self, args):
-        text = args.get("text", "")
-        if not isinstance(text, str):
-            return {"error": "text 必须是文本"}
-        try:
-            subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=10, check=True)
-        except Exception as exc:
-            return {"error": f"写入剪贴板失败：{exc}"}
-        result = {"ok": True, "action": "已写入剪贴板"}
-        self._audit("write_clipboard", args, result, True)
-        return result
+    def _tool_clipboard(self, args):
+        action = (args.get("action") or "read").strip().lower()
+        if action == "read":
+            try:
+                proc = subprocess.run(["pbpaste"], timeout=10, capture_output=True, text=True)
+                content = proc.stdout or ""
+            except Exception as exc:
+                return {"error": f"读取剪贴板失败：{exc}"}
+            return {
+                "content": content[:MAX_READ_CHARS],
+                "truncated": len(content) > MAX_READ_CHARS,
+            }
+        if action == "write":
+            text = args.get("text", "")
+            if not isinstance(text, str):
+                return {"error": "text 必须是文本"}
+            try:
+                subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=10, check=True)
+            except Exception as exc:
+                return {"error": f"写入剪贴板失败：{exc}"}
+            result = {"ok": True, "action": "已写入剪贴板"}
+            self._audit("clipboard", args, result, True)
+            return result
+        return {"error": f"不支持的剪贴板操作：{action}（可选 read / write）"}
 
     def _tool_remember(self, args):
         text = (args.get("content") or "").strip()
@@ -60,6 +266,8 @@ class SystemToolsMixin:
         result = {"ok": True, "action": "已记入长期记忆"}
         self._audit("remember", args, result, True)
         return result
+
+    # ---- Unified Application Lifecycle Control ----
 
     @staticmethod
     def _resolve_app_alias(name):
@@ -97,7 +305,7 @@ class SystemToolsMixin:
                     candidates.append(os.path.join(base, entry))
         return candidates
 
-    def _tool_open_app(self, args):
+    def _open_app_impl(self, args):
         name = self._resolve_app_alias(args.get("name") or "")
         if not name:
             return {"error": "应用名不能为空"}
@@ -136,7 +344,7 @@ class SystemToolsMixin:
                         }
                     else:
                         result = {"ok": True, "action": f"已打开 {name}"}
-                    self._audit("open_app", args, result, True)
+                    self._audit("app_control", args, result, True)
                     return result
             candidates = [target] if target else self._find_app(name)
             if not candidates:
@@ -158,25 +366,23 @@ class SystemToolsMixin:
                         }
                     else:
                         result = {"ok": True, "action": f"已打开 {app_label}"}
-                    self._audit("open_app", args, result, True)
+                    self._audit("app_control", args, result, True)
                     return result
                 last_err = (proc.stderr or "").strip()[:200]
             return {"error": f"打开 {os.path.basename(candidates[0])} 失败：{last_err}"}
         except Exception as exc:
             return {"error": f"打开应用失败：{exc}"}
 
-    def _tool_close_app(self, args):
+    def _close_app_impl(self, args):
         name = self._resolve_app_alias(args.get("name") or "")
         if not name:
             return {"error": "应用名不能为空"}
         if has_ascii_control_chars(name):
             return {"error": "应用名包含非法控制字符，已拒绝执行"}
-        check = name.lower()
-        if check.endswith(".app"):
-            check = check[:-4]
+        check = name[:-4].lower() if name.lower().endswith(".app") else name.lower()
         if check in BLOCKED_APPS:
             return {"error": f"出于安全考虑，不关闭系统关键应用：{name}"}
-        escaped_name = _escape_applescript_string(name)
+        escaped_name = escape_applescript_string(name)
         script = (
             f'tell application "{escaped_name}"\n'
             '    if it is running then\n'
@@ -195,7 +401,7 @@ class SystemToolsMixin:
             )
             if quit_proc.returncode == 0 and "closed" in (quit_proc.stdout or ""):
                 result = {"ok": True, "action": f"已关闭 {name}"}
-                self._audit("close_app", args, result, True)
+                self._audit("app_control", args, result, True)
                 return result
         except Exception:
             pass
@@ -205,118 +411,63 @@ class SystemToolsMixin:
             return {"error": f"关闭失败：{exc}"}
         if proc.returncode == 0:
             result = {"ok": True, "action": f"已关闭 {name}"}
-            self._audit("close_app", args, result, True)
+            self._audit("app_control", args, result, True)
             return result
         if quit_proc is not None and "app_not_running" in (quit_proc.stderr or ""):
             return {"error": f"{name} 没有在运行"}
         return {"error": f"关闭失败：{name}（应用可能没在运行，或需要先允许终端控制应用）"}
 
-    def _load_bookmarks(self):
-        try:
-            with open(BOOKMARKS_FILE, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            return data if isinstance(data, list) else []
-        except (FileNotFoundError, json.JSONDecodeError):
-            return []
-        except Exception:
-            return []
-
-    def _save_bookmarks(self, bookmarks):
-        os.makedirs(os.path.dirname(BOOKMARKS_FILE), exist_ok=True)
-        with open(BOOKMARKS_FILE, "w", encoding="utf-8") as fh:
-            json.dump(bookmarks, fh, ensure_ascii=False, indent=2)
-
-    @staticmethod
-    def _match_bookmarks(bookmarks, query):
-        """先精确匹配书签名，再按名称或 URL 做大小写不敏感模糊匹配。"""
-        q = (query or "").strip().casefold()
-        if not q:
-            return []
-        exact = [b for b in bookmarks if (b.get("name") or "").strip().casefold() == q]
-        if exact:
-            return exact
-        return [
-            b for b in bookmarks
-            if q in (b.get("name") or "").casefold() or q in (b.get("url") or "").casefold()
-        ]
-
-    def _tool_add_bookmark(self, args):
-        name = (args.get("name") or "").strip()
-        url = (args.get("url") or "").strip()
-        if (not url and is_current_page_ref(name)) or is_current_page_ref(url):
-            info, err = self._get_current_tab(args.get("browser") or "")
+    def _tool_app_control(self, args):
+        action = (args.get("action") or "list").strip().lower()
+        if action == "open":
+            return self._open_app_impl(args)
+        if action in ("close", "quit"):
+            return self._close_app_impl(args)
+        if action in ("list", "frontmost"):
+            data, err = self._run_mac_jxa("System Events", _JXA_MANAGE_APPS, {"action": action})
+            return {"error": err} if err else data
+        if action in ("activate", "focus", "switch", "hide", "show"):
+            norm_action = "activate" if action in ("activate", "focus", "switch") else action
+            raw_name = (args.get("name") or "").strip()
+            if not raw_name:
+                return {"error": "应用名 name 不能为空"}
+            name = self._resolve_app_alias(raw_name)
+            if has_ascii_control_chars(name):
+                return {"error": "应用名包含非法控制字符，已拒绝执行"}
+            check = name[:-4].lower() if name.lower().endswith(".app") else name.lower()
+            if norm_action == "hide" and check in (BLOCKED_APPS - {"finder"}):
+                return {"error": f"出于安全考虑，不隐藏系统关键进程：{name}"}
+            data, err = self._run_mac_jxa("System Events", _JXA_MANAGE_APPS, {"action": norm_action, "name": name})
             if err:
                 return {"error": err}
-            url = info["url"]
-            if not name or is_current_page_ref(name):
-                name = (info.get("title") or url)[:60]
-        if not name or not url:
-            return {"error": "name 和 url 都不能为空（也可将 url 设为 'current' 直接收藏当前浏览器标签页）"}
-        target, _, _ = self._resolve_site_url(url)
-        if not target:
-            return {"error": f"无法识别或搜到网站：{url}"}
-        now = _dt.datetime.now().isoformat(timespec="seconds")
-        bookmarks = self._load_bookmarks()
-        for b in bookmarks:
-            if b.get("name", "").lower() == name.lower():
-                b["url"] = target
-                b["updated_at"] = now
-                self._save_bookmarks(bookmarks)
-                result = {"ok": True, "action": f"已更新收藏：{name} → {target}", "name": name, "url": target}
-                self._audit("add_bookmark", args, result, True)
-                return result
-        bookmarks.append({"name": name, "url": target, "added_at": now})
-        self._save_bookmarks(bookmarks)
-        result = {"ok": True, "action": f"已收藏：{name} → {target}", "name": name, "url": target}
-        self._audit("add_bookmark", args, result, True)
-        return result
+            verb = {"activate": "已切换到前台", "hide": "已隐藏", "show": "已显示"}[norm_action]
+            data["action"] = f"{verb}：{data.get('name') or name}"
+            self._audit("app_control", args, data, True)
+            return data
+        return {"error": f"不支持的应用操作：{action}（可选 open / close / list / frontmost / activate / hide / show）"}
 
-    def _tool_list_bookmarks(self, args):
-        bookmarks = self._load_bookmarks()
-        query = (args.get("query") or "").strip()
-        if query:
-            bookmarks = self._match_bookmarks(bookmarks, query)
-        return {"bookmarks": bookmarks, "count": len(bookmarks)}
+    # ---- Window Layout Arrangement ----
 
-    def _tool_open_bookmark(self, args):
-        name = (args.get("name") or "").strip()
-        if not name:
-            return {"error": "收藏名称不能为空"}
-        bookmarks = self._load_bookmarks()
-        matched = self._match_bookmarks(bookmarks, name)
-        if not matched:
-            return {"error": f"收藏里没有匹配「{name}」的书签（可先用 list_bookmarks 查看）"}
-        if len(matched) > 1:
-            cands = [f"{b['name']}（{b['url']}）" for b in matched[:6]]
-            return {
-                "error": f"找到 {len(matched)} 个相似书签，请指明名称：" + "；".join(cands),
-                "candidates": matched[:6],
-            }
-        found = matched[0]
-        return self._open_and_audit(
-            found["url"], "open_bookmark", args,
-            f"已打开收藏 {found['name']} → {found['url']}",
-        )
+    def _tool_window_layout(self, args):
+        raw_layout = (args.get("layout") or args.get("action") or "").strip()
+        layout = _normalize_layout(raw_layout)
+        if not layout:
+            supported = ", ".join(sorted(_LAYOUT_FRACTIONS))
+            return {"error": f"不支持的窗口排布：{raw_layout or '(空)'}（可选：{supported} / info）"}
 
-    def _tool_delete_bookmark(self, args):
-        name = (args.get("name") or "").strip()
-        if not name:
-            return {"error": "要删除的书签名称不能为空"}
-        bookmarks = self._load_bookmarks()
-        matched = self._match_bookmarks(bookmarks, name)
-        if not matched:
-            return {"error": f"收藏里没有匹配「{name}」的书签"}
-        if len(matched) > 1:
-            cands = [b["name"] for b in matched[:6]]
-            return {
-                "error": f"找到 {len(matched)} 个相似书签，请提供更精确的名称：{', '.join(cands)}",
-                "candidates": matched[:6],
-            }
-        target = matched[0]
-        if not self._ask([f"删除本地书签：{target['name']}（{target['url']}）"]):
-            return {"error": "用户取消", "cancelled": True}
-        remaining = [b for b in bookmarks if b is not target]
-        self._save_bookmarks(remaining)
-        result = {"ok": True, "action": f"已删除书签：{target['name']}"}
-        self._audit("delete_bookmark", args, result, True)
-        return result
+        raw_app = (args.get("app") or args.get("name") or "").strip()
+        app_name = self._resolve_app_alias(raw_app) if raw_app else ""
+        if app_name and has_ascii_control_chars(app_name):
+            return {"error": "应用名包含非法控制字符，已拒绝执行"}
+
+        payload = {"layout": layout, "app": app_name}
+        if layout != "info":
+            payload["fractions"] = list(_LAYOUT_FRACTIONS[layout])
+
+        data, err = self._run_mac_jxa("System Events", _JXA_WINDOW_LAYOUT, payload)
+        if err:
+            return {"error": err}
+        if layout != "info":
+            data["action"] = f"已将 {data.get('app') or app_name or '当前窗口'} 排布为 {layout}"
+            self._audit("window_layout", args, data, True)
+        return data

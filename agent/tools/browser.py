@@ -1,12 +1,20 @@
-"""Safari bidirectional tab control (AppleScript) and local Safari SQLite history search."""
+"""Safari bidirectional tab control, local Safari SQLite history search, and local bookmarks."""
 
 import datetime as _dt
+import json
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
 import tempfile
+
+from ..config import BOOKMARKS_FILE
+from .osascript_util import (
+    escape_applescript_string as _escape_applescript_string,
+    has_ascii_control_chars,
+    run_applescript,
+)
 
 _SAFARI_HISTORY_DB = "~/Library/Safari/History.db"
 
@@ -21,32 +29,6 @@ def is_current_page_ref(raw):
     return (raw or "").strip().casefold() in _CURRENT_PAGE_TOKENS
 
 
-def has_ascii_control_chars(text):
-    return any(ord(ch) < 32 or ord(ch) == 127 for ch in (text or ""))
-
-
-def _escape_applescript_string(text):
-    """Safely escape a string for interpolation inside AppleScript double quotes (escapes \\, \", and control chars)."""
-    out = []
-    for ch in (text or ""):
-        code = ord(ch)
-        if ch == "\\":
-            out.append("\\\\")
-        elif ch == '"':
-            out.append('\\"')
-        elif ch == "\n":
-            out.append("\\n")
-        elif ch == "\r":
-            out.append("\\r")
-        elif ch == "\t":
-            out.append("\\t")
-        elif code < 32 or code == 127:
-            out.append(f"\\x{code:02x}")
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
 class BrowserToolsMixin:
     @staticmethod
     def _is_safari_running():
@@ -56,23 +38,13 @@ class BrowserToolsMixin:
         except Exception:
             return False
 
-    @staticmethod
-    def _run_safari_applescript(script, timeout=10):
-        try:
-            proc = subprocess.run(["osascript", "-e", script], timeout=timeout, capture_output=True, text=True)
-        except subprocess.TimeoutExpired:
-            return None, "连接 Safari 超时（请检查系统是否弹出自动化授权提示）"
-        except Exception as exc:
-            return None, f"调用 AppleScript 失败：{exc}"
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip()
-            if "-1743" in err or "not authorized" in err.lower() or "未经授权" in err:
-                return None, (
-                    "终端尚未获得控制 Safari 的自动化权限。"
-                    "请在「系统设置 → 隐私与安全性 → 自动化」中允许终端控制 Safari 后重试。"
-                )
-            return None, f"Safari 执行失败：{err[:220]}"
-        return proc.stdout, ""
+    def _run_safari_applescript(self, script, timeout=10):
+        return run_applescript(
+            script,
+            app_name="Safari",
+            lang=getattr(self, "active_lang", "en"),
+            timeout=timeout,
+        )
 
     def _get_current_tab(self, browser=""):
         """获取 Safari 当前激活标签页的 {browser, title, url}。"""
@@ -436,3 +408,119 @@ class BrowserToolsMixin:
             res["action"] = f"已从 Safari 历史打开：{deduped[0]['title']}（{opened_url}）"
             self._audit("browser_history", args, {"ok": True, "opened_url": opened_url}, True)
         return res
+
+    # ---- Local Bookmarks (unified bookmarks tool) ----
+
+    def _load_bookmarks(self):
+        try:
+            with open(BOOKMARKS_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, list) else []
+        except (FileNotFoundError, json.JSONDecodeError):
+            return []
+        except Exception:
+            return []
+
+    def _save_bookmarks(self, bookmarks):
+        os.makedirs(os.path.dirname(BOOKMARKS_FILE), exist_ok=True)
+        with open(BOOKMARKS_FILE, "w", encoding="utf-8") as fh:
+            json.dump(bookmarks, fh, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def _match_bookmarks(bookmarks, query):
+        """先精确匹配书签名，再按名称或 URL 做大小写不敏感模糊匹配。"""
+        q = (query or "").strip().casefold()
+        if not q:
+            return []
+        exact = [b for b in bookmarks if (b.get("name") or "").strip().casefold() == q]
+        if exact:
+            return exact
+        return [
+            b for b in bookmarks
+            if q in (b.get("name") or "").casefold() or q in (b.get("url") or "").casefold()
+        ]
+
+    def _tool_bookmarks(self, args):
+        action = (args.get("action") or "list").strip().lower()
+        if action == "list":
+            bookmarks = self._load_bookmarks()
+            query = (args.get("query") or args.get("name") or "").strip()
+            if query:
+                bookmarks = self._match_bookmarks(bookmarks, query)
+            return {"bookmarks": bookmarks, "count": len(bookmarks)}
+
+        if action == "add":
+            name = (args.get("name") or "").strip()
+            url = (args.get("url") or "").strip()
+            if (not url and is_current_page_ref(name)) or is_current_page_ref(url):
+                info, err = self._get_current_tab(args.get("browser") or "")
+                if err:
+                    return {"error": err}
+                url = info["url"]
+                if not name or is_current_page_ref(name):
+                    name = (info.get("title") or url)[:60]
+            if not name or not url:
+                return {"error": "name 和 url 都不能为空（也可将 url 设为 'current' 直接收藏当前浏览器标签页）"}
+            target, _, _ = self._resolve_site_url(url)
+            if not target:
+                return {"error": f"无法识别或搜到网站：{url}"}
+            now = _dt.datetime.now().isoformat(timespec="seconds")
+            bookmarks = self._load_bookmarks()
+            for b in bookmarks:
+                if b.get("name", "").lower() == name.lower():
+                    b["url"] = target
+                    b["updated_at"] = now
+                    self._save_bookmarks(bookmarks)
+                    result = {"ok": True, "action": f"已更新收藏：{name} → {target}", "name": name, "url": target}
+                    self._audit("bookmarks", args, result, True)
+                    return result
+            bookmarks.append({"name": name, "url": target, "added_at": now})
+            self._save_bookmarks(bookmarks)
+            result = {"ok": True, "action": f"已收藏：{name} → {target}", "name": name, "url": target}
+            self._audit("bookmarks", args, result, True)
+            return result
+
+        if action == "open":
+            name = (args.get("name") or args.get("query") or "").strip()
+            if not name:
+                return {"error": "收藏名称不能为空"}
+            bookmarks = self._load_bookmarks()
+            matched = self._match_bookmarks(bookmarks, name)
+            if not matched:
+                return {"error": f"收藏里没有匹配「{name}」的书签（可先用 bookmarks(action='list') 查看）"}
+            if len(matched) > 1:
+                cands = [f"{b['name']}（{b['url']}）" for b in matched[:6]]
+                return {
+                    "error": f"找到 {len(matched)} 个相似书签，请指明名称：" + "；".join(cands),
+                    "candidates": matched[:6],
+                }
+            found = matched[0]
+            return self._open_and_audit(
+                found["url"], "bookmarks", args,
+                f"已打开收藏 {found['name']} → {found['url']}",
+            )
+
+        if action == "delete":
+            name = (args.get("name") or args.get("query") or "").strip()
+            if not name:
+                return {"error": "要删除的书签名称不能为空"}
+            bookmarks = self._load_bookmarks()
+            matched = self._match_bookmarks(bookmarks, name)
+            if not matched:
+                return {"error": f"收藏里没有匹配「{name}」的书签"}
+            if len(matched) > 1:
+                cands = [b["name"] for b in matched[:6]]
+                return {
+                    "error": f"找到 {len(matched)} 个相似书签，请提供更精确的名称：{', '.join(cands)}",
+                    "candidates": matched[:6],
+                }
+            target = matched[0]
+            if not self._ask([f"删除本地书签：{target['name']}（{target['url']}）"]):
+                return {"error": "用户取消", "cancelled": True}
+            remaining = [b for b in bookmarks if b is not target]
+            self._save_bookmarks(remaining)
+            result = {"ok": True, "action": f"已删除书签：{target['name']}"}
+            self._audit("bookmarks", args, result, True)
+            return result
+
+        return {"error": f"不支持的书签操作：{action}（可选 list / add / open / delete）"}

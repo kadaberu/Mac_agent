@@ -363,6 +363,31 @@ class DocumentToolsMixin:
                 result["ocr_pages"] = ocr_pages
         return result
 
+    def _tool_read_document(self, args):
+        """统一文档阅读入口：按扩展名自动分发至 PDF / Word / RTF / PPT / Excel 解析器。"""
+        path = (args.get("path") or "").strip()
+        if not path:
+            return {"error": "文档路径 path 不能为空"}
+        doc_exts = {"pdf", "docx", "doc", "rtf", "pptx", "ppt", "xlsx"}
+        real = self._resolve(path, must_exist=True, exts=doc_exts)
+        if not os.path.isfile(real):
+            return {"error": f"不是文件：{path}"}
+        ext = os.path.splitext(real)[1].lstrip(".").lower()
+        forwarded = dict(args, path=real)
+        if ext == "pdf":
+            return self._read_document(forwarded, "pdf")
+        if ext in ("docx", "doc"):
+            return self._read_document(forwarded, "word")
+        if ext == "rtf":
+            return self._tool_read_rtf(forwarded)
+        if ext in ("pptx", "ppt"):
+            if not forwarded.get("slides") and forwarded.get("pages"):
+                forwarded["slides"] = forwarded["pages"]
+            return self._tool_read_slides(forwarded)
+        if ext == "xlsx":
+            return self._tool_read_excel(forwarded)
+        return {"error": f"不支持的文档格式：.{ext}（支持 pdf / docx / doc / rtf / pptx / ppt / xlsx；纯文本请用 read_file）"}
+
     def _tool_read_pdf(self, args):
         return self._read_document(args, "pdf")
 

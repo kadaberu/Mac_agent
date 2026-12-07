@@ -153,12 +153,9 @@ BLOCKED_APPS = {
 
 EVIDENCE_TOOLS = {
     "lookup_creator", "fetch_web", "search_video", "search_web",
-    "search_creator", "open_url", "open_tab", "open_bookmark",
-    "browser_tabs", "browser_history",
-    "finder_selection", "reveal_in_finder",
-    "apple_notes", "apple_reminders", "apple_calendar", "apple_shortcuts",
-    "open_app", "manage_apps", "window_layout",
-    "mac_system_control", "system_status", "capture_screen",
+    "open_url", "bookmarks", "browser_tabs", "browser_history",
+    "finder", "apple_notes", "apple_reminders", "apple_calendar", "apple_shortcuts",
+    "app_control", "window_layout", "mac_system_control", "system_status", "capture_screen",
 }
 
 # 精细化工具分组：显著降低每轮传给 7B 模型的 tool schema token 数（加速 2~3x）
@@ -167,7 +164,7 @@ CORE_TOOL_NAMES = (
     "read_file", "search_text", "load_tools",
 )
 
-# 按领域划分的按需工具包（供 load_tools 动态懒加载，彻底避免把 40 个工具一次性塞给 7B 模型）
+# 按领域划分的按需工具包（供 load_tools 动态懒加载，绝不一次性把全部工具塞给 7B 模型）
 TOOL_PACKS = {
     "files": [
         "scan_folder", "read_file", "write_file", "move_file", "copy_file",
@@ -175,23 +172,19 @@ TOOL_PACKS = {
         "create_archive", "extract_archive", "backup_folder",
     ],
     "documents": [
-        "read_pdf", "read_word", "read_rtf", "read_slides", "read_excel",
-        "ocr_image", "pdf_tools", "convert_file", "process_image",
+        "read_document", "ocr_image", "pdf_tools", "convert_file", "process_image",
     ],
     "safari": [
-        "browser_tabs", "browser_history", "open_url", "open_tab",
-        "add_bookmark", "list_bookmarks", "open_bookmark", "delete_bookmark",
+        "browser_tabs", "browser_history", "open_url", "bookmarks",
     ],
     "web": ["search_web", "fetch_web", "open_url", "download_file"],
-    "video": ["search_video", "search_creator", "lookup_creator", "fetch_web", "open_url"],
+    "video": ["search_video", "lookup_creator", "fetch_web", "open_url"],
     "system": [
-        "open_app", "close_app", "manage_apps", "window_layout",
-        "mac_system_control", "system_status", "capture_screen",
-        "read_clipboard", "write_clipboard", "remember",
+        "app_control", "window_layout", "mac_system_control", "system_status",
+        "capture_screen", "clipboard", "remember",
     ],
     "apple": [
-        "finder_selection", "reveal_in_finder",
-        "apple_notes", "apple_reminders", "apple_calendar", "apple_shortcuts",
+        "finder", "apple_notes", "apple_reminders", "apple_calendar", "apple_shortcuts",
     ],
 }
 
@@ -199,25 +192,25 @@ TOOL_GROUPS = {
     "file_read": ["scan_folder", "read_file", "search_text"],
     "spotlight": ["spotlight_search", "search_text"],
     "file_write": ["write_file", "move_file", "copy_file", "delete_file", "regex_replace"],
-    "doc_read": ["read_pdf", "read_word", "read_rtf", "read_slides", "read_excel"],
-    "ocr": ["ocr_image", "read_pdf"],
-    "pdf_ops": ["pdf_tools", "read_pdf"],
+    "doc_read": ["read_document"],
+    "ocr": ["ocr_image", "read_document"],
+    "pdf_ops": ["pdf_tools", "read_document"],
     "archive": ["create_archive", "extract_archive"],
     "convert": ["convert_file"],
     "image": ["process_image", "ocr_image"],
     "backup": ["backup_folder"],
-    "clipboard": ["read_clipboard", "write_clipboard"],
+    "clipboard": ["clipboard"],
     "memory": ["remember"],
     "web_search": ["search_web", "fetch_web", "open_url"],
     "download": ["download_file", "fetch_web"],
-    "browser_ctl": ["browser_tabs", "browser_history", "fetch_web", "add_bookmark"],
-    "video": ["search_video", "search_creator", "lookup_creator", "fetch_web", "open_url"],
-    "bookmark": ["add_bookmark", "list_bookmarks", "open_bookmark", "delete_bookmark", "open_tab", "open_url"],
-    "app": ["open_app", "close_app", "manage_apps"],
-    "window": ["window_layout", "manage_apps"],
+    "browser_ctl": ["browser_tabs", "browser_history", "fetch_web", "bookmarks"],
+    "video": ["search_video", "lookup_creator", "fetch_web", "open_url"],
+    "bookmark": ["bookmarks", "open_url"],
+    "app": ["app_control"],
+    "window": ["window_layout", "app_control"],
     "sys_ctl": ["mac_system_control", "system_status"],
     "screenshot": ["capture_screen", "ocr_image"],
-    "finder": ["finder_selection", "reveal_in_finder"],
+    "finder": ["finder"],
     "notes": ["apple_notes"],
     "reminders": ["apple_reminders"],
     "calendar": ["apple_calendar"],
