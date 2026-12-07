@@ -74,10 +74,31 @@ _CITY_TIMEZONES = {
     "vancouver": ("Vancouver", "America/Vancouver"),
     "utc": ("UTC", "UTC"),
     "gmt": ("GMT", "UTC"),
+    "東京": ("東京", "Asia/Tokyo"),
+    "大阪": ("大阪", "Asia/Tokyo"),
+    "京都": ("京都", "Asia/Tokyo"),
+    "札幌": ("札幌", "Asia/Tokyo"),
+    "福岡": ("福岡", "Asia/Tokyo"),
+    "名古屋": ("名古屋", "Asia/Tokyo"),
+    "横浜": ("横浜", "Asia/Tokyo"),
+    "ニューヨーク": ("ニューヨーク", "America/New_York"),
+    "ロンドン": ("ロンドン", "Europe/London"),
+    "パリ": ("パリ", "Europe/Paris"),
+    "ベルリン": ("ベルリン", "Europe/Berlin"),
+    "ソウル": ("ソウル", "Asia/Seoul"),
+    "シンガポール": ("シンガポール", "Asia/Singapore"),
+    "シドニー": ("シドニー", "Australia/Sydney"),
+    "ロサンゼルス": ("ロサンゼルス", "America/Los_Angeles"),
+    "サンフランシスコ": ("サンフランシスコ", "America/Los_Angeles"),
+    "シアトル": ("シアトル", "America/Los_Angeles"),
+    "バンクーバー": ("バンクーバー", "America/Vancouver"),
+    "トロント": ("トロント", "America/Toronto"),
+    "ドバイ": ("ドバイ", "Asia/Dubai"),
 }
 
 _TIME_QUERY_RE = re.compile(
-    r"几点|当地时间|现在时间|世界时间|时差|\b(?:current\s+time|time\s+in|what\s+time)\b",
+    r"几点|当地时间|现在时间|世界时间|时差|今何時|何時|現在時刻|現地時間|時差|"
+    r"\b(?:current\s+time|time\s+in|what\s+time)\b",
     re.I,
 )
 
@@ -100,28 +121,28 @@ def _try_world_time(query):
 # ---------- 2. Real-Time Currency Conversion (open.er-api.com) ----------
 
 _CURRENCY_ALIASES = {
-    "人民币": "CNY", "rmb": "CNY", "cny": "CNY", "元人民币": "CNY",
-    "美元": "USD", "美金": "USD", "美刀": "USD", "usd": "USD",
-    "港币": "HKD", "港元": "HKD", "hkd": "HKD",
-    "新加坡元": "SGD", "新币": "SGD", "新元": "SGD", "坡币": "SGD", "sgd": "SGD",
-    "日元": "JPY", "日币": "JPY", "jpy": "JPY",
-    "欧元": "EUR", "eur": "EUR",
-    "英镑": "GBP", "gbp": "GBP",
-    "新台币": "TWD", "台币": "TWD", "twd": "TWD",
-    "韩元": "KRW", "韩币": "KRW", "krw": "KRW",
-    "澳元": "AUD", "澳币": "AUD", "aud": "AUD",
-    "加元": "CAD", "加币": "CAD", "cad": "CAD",
-    "瑞士法郎": "CHF", "瑞郎": "CHF", "chf": "CHF",
-    "新西兰元": "NZD", "纽币": "NZD", "nzd": "NZD",
-    "泰铢": "THB", "thb": "THB",
-    "马来西亚林吉特": "MYR", "林吉特": "MYR", "马币": "MYR", "myr": "MYR",
+    "人民币": "CNY", "rmb": "CNY", "cny": "CNY", "元人民币": "CNY", "人民元": "CNY",
+    "美元": "USD", "美金": "USD", "美刀": "USD", "usd": "USD", "米ドル": "USD", "ドル": "USD",
+    "港币": "HKD", "港元": "HKD", "hkd": "HKD", "香港ドル": "HKD",
+    "新加坡元": "SGD", "新币": "SGD", "新元": "SGD", "坡币": "SGD", "sgd": "SGD", "シンガポールドル": "SGD",
+    "日元": "JPY", "日币": "JPY", "jpy": "JPY", "日本円": "JPY", "円": "JPY",
+    "欧元": "EUR", "eur": "EUR", "ユーロ": "EUR",
+    "英镑": "GBP", "gbp": "GBP", "英ポンド": "GBP", "ポンド": "GBP",
+    "新台币": "TWD", "台币": "TWD", "twd": "TWD", "台湾ドル": "TWD",
+    "韩元": "KRW", "韩币": "KRW", "krw": "KRW", "韓国ウォン": "KRW", "ウォン": "KRW",
+    "澳元": "AUD", "澳币": "AUD", "aud": "AUD", "豪ドル": "AUD", "オーストラリアドル": "AUD",
+    "加元": "CAD", "加币": "CAD", "cad": "CAD", "カナダドル": "CAD",
+    "瑞士法郎": "CHF", "瑞郎": "CHF", "chf": "CHF", "スイスフラン": "CHF",
+    "新西兰元": "NZD", "纽币": "NZD", "nzd": "NZD", "ニュージーランドドル": "NZD",
+    "泰铢": "THB", "thb": "THB", "タイバーツ": "THB", "バーツ": "THB",
+    "马来西亚林吉特": "MYR", "林吉特": "MYR", "马币": "MYR", "myr": "MYR", "リンギット": "MYR",
     "澳门元": "MOP", "澳门币": "MOP", "mop": "MOP",
-    "越南盾": "VND", "vnd": "VND",
-    "印度卢比": "INR", "卢比": "INR", "inr": "INR",
-    "卢布": "RUB", "俄罗斯卢布": "RUB", "rub": "RUB",
-    "迪拉姆": "AED", "aed": "AED",
-    "菲律宾比索": "PHP", "比索": "PHP", "php": "PHP",
-    "印尼盾": "IDR", "idr": "IDR",
+    "越南盾": "VND", "vnd": "VND", "ベトナムドン": "VND",
+    "印度卢比": "INR", "卢比": "INR", "inr": "INR", "インドルピー": "INR",
+    "卢布": "RUB", "俄罗斯卢布": "RUB", "rub": "RUB", "ルーブル": "RUB",
+    "迪拉姆": "AED", "aed": "AED", "ディルハム": "AED",
+    "菲律宾比索": "PHP", "比索": "PHP", "php": "PHP", "ペソ": "PHP",
+    "印尼盾": "IDR", "idr": "IDR", "ルピア": "IDR",
 }
 
 _CURRENCY_LABELS = {
@@ -140,7 +161,12 @@ _CUR_TOKEN_RE = re.compile(
     ),
     re.I,
 )
-_FX_HINT_RE = re.compile(r"汇率|兑换|换算|折合|等于|能换|可换|换|兑|\b(?:to|in|rate|exchange|convert)\b", re.I)
+_FX_HINT_RE = re.compile(
+    r"汇率|兑换|换算|折合|等于|能换|可换|换|兑|為替|レート|換算|両替|いくら|何円|"
+    r"\b(?:to|in|rate|exchange|convert)\b",
+    re.I,
+)
+_JA_SCRIPT_RE = re.compile(r"[\u3040-\u30ff]|為替|円|株価|天気|今何時")
 
 
 def _try_currency(query, fetch_fn):
@@ -150,11 +176,14 @@ def _try_currency(query, fetch_fn):
         code = _CURRENCY_ALIASES.get(m.group(0).lower())
         if code and code not in codes:
             codes.append(code)
-    if len(codes) < 2 and not (len(codes) == 1 and re.search(r"汇率|exchange\s+rate", query, re.I)):
+    if len(codes) < 2 and not (len(codes) == 1 and re.search(r"汇率|為替|レート|exchange\s+rate", query, re.I)):
         return None
     if len(codes) == 1:
         src = codes[0]
-        dst = "CNY" if src != "CNY" else "USD"
+        if _JA_SCRIPT_RE.search(query):
+            dst = "JPY" if src != "JPY" else "USD"
+        else:
+            dst = "CNY" if src != "CNY" else "USD"
     else:
         if not _FX_HINT_RE.search(query) and not re.search(r"\d", query):
             return None
@@ -163,9 +192,9 @@ def _try_currency(query, fetch_fn):
     # Extract amount preceding first currency token (or anywhere in query)
     amount = 1.0
     first_pos = matches[0].start()
-    num_before = re.findall(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万|千|亿)?", query[:first_pos])
+    num_before = re.findall(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万|千|亿|億)?", query[:first_pos])
     if not num_before:
-        num_before = re.findall(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万|千|亿)?", query)
+        num_before = re.findall(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万|千|亿|億)?", query)
     if num_before:
         raw_num, unit = num_before[-1]
         try:
@@ -174,7 +203,7 @@ def _try_currency(query, fetch_fn):
                 amount *= 1_000
             elif unit == "万":
                 amount *= 10_000
-            elif unit == "亿":
+            elif unit in ("亿", "億"):
                 amount *= 100_000_000
         except ValueError:
             amount = 1.0
@@ -203,8 +232,16 @@ def _try_currency(query, fetch_fn):
 
 # ---------- 3. Precious Metals: Gold & Silver (api.gold-api.com) ----------
 
-_GOLD_RE = re.compile(r"金价|黄金价格|黄金行情|国际金价|现货黄金|今日黄金|黄金多少钱|\b(?:gold\s+price|xau(?:usd)?)\b", re.I)
-_SILVER_RE = re.compile(r"银价|白银价格|白银行情|现货白银|白银多少钱|\b(?:silver\s+price|xag(?:usd)?)\b", re.I)
+_GOLD_RE = re.compile(
+    r"金价|黄金价格|黄金行情|国际金价|现货黄金|今日黄金|黄金多少钱|"
+    r"金価格|金相場|ゴールド価格|ゴールド相場|今日の金|\b(?:gold\s+price|xau(?:usd)?)\b",
+    re.I,
+)
+_SILVER_RE = re.compile(
+    r"银价|白银价格|白银行情|现货白银|白银多少钱|"
+    r"銀価格|銀相場|シルバー価格|\b(?:silver\s+price|xag(?:usd)?)\b",
+    re.I,
+)
 
 
 def _try_precious_metal(query, fetch_fn):
@@ -222,20 +259,26 @@ def _try_precious_metal(query, fetch_fn):
         price_oz = float(data["price"])
     except Exception:
         return None
-    # Convert USD/troy oz (31.1035 g) to CNY/g using live USD/CNY rate
-    cny_part = ""
+    # Convert USD/troy oz (31.1035 g) to CNY/g (and JPY/g for Japanese queries)
+    local_part = ""
     fx_raw = fetch_fn("https://open.er-api.com/v6/latest/USD", timeout=6)
     if fx_raw:
         try:
-            usd_cny = float((json.loads(fx_raw).get("rates") or {}).get("CNY") or 0)
+            rates = json.loads(fx_raw).get("rates") or {}
+            usd_cny = float(rates.get("CNY") or 0)
+            usd_jpy = float(rates.get("JPY") or 0)
+            parts = []
             if usd_cny > 0:
-                cny_per_g = price_oz * usd_cny / 31.1034768
-                cny_part = f"（约合 ¥{cny_per_g:.2f} 元/克，按 1 USD = {usd_cny:.4f} CNY 折算）"
+                parts.append(f"¥{price_oz * usd_cny / 31.1034768:.2f} 元/克")
+            if _JA_SCRIPT_RE.search(query) and usd_jpy > 0:
+                parts.append(f"¥{price_oz * usd_jpy / 31.1034768:,.0f} 円/g")
+            if parts:
+                local_part = f"（约合 {' / '.join(parts)}）"
         except Exception:
             pass
     updated = data.get("updatedAt") or ""
     return (
-        f"实时贵金属行情：{cn_name}当前价格 ${price_oz:,.2f} 美元/盎司{cny_part}"
+        f"实时贵金属行情：{cn_name}当前价格 ${price_oz:,.2f} 美元/盎司{local_part}"
         + (f"（更新时间：{updated}，来源：gold-api.com）" if updated else "（来源：gold-api.com）")
     )
 
@@ -245,18 +288,23 @@ def _try_precious_metal(query, fetch_fn):
 _CRYPTO_MAP = {
     "比特币": ("bitcoin", "BTC", "BTCUSDT"),
     "大饼": ("bitcoin", "BTC", "BTCUSDT"),
+    "ビットコイン": ("bitcoin", "BTC", "BTCUSDT"),
     "btc": ("bitcoin", "BTC", "BTCUSDT"),
     "bitcoin": ("bitcoin", "BTC", "BTCUSDT"),
     "以太坊": ("ethereum", "ETH", "ETHUSDT"),
     "以太币": ("ethereum", "ETH", "ETHUSDT"),
+    "イーサリアム": ("ethereum", "ETH", "ETHUSDT"),
     "eth": ("ethereum", "ETH", "ETHUSDT"),
     "ethereum": ("ethereum", "ETH", "ETHUSDT"),
     "solana": ("solana", "SOL", "SOLUSDT"),
+    "ソラナ": ("solana", "SOL", "SOLUSDT"),
     "sol": ("solana", "SOL", "SOLUSDT"),
     "狗狗币": ("dogecoin", "DOGE", "DOGEUSDT"),
+    "ドージコイン": ("dogecoin", "DOGE", "DOGEUSDT"),
     "doge": ("dogecoin", "DOGE", "DOGEUSDT"),
     "dogecoin": ("dogecoin", "DOGE", "DOGEUSDT"),
     "瑞波币": ("ripple", "XRP", "XRPUSDT"),
+    "リップル": ("ripple", "XRP", "XRPUSDT"),
     "xrp": ("ripple", "XRP", "XRPUSDT"),
     "币安币": ("binancecoin", "BNB", "BNBUSDT"),
     "bnb": ("binancecoin", "BNB", "BNBUSDT"),
@@ -264,9 +312,11 @@ _CRYPTO_MAP = {
     "sui": ("sui", "SUI", "SUIUSDT"),
     "ada": ("cardano", "ADA", "ADAUSDT"),
     "莱特币": ("litecoin", "LTC", "LTCUSDT"),
+    "ライトコイン": ("litecoin", "LTC", "LTCUSDT"),
     "ltc": ("litecoin", "LTC", "LTCUSDT"),
     "usdt": ("tether", "USDT", ""),
     "泰达币": ("tether", "USDT", ""),
+    "テザー": ("tether", "USDT", ""),
 }
 
 _CRYPTO_TOKEN_RE = re.compile(
@@ -276,7 +326,12 @@ _CRYPTO_TOKEN_RE = re.compile(
     ),
     re.I,
 )
-_PRICE_HINT_RE = re.compile(r"价格|多少|行情|走势|币价|今天|现在|最新|美元|人民币|\b(?:price|usd|value|worth|now|today)\b", re.I)
+_PRICE_HINT_RE = re.compile(
+    r"价格|多少|行情|走势|币价|今天|现在|最新|美元|人民币|"
+    r"価格|いくら|相場|現在|今日|最新|円|ドル|仮想通貨|暗号資産|"
+    r"\b(?:price|usd|jpy|value|worth|now|today)\b",
+    re.I,
+)
 
 
 def _try_crypto(query, fetch_fn):
@@ -288,7 +343,7 @@ def _try_crypto(query, fetch_fn):
     cg_id, ticker, binance_sym = _CRYPTO_MAP[m.group(0).lower()]
 
     raw = fetch_fn(
-        f"https://api.coingecko.com/api/v3/simple/price?ids={cg_id}&vs_currencies=usd,cny&include_24hr_change=true",
+        f"https://api.coingecko.com/api/v3/simple/price?ids={cg_id}&vs_currencies=usd,cny,jpy&include_24hr_change=true",
         timeout=8,
     )
     if raw:
@@ -296,11 +351,17 @@ def _try_crypto(query, fetch_fn):
             info = (json.loads(raw) or {}).get(cg_id) or {}
             usd = info.get("usd")
             cny = info.get("cny")
+            jpy = info.get("jpy")
             chg = info.get("usd_24h_change")
             if isinstance(usd, (int, float)):
                 chg_str = f"，24h 涨跌 {chg:+.2f}%" if isinstance(chg, (int, float)) else ""
-                cny_str = f"（约 ¥{cny:,.2f} 人民币）" if isinstance(cny, (int, float)) else ""
-                return f"实时加密货币行情：{ticker} 当前价格 ${usd:,.2f} USD{cny_str}{chg_str}（来源：CoinGecko）"
+                extras = []
+                if isinstance(cny, (int, float)):
+                    extras.append(f"¥{cny:,.2f} CNY")
+                if isinstance(jpy, (int, float)):
+                    extras.append(f"¥{jpy:,.0f} JPY")
+                ext_str = f"（约 {' / '.join(extras)}）" if extras else ""
+                return f"实时加密货币行情：{ticker} 当前价格 ${usd:,.2f} USD{ext_str}{chg_str}（来源：CoinGecko）"
         except Exception:
             pass
 
@@ -348,15 +409,27 @@ _KNOWN_QUOTES = {
     "美团": "hk03690", "小米": "hk01810", "网易": "hk09999", "比亚迪": "sz002594",
     "茅台": "sh600519", "贵州茅台": "sh600519", "宁德时代": "sz300750", "中国平安": "sh601318",
     "招商银行": "sh600036", "工商银行": "sh601398", "五粮液": "sz000858", "中芯国际": "sh688981",
+    # Japanese company/index aliases
+    "トヨタ": "usTM", "トヨタ自動車": "usTM", "toyota": "usTM",
+    "ソニー": "usSONY", "sony": "usSONY",
+    "ホンダ": "usHMC", "honda": "usHMC",
+    "アップル": "usAAPL", "エヌビディア": "usNVDA", "テスラ": "usTSLA",
+    "マイクロソフト": "usMSFT", "グーグル": "usGOOGL", "アマゾン": "usAMZN",
+    "メタ": "usMETA", "ネットフリックス": "usNFLX", "インテル": "usINTC",
+    "テンセント": "hk00700", "アリババ": "hk09988",
+    "ナスダック": "usIXIC", "ダウ": "usDJI", "ダウ平均": "usDJI",
+    "ハンセン指数": "hkHSI", "上海総合": "sh000001", "上海総合指数": "sh000001",
 }
 
 _STOCK_HINT_RE = re.compile(
     r"股价|股票|行情|涨跌|市值|收盘|开盘|指数|大盘|油价|原油|a股|港股|美股|"
+    r"株価|株式|相場|終値|始値|時価総額|米国株|日本株|"
     r"\b(?:stock|share\s+price|ticker|quote|market\s+cap|index|nasdaq|sp500|s&p)\b",
     re.I,
 )
 _INDEX_NAMES_RE = re.compile(
-    r"上证指数|深证成指|创业板指|沪深300|科创50|恒生指数|恒生科技|纳斯达克|纳指|道琼斯|标普500|s&p\s*500|nasdaq|dow\s+jones",
+    r"上证指数|深证成指|创业板指|沪深300|科创50|恒生指数|恒生科技|纳斯达克|纳指|道琼斯|标普500|"
+    r"ナスダック|ダウ平均|ハンセン指数|上海総合|s&p\s*500|nasdaq|dow\s+jones",
     re.I,
 )
 
@@ -468,7 +541,10 @@ def _try_stock_or_index(query, fetch_fn):
 
 # ---------- 6. Real-Time Global Weather (wttr.in) ----------
 
-_WEATHER_RE = re.compile(r"天气|气温|温度|几度|下雨|降雪|预报|weather|forecast|temperature", re.I)
+_WEATHER_RE = re.compile(
+    r"天气|气温|温度|几度|下雨|降雪|预报|天気|気温|降水確率|何度|予報|weather|forecast|temperature",
+    re.I,
+)
 
 
 def _extract_weather_city(query):
@@ -477,12 +553,14 @@ def _extract_weather_city(query):
         r"查一下|查查|查询|看看|告诉我|请问|帮我|"
         r"怎么样|如何|好不好|冷不冷|热不热|会下雨吗|下雨吗|多少度|几度|"
         r"天气预报|天气状况|天气情况|天气|气温|温度|预报|的|掉|吗|呢|啊|呀|"
+        r"天気予報|天気状況|天気|気温|最高気温|最低気温|降水確率|何度|"
+        r"現在|今の|今|今日|明日|明後日|教えて|調べて|ください|ですか|ますか|どう|は|の|について|"
         r"\b(?:what'?s?|is|the|current|today'?s?|tomorrow'?s?|now|weather|forecast|temperature|in|for|at|like|how)\b",
         " ",
         query,
         flags=re.I,
     )
-    city = re.sub(r"[?？!！,，。:：\-_/]+", " ", city).strip()
+    city = re.sub(r"[?？!！,，。、:：\-_/]+", " ", city).strip()
     city = re.sub(r"\s+", " ", city)
     return city if 1 <= len(city) <= 32 else ""
 
@@ -493,7 +571,9 @@ def _try_weather(query, fetch_fn):
     city = _extract_weather_city(query)
     if not city:
         return None
-    url = f"https://wttr.in/{urllib.parse.quote(city)}?format=j1&lang=zh"
+    is_ja = bool(_JA_SCRIPT_RE.search(query))
+    lang_param = "ja" if is_ja else "zh"
+    url = f"https://wttr.in/{urllib.parse.quote(city)}?format=j1&lang={lang_param}"
     raw = fetch_fn(url, timeout=8)
     if not raw:
         return None
@@ -506,7 +586,7 @@ def _try_weather(query, fetch_fn):
         feels = cc.get("FeelsLikeC", temp)
         hum = cc.get("humidity", "")
         wind = cc.get("windspeedKmph", "")
-        desc_list = cc.get("lang_zh") or cc.get("weatherDesc") or [{}]
+        desc_list = (cc.get(f"lang_{lang_param}") or cc.get("lang_zh") or cc.get("weatherDesc") or [{}])
         desc = (desc_list[0].get("value") or "").strip() if desc_list else ""
         area_info = (data.get("nearest_area") or [{}])[0]
         area = ((area_info.get("areaName") or [{}])[0].get("value") or "").strip()

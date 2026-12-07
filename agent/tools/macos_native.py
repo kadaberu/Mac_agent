@@ -363,7 +363,7 @@ func recognizeText(cgImage: CGImage) throws -> String {
     }
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = true
-    request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+    request.recognitionLanguages = ["zh-Hans", "zh-Hant", "ja-JP", "en-US"]
     let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
     try handler.perform([request])
     if let err = reqError {

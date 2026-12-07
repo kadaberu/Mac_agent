@@ -588,8 +588,12 @@ class WebSearchMixin:
         q_clean = re.sub(r"\bsite:\S+", " ", query or "", flags=re.I)
         stop_en = {"to", "in", "of", "on", "at", "for", "the", "and", "or", "is", "are", "vs", "by", "from", "how", "what"}
         tokens = [w.lower() for w in re.findall(r"[a-zA-Z]{2,}", q_clean) if w.lower() not in stop_en]
+        stop_ja = {"教えて", "調べて", "いくら", "ですか", "ますか", "について", "ください"}
+        for kw in re.findall(r"[\u3040-\u30ff]{2,}", q_clean):
+            if kw not in stop_ja:
+                tokens.append(kw)
         cjk_chunks = re.findall(r"[\u4e00-\u9fff]{2,}", q_clean)
-        stop_zh = {"现在", "今天", "今日", "可以", "多少", "怎么", "什么", "一下", "查询", "请问", "帮我", "当前", "目前"}
+        stop_zh = {"现在", "今天", "今日", "可以", "多少", "怎么", "什么", "一下", "查询", "请问", "帮我", "当前", "目前", "現在"}
         for chunk in cjk_chunks:
             for i in range(len(chunk) - 1):
                 bg = chunk[i:i + 2]
@@ -607,7 +611,12 @@ class WebSearchMixin:
         if use_cn:
             url = "https://cn.bing.com/search?q=" + urllib.parse.quote(query)
         else:
-            mkt = "zh-CN" if re.search(r"[\u4e00-\u9fff]", query) else "en-US"
+            if re.search(r"[\u3040-\u30ff]", query):
+                mkt = "ja-JP"
+            elif re.search(r"[\u4e00-\u9fff]", query):
+                mkt = "zh-CN"
+            else:
+                mkt = "en-US"
             url = f"https://www.bing.com/search?q={urllib.parse.quote(query)}&mkt={mkt}&setlang={mkt}"
         bing_ez = {"day": "ez1", "week": "ez2", "month": "ez3"}.get(freshness)
         if bing_ez:

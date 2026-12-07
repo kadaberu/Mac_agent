@@ -13,6 +13,7 @@ def _env(suffix, default):
 
 
 DEFAULT_MODEL = _env("MODEL", "qwen2.5:7b-instruct-q4_K_M")
+DEFAULT_LANG = _env("LANG", "auto")
 OLLAMA_URL = _env("OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_KEEP_ALIVE = _env("KEEP_ALIVE", "15m")
 MAC_AGENT_PROXY = _env("PROXY", "")
@@ -51,6 +52,12 @@ USER_FOLDER_NAMES = {
     "文档": "Documents",
     "图片": "Pictures",
     "影片": "Movies",
+    "デスクトップ": "Desktop",
+    "ダウンロード": "Downloads",
+    "書類": "Documents",
+    "ドキュメント": "Documents",
+    "ピクチャ": "Pictures",
+    "ムービー": "Movies",
 }
 
 CONVERT_EXTS = {
@@ -103,6 +110,18 @@ COMMON_SITES = {
     "ins": "https://www.instagram.com",
     "reddit": "https://www.reddit.com",
     "steam": "https://store.steampowered.com",
+    "ヤフー": "https://www.yahoo.co.jp",
+    "yahoo japan": "https://www.yahoo.co.jp",
+    "ニコニコ": "https://www.nicovideo.jp",
+    "ニコニコ動画": "https://www.nicovideo.jp",
+    "アマゾン": "https://www.amazon.co.jp",
+    "楽天": "https://www.rakuten.co.jp",
+    "ピクシブ": "https://www.pixiv.net",
+    "ウィキペディア": "https://ja.wikipedia.org",
+    "ユーチューブ": "https://www.youtube.com",
+    "ツイッター": "https://x.com",
+    "ギットハブ": "https://github.com",
+    "グーグル": "https://www.google.com",
 }
 
 SITE_NAMES = {k.casefold() for k in COMMON_SITES}
@@ -146,7 +165,11 @@ TOOL_INTENT_RE = re.compile(
     r"scan|read|write|create|move|copy|delete|search|find|open|close|quit|launch|visit|convert|backup|archive|"
     r"weather|forecast|news|stock|price|exchange\s+rate|currency|crypto|bitcoin|ethereum|gold|silver|nasdaq|time\s+in|latest|download|"
     r"regex|regexp|replace|match|merge|split|extract|slide|excel|spreadsheet|bookmark|clipboard|remember|rename|"
-    r"tabs?|history|safari|current\s+(?:tab|page)|file|folder|directory|script|fetch|lookup|website|url|link",
+    r"tabs?|history|safari|current\s+(?:tab|page)|file|folder|directory|script|fetch|lookup|website|url|link|"
+    r"スキャン|読み込|読んで|閲覧|作成|新規|書き込|保存|移動|コピー|削除|整理|圧縮|展開|解凍|変換|バックアップ|"
+    r"結合|分割|抽出|文字認識|正規表現|置換|一括|リネーム|タグ|タブ|閲覧履歴|履歴|ブックマーク|クリップボード|覚え|記憶|"
+    r"天気|気温|予報|ニュース|為替|両替|換算|レート|株価|株式|日経|ダウ|ナスダック|金価格|銀価格|ビットコイン|イーサリアム|仮想通貨|暗号資産|今何時|何時|現在時刻|現地時間|時差|"
+    r"検索|調べ|探して|開いて|開く|閉じて|閉じる|終了|起動|ダウンロード|デスクトップ|書類|ドキュメント|ピクチャ|ムービー|ファイル|フォルダ|ディレクトリ|サイト|ページ|動画|チャンネル|アプリ",
     re.I,
 )
 
@@ -200,61 +223,69 @@ TOOL_GROUPS = {
 TOOL_GROUP_RE = {
     "file_read": re.compile(
         r"扫描|读取|阅读|查看|找一下|找个|找一个|查找|搜索|搜|正则|匹配|文件|目录|文件夹|脚本|代码|桌面|下载|文档|"
+        r"スキャン|読み込|読んで|ファイル|フォルダ|ディレクトリ|デスクトップ|ダウンロード|書類|ドキュメント|正規表現|"
         r"\.(?:txt|md|py|sh|js|ts|json|csv|yaml|yml|log|conf|c|cpp|h|rs)\b|scan|read|find|file|folder|script|regex|regexp",
         re.I,
     ),
     "spotlight": re.compile(
         r"spotlight|mdfind|全盘|电脑里|本机|mac上|上周|最近.{0,6}(?:改|修改|编辑|新建|文件|pdf|ppt|文档)|"
+        r"スポットライト|Mac全体|最近.{0,6}(?:更新|変更|編集|作成)|"
         r"天内|昨天.{0,6}文件|recent\s+(?:files?|pdfs?|docs?)|search\s+(?:mac|disk|spotlight)",
         re.I,
     ),
     "file_write": re.compile(
         r"创建|新建|写入|保存|修改|替换|批量|移动|移到|重命名|改名|复制|拷贝|删除|移除|整理|归档|"
+        r"作成|新規|書き込|保存|変更|置換|一括|移動|リネーム|名前変更|コピー|削除|整理|"
         r"write|create|move|copy|delete|rename|replace",
         re.I,
     ),
     "doc_read": re.compile(
-        r"pdf|word|docx|doc|rtf|ppt|pptx|excel|xlsx|课件|幻灯片|表格|合同|报告|简历|slide|spreadsheet",
+        r"pdf|word|docx|doc|rtf|ppt|pptx|excel|xlsx|课件|幻灯片|表格|合同|报告|简历|スライド|資料|表計算|slide|spreadsheet",
         re.I,
     ),
     "ocr": re.compile(
-        r"ocr|识别.{0,6}(?:文字|字|文本)|提取.{0,6}文字|扫描件|扫描版|截图.{0,6}文字|图片.{0,6}文字|recognize\s+text",
+        r"ocr|识别.{0,6}(?:文字|字|文本)|提取.{0,6}文字|扫描件|扫描版|截图.{0,6}文字|图片.{0,6}文字|"
+        r"文字認識|テキスト抽出|画像.{0,6}文字|スクショ.{0,6}文字|スキャン|recognize\s+text",
         re.I,
     ),
     "pdf_ops": re.compile(
         r"合并.{0,8}pdf|拆分.{0,8}pdf|提取.{0,6}页|合成.{0,6}pdf|图片.{0,6}pdf|pdf.{0,6}(?:合并|拆分|几页|页数|信息)|"
+        r"pdf.{0,8}(?:結合|分割|抽出|ページ数|情報)|(?:結合|分割).{0,6}pdf|"
         r"merge\s+pdf|split\s+pdf|extract\s+pages?|images?_to_pdf|pdf\s+info",
         re.I,
     ),
-    "archive": re.compile(r"打包|压缩|解压|归档|archive|zip", re.I),
-    "convert": re.compile(r"转换|转化|转成|转为|导出.{0,6}pdf|convert", re.I),
-    "image": re.compile(r"图片|照片|截图|缩小|缩放|resize|sips|jpg|jpeg|png|heic|webp|tiff", re.I),
-    "backup": re.compile(r"备份|backup", re.I),
-    "clipboard": re.compile(r"剪贴板|粘贴板|clipboard", re.I),
-    "memory": re.compile(r"记住|记一下|偏好|以后记得|remember", re.I),
+    "archive": re.compile(r"打包|压缩|解压|归档|圧縮|展開|解凍|アーカイブ|archive|zip", re.I),
+    "convert": re.compile(r"转换|转化|转成|转为|导出.{0,6}pdf|変換|書き出し|convert", re.I),
+    "image": re.compile(r"图片|照片|截图|缩小|缩放|画像|写真|スクショ|リサイズ|縮小|resize|sips|jpg|jpeg|png|heic|webp|tiff", re.I),
+    "backup": re.compile(r"备份|バックアップ|backup", re.I),
+    "clipboard": re.compile(r"剪贴板|粘贴板|クリップボード|clipboard", re.I),
+    "memory": re.compile(r"记住|记一下|偏好|以后记得|覚えて|記憶して|メモして|remember", re.I),
     "web_search": re.compile(
         r"网页|网站|官网|浏览器|上网|联网|检索|搜索|搜一下|搜|查一下|查查|查询|访问|脚本|找一下|找个|找一个|"
         r"天气|气温|几度|预报|下雨|台风|空气质量|新闻|热搜|头条|汇率|兑换|换算|货币|港币|美元|日元|欧元|英镑|股价|股票|金价|黄金|银价|白银|油价|原油|比特币|以太坊|加密货币|大盘|指数|纳斯达克|纳指|标普|恒生|上证|现在几点|几点了|当地时间|世界时间|时差|比分|赛程|最新|"
+        r"検索|調べ|探して|開いて|開く|サイト|ウェブ|ページ|天気|気温|予報|ニュース|為替|両替|換算|レート|株価|株式|日経|ダウ|ナスダック|金価格|銀価格|ビットコイン|イーサリアム|仮想通貨|暗号資産|今何時|何時|現在時刻|現地時間|時差|ヤフー|アマゾン|楽天|ウィキペディア|グーグル|ギットハブ|"
         r"网址|链接|打开|百度|必应|谷歌|知乎|微博|抖音|淘宝|京东|github|google|bing|baidu|duckduckgo|brave|"
         r"zhihu|weibo|pixiv|twitter|reddit|deepseek|chatgpt|steam|"
-        r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai)\b|"
+        r"https?://|www\.|\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai|jp)\b|"
         r"search|open|fetch|website|url|link|weather|forecast|news|stock|price|currency|crypto|bitcoin|ethereum|gold|silver|nasdaq|time\s+in|latest",
         re.I,
     ),
-    "download": re.compile(r"下载|下到本地|保存到桌面|保存到下载|download", re.I),
+    "download": re.compile(r"下载|下到本地|保存到桌面|保存到下载|ダウンロード|download", re.I),
     "browser_ctl": re.compile(
         r"标签页|当前页|当前网页|正在看.{0,6}(?:网页|页面)|浏览历史|访问历史|历史记录|昨天看过|之前看过|"
         r"重复.{0,4}标签|切到.{0,6}标签|切换.{0,6}标签|关掉.{0,6}标签|关闭.{0,6}标签|"
+        r"タブ|現在の(?:タブ|ページ)|今の(?:タブ|ページ)|開いている(?:タブ|ページ)|閲覧履歴|履歴|重複.{0,4}タブ|"
         r"current\s+(?:tab|page)|active\s+tab|browser\s+history|safari\s+history|duplicate\s+tabs?|\btabs?\b",
         re.I,
     ),
     "video": re.compile(
-        r"视频|播放|频道|博主|UP主|主页|首页|空间|油管|b站|哔哩哔哩|youtube|bilibili|lookup|video|channel",
+        r"视频|播放|频道|博主|UP主|主页|首页|空间|油管|b站|哔哩哔哩|動画|再生|チャンネル|ユーチューブ|ニコニコ|youtube|bilibili|lookup|video|channel",
         re.I,
     ),
-    "bookmark": re.compile(r"收藏|书签|新标签|标签页|bookmark|tab", re.I),
+    "bookmark": re.compile(r"收藏|书签|新标签|标签页|ブックマーク|お気に入り|タブ|bookmark|tab", re.I),
     "app": re.compile(
-        r"应用|软件|程序|关闭|退出|打开|Safari|Chrome|微信|WeChat|VSCode|网易云|Photoshop|QQ|Outlook|Word|Excel|PPT|app",
+        r"应用|软件|程序|关闭|退出|打开|アプリ|起動|終了|閉じて|開いて|サファリ|メモ|ターミナル|ファインダー|クローム|ライン|"
+        r"Safari|Chrome|微信|WeChat|VSCode|网易云|Photoshop|QQ|Outlook|Word|Excel|PPT|app",
         re.I,
     ),
 }
@@ -288,6 +319,15 @@ APP_ALIASES = {
     "quark": "Quark",
     "ollama": "Ollama",
     "safari": "Safari",
+    "サファリ": "Safari",
+    "クローム": "Google Chrome",
+    "ターミナル": "Terminal",
+    "ファインダー": "Finder",
+    "メモ": "Notes",
+    "メール": "Mail",
+    "ミュージック": "Music",
+    "ライン": "LINE",
+    "line": "LINE",
 }
 
 SEARCH_URLS = {

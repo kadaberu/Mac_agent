@@ -29,6 +29,7 @@ from .config import (  # noqa: E402
     AUDIT_LOG,
     BOOKMARKS_FILE,
     COMMON_SITES,
+    DEFAULT_LANG,
     DEFAULT_MODEL,
     HISTORY_FILE,
     MEMORY_FILE,
@@ -40,6 +41,7 @@ from .config import (  # noqa: E402
     TRASH_DEFAULT,
 )
 from .core import Agent, main  # noqa: E402
+from .i18n import detect_lang, normalize_lang  # noqa: E402
 from .schemas import TOOLS  # noqa: E402
 
 __all__ = [
@@ -51,6 +53,7 @@ __all__ = [
     "TOOL_GROUPS",
     "TOOL_GROUP_RE",
     "TOOL_INTENT_RE",
+    "DEFAULT_LANG",
     "DEFAULT_MODEL",
     "OLLAMA_URL",
     "AUDIT_LOG",
@@ -58,4 +61,6 @@ __all__ = [
     "BOOKMARKS_FILE",
     "HISTORY_FILE",
     "TRASH_DEFAULT",
+    "detect_lang",
+    "normalize_lang",
 ]

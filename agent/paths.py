@@ -7,6 +7,7 @@ import shutil
 import sys
 
 from .config import AUDIT_LOG, USER_FOLDER_NAMES
+from .i18n import t
 
 
 class PathMixin:
@@ -90,12 +91,13 @@ class PathMixin:
         return real
 
     def _ask(self, steps):
-        print("\nPlan:")
+        lang = getattr(self, "active_lang", "en")
+        print(t("plan_header", lang))
         for step in steps:
             print(f"  - {step}")
-        print("(All operations are audited)")
-        answer = input("Confirm? [y/N] ").strip().lower()
-        return answer in ("y", "yes")
+        print(t("plan_audited", lang))
+        answer = input(t("plan_confirm", lang)).strip().lower()
+        return answer in ("y", "yes", "はい")
 
     def _audit(self, tool, args, result, confirmed, undo=None):
         try:

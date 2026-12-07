@@ -1059,6 +1059,101 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertIn("watch?v=rfscVS0vtbw", res["opened"]["url"])
         mock_open.assert_called_once()
 
+    def test_japanese_language_detection_fast_path_folders_and_slash_lang(self):
+        # 1) Trilingual language detection
+        self.assertEqual(ag.detect_lang("東京の今の天気は？"), "ja")
+        self.assertEqual(ag.detect_lang("東京天気"), "ja")
+        self.assertEqual(ag.detect_lang("今天东京的天气怎么样"), "zh")
+        self.assertEqual(ag.detect_lang("What is the weather in Tokyo?"), "en")
+        self.assertEqual(ag.detect_lang("hello", pref="ja"), "ja")
+
+        # 2) Pure Japanese chat stays lightweight; Japanese tasks route cleanly
+        self.assertTrue(self.a._is_chat_turn("こんにちは、元気ですか？"))
+        self.assertFalse(self.a._is_chat_turn("東京の今の天気は？"))
+        self.assertFalse(self.a._is_chat_turn("デスクトップのPDFを結合して"))
+        sel = self.a._select_tools("デスクトップのPDFを結合して")
+        names = {t["function"]["name"] for t in sel}
+        self.assertIn("pdf_tools", names)
+
+        # 3) Japanese folder alias mapping
+        resolved = self.a._resolve("デスクトップ/demo.txt", must_exist=False)
+        self.assertEqual(resolved, os.path.realpath(os.path.join(os.path.expanduser("~"), "Desktop", "demo.txt")))
+
+        # 4) Japanese zero-LLM fast-path (open/close/bookmarks/clipboard/Safari tabs)
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")):
+            r_open = self.a.run_turn("YouTubeを開いて")
+        self.assertEqual(r_open, "https://www.youtube.com を開きました")
+
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch("subprocess.run", return_value=unittest.mock.MagicMock(returncode=0, stdout="closed", stderr="")):
+            r_close = self.a.run_turn("サファリを閉じて")
+        self.assertEqual(r_close, "Safari を終了しました")
+
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch.object(self.a, "_load_bookmarks", return_value=[{"name": "Docs", "url": "https://docs.python.org"}]):
+            r_bm = self.a.run_turn("ブックマーク一覧")
+        self.assertIn("ブックマーク 1 件", r_bm)
+
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch("subprocess.run", return_value=unittest.mock.MagicMock(returncode=0, stdout="clip-ja", stderr="")):
+            r_clip = self.a.run_turn("クリップボードを読んで")
+        self.assertEqual(r_clip, "clip-ja")
+
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch.object(self.a, "_is_safari_running", return_value=True), \
+             patch.object(self.a, "_run_safari_applescript", return_value=("GitHub\thttps://github.com\n", "")):
+            r_tab = self.a.run_turn("Safariの現在のタブ")
+        self.assertIn("Safari 現在のタブ", r_tab)
+        self.assertIn("https://github.com", r_tab)
+
+        # Complex Japanese sentences must NOT be hijacked by fast path
+        self.assertIsNone(self.a._try_fast_path("YouTubeを開いて要約して"))
+        self.assertIsNone(self.a._try_fast_path("デスクトップを開いて"))
+
+        # 5) /lang command switches UI messages to Japanese and back to auto
+        sw = self.a._handle_slash_command("/lang ja")
+        self.assertIn("言語モードを設定しました", sw)
+        self.assertIn("組み込みコマンド", self.a._handle_slash_command("/help"))
+        self.assertIn("リセット", self.a._handle_slash_command("/clear"))
+        self.a._handle_slash_command("/lang auto")
+
+    def test_japanese_instant_data_and_ocr_language_support(self):
+        from agent.tools.instant_data import fetch_instant_answer
+        from agent.tools import macos_native
+
+        # Vision OCR Swift helper includes ja-JP
+        self.assertIn('"ja-JP"', macos_native._VISION_OCR_SWIFT)
+
+        def fake_fetch(url, **kwargs):
+            if "open.er-api.com/v6/latest/USD" in url:
+                return json.dumps({"rates": {"JPY": 152.5, "CNY": 7.25}})
+            if "gold-api.com/price/XAU" in url:
+                return json.dumps({"price": 3110.34768})
+            if "coingecko.com" in url:
+                return json.dumps({"bitcoin": {"usd": 90000, "cny": 650000, "jpy": 13725000, "usd_24h_change": 2.1}})
+            if "qt.gtimg.cn/q=usTM" in url:
+                fields = [""] * 40
+                fields[1], fields[2], fields[3], fields[4], fields[5] = "丰田汽车", "TM.N", "217.22", "212.10", "216.50"
+                fields[30], fields[31], fields[32], fields[33], fields[34] = "2026-12-04 16:00:01", "5.12", "2.41", "218.00", "215.00"
+                return 'v_usTM="' + "~".join(fields) + '";'
+            if "wttr.in/" in url and "lang=ja" in url:
+                return json.dumps({
+                    "current_condition": [{"temp_C": "13", "FeelsLikeC": "11", "humidity": "85", "windspeedKmph": "10", "lang_ja": [{"value": "小雨"}]}],
+                    "nearest_area": [{"areaName": [{"value": "Tokyo"}], "country": [{"value": "Japan"}]}],
+                    "weather": [{"mintempC": "9", "maxtempC": "15"}],
+                })
+            return None
+
+        self.assertIn("Asia/Tokyo", fetch_instant_answer("東京は今何時ですか", fake_fetch))
+        self.assertIn("15,250.00 JPY", fetch_instant_answer("100ドルは日本円でいくら？", fake_fetch))
+        self.assertIn("円/g", fetch_instant_answer("今日の金価格はいくら？", fake_fetch))
+        self.assertIn("JPY", fetch_instant_answer("ビットコインの現在価格は？", fake_fetch))
+        self.assertIn("217.22 USD", fetch_instant_answer("トヨタの株価は？", fake_fetch))
+        w_ja = fetch_instant_answer("東京の今の天気は？", fake_fetch)
+        self.assertIn("13°C", w_ja)
+        self.assertIn("小雨", w_ja)
+
 
 if __name__ == "__main__":
     unittest.main()

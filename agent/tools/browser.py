@@ -13,6 +13,7 @@ _SAFARI_HISTORY_DB = "~/Library/Safari/History.db"
 _CURRENT_PAGE_TOKENS = {
     "current", "active", "active tab", "current tab", "current page", "this page",
     "当前", "当前页", "当前页面", "当前网页", "当前标签", "当前标签页", "正在看的网页", "这个网页",
+    "現在", "現在のページ", "現在のタブ", "今のページ", "今のタブ", "開いているページ", "このページ",
 }
 
 

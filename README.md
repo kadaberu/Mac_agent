@@ -23,7 +23,7 @@ No LangChain, no Playwright, no LibreOffice, no cloud API keys — just Python s
 
 ```mermaid
 flowchart LR
-    U["User Prompt (EN / ZH)"] --> FP{"Fast-Path Match?"}
+    U["User Prompt (EN / ZH / JA)"] --> FP{"Fast-Path Match?"}
     FP -- "Yes (~15–20 ms)" --> EXEC["Direct Execution (URL / App / Bookmarks / Clipboard)"]
     FP -- "No" --> RT{"Intent Router"}
     RT -- "Pure Chat" --> CHAT["Streaming Local Ollama Reply"]
@@ -42,11 +42,12 @@ Mac_agent/
 │   ├── __init__.py          # Public exports (Agent, main, constants)
 │   ├── __main__.py          # Allows `python3 -m agent`
 │   ├── config.py            # Environment variables, limits, aliases, surgical intent regexes
+│   ├── i18n.py              # Trilingual (EN / ZH / JA) detection & UI message catalog
 │   ├── schemas.py           # 41 function-calling tool schemas (incl. dynamic load_tools)
 │   ├── ollama_client.py     # Streaming Ollama HTTP client, keep_alive, auto-launcher
 │   ├── paths.py             # Path sandbox resolver, loose filename matching, confirmation, audit log
 │   ├── guards.py            # Chat/tool routing, anti-hallucination guards, pair-safe trimming
-│   ├── core.py              # Agent state machine, bilingual fast-path dispatch, run_turn loop, REPL
+│   ├── core.py              # Agent state machine, trilingual fast-path dispatch, run_turn loop, REPL
 │   └── tools/
 │       ├── __init__.py      # Tool handler registry & concurrent executor (PARALLEL_TOOLS)
 │       ├── files.py         # os.scandir scan, Spotlight (mdfind), regex search/replace/rename, zip, backup
@@ -58,7 +59,7 @@ Mac_agent/
 │       ├── web_search.py    # Brave/Bing/DDG search, anti-poison filter, instant answers, JS fetch, download_file
 │       └── video.py         # YouTube & Bilibili video search, creator lookup, media metadata
 ├── tests/
-│   └── test_agent.py        # 46 stdlib unittest regression tests
+│   └── test_agent.py        # 48 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
 ├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper
@@ -96,7 +97,7 @@ cd Mac_agent
 
 ## Quick Start
 
-Start an interactive REPL session (with persistent command history and built-in slash commands `/clear`, `/model`, `/root`, `/memory`, `/undo`, `/help`):
+Start an interactive REPL session (with persistent command history and built-in slash commands `/clear`, `/model`, `/root`, `/lang`, `/memory`, `/undo`, `/help`):
 
 ```zsh
 agent
@@ -108,7 +109,7 @@ Run a one-shot command:
 agent --root ~/Projects "move all .md files in docs to archive/"
 ```
 
-The CLI prompts are in English; replies automatically match the language of your input (English in → English out, Chinese in → Chinese out).
+Replies, fast-path commands, folder aliases, Apple Vision OCR, and interactive prompts automatically adapt to **English, Chinese, and Japanese** (`auto` by default, or switch manually via `/lang en|zh|ja` or `--lang`).
 
 ### Common Examples
 
@@ -159,6 +160,7 @@ Configure via `MAC_AGENT_*` environment variables (legacy `QWEN_AGENT_*` names r
 | Variable | Default | Description |
 | --- | --- | --- |
 | `MAC_AGENT_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Ollama model name (e.g., `qwen2.5:14b-instruct-q4_K_M`) |
+| `MAC_AGENT_LANG` | `auto` | Interface & reply language (`auto`, `en`, `zh`, `ja`) |
 | `MAC_AGENT_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server address |
 | `MAC_AGENT_KEEP_ALIVE` | `15m` | How long Ollama keeps the model warm in memory |
 | `MAC_AGENT_PROXY` | auto-detected | Optional HTTP proxy (auto-probes local ports `7890/7897/7891/1080/8888/10809` in parallel) |

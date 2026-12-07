@@ -187,7 +187,7 @@ class GuardMixin:
         """检测模型在联网搜索后只丢给用户一堆“查看详情”链接、却不提炼具体答案的敷衍回复。"""
         if "search_web" not in evidence_tools:
             return False
-        if re.search(r"链接|网址|网站列表|给我几个网站|\b(?:urls?|links?)\b", user_text or "", re.I):
+        if re.search(r"链接|网址|网站列表|给我几个网站|リンク|URL一覧|\b(?:urls?|links?)\b", user_text or "", re.I):
             return False
         urls = re.findall(r"https?://\S+", content or "")
         if len(urls) < 3:
@@ -211,7 +211,11 @@ class GuardMixin:
             if s:
                 stripped_lines.append(s)
         prose = "".join(stripped_lines)
-        if re.search(r"\d+(?:\.\d+)?\s*(?:°C|℃|°F|度|元|块|港币|港元|美元|人民币|新币|日元|欧元|英镑|%|点|USD|HKD|CNY|SGD|JPY|EUR|GBP|USDT)", prose, re.I):
+        if re.search(
+            r"\d+(?:\.\d+)?\s*(?:°C|℃|°F|度|元|块|円|港币|港元|美元|人民币|新币|日元|欧元|英镑|ドル|ユーロ|ポンド|%|点|USD|HKD|CNY|SGD|JPY|EUR|GBP|USDT)",
+            prose,
+            re.I,
+        ):
             return False
         return len(prose) < 48
 

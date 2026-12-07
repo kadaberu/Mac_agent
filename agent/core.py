@@ -16,6 +16,7 @@ from .config import (
     APP_ALIASES,
     COMMON_SITES,
     CORE_TOOL_NAMES,
+    DEFAULT_LANG,
     DEFAULT_MODEL,
     EVIDENCE_TOOLS,
     HISTORY_FILE,
@@ -27,6 +28,7 @@ from .config import (
     USER_FOLDER_NAMES,
 )
 from .guards import GuardMixin
+from .i18n import detect_lang, lang_system_hint, normalize_lang, t
 from .ollama_client import OllamaMixin
 from .paths import PathMixin
 from .schemas import TOOLS
@@ -34,40 +36,47 @@ from .tools import ToolDispatcherMixin
 
 
 class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
-    # 单步确定性指令快车道正则（中英文均不走大模型，~20ms 直达，绝不误拦截复合句）
+    # 单步确定性指令快车道正则（中/英/日三语均不走大模型，~20ms 直达，绝不误拦截复合句）
     _FAST_OPEN_RE = re.compile(
         r"^(?:(?:请|帮我)?(?:打开|访问|进入)\s*([^\s，。！？,]+)\s*[。！!]?"
-        r"|(?:please\s+)?(?:open|visit|go\s+to|launch)\s+([^\s,.;!?]+(?:\s+[a-zA-Z0-9.\-+]+){0,2})\s*[.!]?)$",
+        r"|(?:please\s+)?(?:open|visit|go\s+to|launch)\s+([^\s,.;!?]+(?:\s+[a-zA-Z0-9.\-+]+){0,2})\s*[.!]?"
+        r"|([^\s，。！？,、]+?)\s*を?(?:開いて|開く|起動して|起動)(?:ください)?\s*[。！!]?)$",
         re.I,
     )
     _FAST_CLOSE_RE = re.compile(
         r"^(?:(?:请|帮我)?(?:关闭|退出)\s*([^\s，。！？,]+)\s*[。！!]?"
-        r"|(?:please\s+)?(?:close|quit)\s+([a-zA-Z0-9\u4e00-\u9fff][a-zA-Z0-9\u4e00-\u9fff .\-+]{0,36}?)\s*[.!]?)$",
+        r"|(?:please\s+)?(?:close|quit)\s+([a-zA-Z0-9\u4e00-\u9fff][a-zA-Z0-9\u4e00-\u9fff .\-+]{0,36}?)\s*[.!]?"
+        r"|([^\s，。！？,、]+?)\s*を?(?:閉じて|閉じる|終了して|終了)(?:ください)?\s*[。！!]?)$",
         re.I,
     )
     _FAST_BOOKMARKS_RE = re.compile(
         r"^(?:(?:请|帮我)?(?:列出|查看|看看)(?:我的)?(?:全部|所有)?(?:书签|收藏)\s*[。！!]?"
-        r"|(?:please\s+)?(?:list|show|view)\s+(?:all\s+)?(?:my\s+)?bookmarks?\s*[.!]?)$",
+        r"|(?:please\s+)?(?:list|show|view)\s+(?:all\s+)?(?:my\s+)?bookmarks?\s*[.!]?"
+        r"|(?:すべての|ローカル)?ブックマーク(?:一覧|を?(?:表示|見せて|確認|一覧)(?:して)?(?:ください)?)?\s*[。！!]?)$",
         re.I,
     )
     _FAST_CLIPBOARD_RE = re.compile(
         r"^(?:(?:请|帮我)?(?:读取|查看|看看)剪贴板\s*[。！!]?"
-        r"|(?:please\s+)?(?:read|show|get|view|check)\s+(?:my\s+|the\s+)?clipboard\s*[.!]?)$",
+        r"|(?:please\s+)?(?:read|show|get|view|check)\s+(?:my\s+|the\s+)?clipboard\s*[.!]?"
+        r"|クリップボード(?:を?(?:読んで|読み込(?:んで)?|見せて|表示(?:して)?|確認(?:して)?)(?:ください)?)?\s*[。！!]?)$",
         re.I,
     )
     _FAST_CURRENT_TAB_RE = re.compile(
         r"^(?:(?:请|帮我)?(?:查看|看看)?(?:Safari)?(?:当前|现在(?:正在看)?的?)(?:网页|页面|标签页?)\s*[。！!？?]?"
-        r"|(?:please\s+)?(?:show|get|what'?s?)?\s*(?:my\s+|the\s+)?(?:current|active)\s+(?:safari\s+)?(?:tab|page)\s*[.!?]?)$",
+        r"|(?:please\s+)?(?:show|get|what'?s?)?\s*(?:my\s+|the\s+)?(?:current|active)\s+(?:safari\s+)?(?:tab|page)\s*[.!?]?"
+        r"|(?:Safariの?)?(?:現在の|今の|開いている)(?:タブ|ページ)(?:を?(?:教えて|見せて|表示(?:して)?|確認(?:して)?)(?:ください)?)?\s*[。！!？?]?)$",
         re.I,
     )
     _FAST_LIST_TABS_RE = re.compile(
         r"^(?:(?:请|帮我)?(?:列出|查看|看看)(?:Safari)?(?:所有|全部)?标签页\s*[。！!]?"
-        r"|(?:please\s+)?(?:list|show|view)\s+(?:all\s+)?(?:safari\s+)?tabs\s*[.!]?)$",
+        r"|(?:please\s+)?(?:list|show|view)\s+(?:all\s+)?(?:safari\s+)?tabs\s*[.!]?"
+        r"|(?:Safariの?)?(?:すべての|開いている)?タブ(?:一覧|を?(?:一覧|表示|見せて)(?:して)?(?:ください)?)?\s*[。！!]?)$",
         re.I,
     )
     _FAST_BOOKMARK_CUR_RE = re.compile(
         r"^(?:(?:请|帮我)?收藏(?:Safari)?(?:当前|这个)(?:网页|页面|标签页?)\s*[。！!]?"
-        r"|(?:please\s+)?bookmark\s+(?:the\s+)?(?:current|this|active)\s+(?:tab|page)\s*[.!]?)$",
+        r"|(?:please\s+)?bookmark\s+(?:the\s+)?(?:current|this|active)\s+(?:tab|page)\s*[.!]?"
+        r"|(?:Safariの?)?(?:現在の|今の|この)(?:タブ|ページ)をブックマーク(?:して|に追加(?:して)?)?(?:ください)?\s*[。！!]?)$",
         re.I,
     )
     _FAST_BARE_URL_RE = re.compile(
@@ -82,6 +91,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
     )
     _FAST_URL_NO_FAST_RE = re.compile(
         r"看看|介绍|总结|概括|抓取|读取|分析|提取|查|搜|正则|顺便|并|一下里面|内容|什么|"
+        r"要約|まとめ|読んで|読み込|取得|抽出|分析|調べ|検索|正規表現|中身|内容|"
         r"\b(?:and|summarize|summary|fetch|read|extract|regex|analyze|check|about|what|scrape)\b",
         re.I,
     )
@@ -92,11 +102,13 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         "document", "pdf", "slide", "slides", "page", "pages", "video", "videos", "channel",
     })
 
-    def __init__(self, root, model=DEFAULT_MODEL, trash_dir=None):
+    def __init__(self, root, model=DEFAULT_MODEL, trash_dir=None, lang=DEFAULT_LANG):
         self.root = os.path.realpath(os.path.expanduser(root))
         if not os.path.isdir(self.root):
             raise SystemExit(f"Invalid root directory: {root}")
         self.model = model
+        self.lang_pref = normalize_lang(lang, "auto")
+        self.active_lang = self.lang_pref if self.lang_pref != "auto" else "en"
         self.trash_dir = os.path.realpath(os.path.expanduser(trash_dir or TRASH_DEFAULT))
         home = os.path.expanduser("~")
         self.user_bases = [os.path.realpath(os.path.join(home, folder)) for folder in USER_FOLDER_NAMES.values()]
@@ -113,12 +125,12 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             f"工作目录：{self.root} | 当前时间：{now}\n"
             "核心规则：\n"
             "1. 闲聊/写作/翻译直接回复，不调工具；涉及文件/脚本/网站/应用操作必须真实调用工具，严禁编造 JSON、图片链接或未执行的“已完成/已打开”。\n"
-            "2. 路径：桌面/下载/文档/图片/影片自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
+            "2. 路径：桌面/下载/文档/图片/影片 与 デスクトップ/ダウンロード/書類/ピクチャ/ムービー 自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
             "3. 本地检索与联网回退：目录内检索用 search_text（支持 regex=true 正则匹配文件名与正文、show_lines=true 返回命中行；非正则且本地未找到会自动联网回退）；跨目录/按最近修改天数秒搜本机文件用 spotlight_search（支持 regex 二次过滤）；批量正则替换文本或批量正则重命名文件用 regex_replace。\n"
-            "4. 文档与 PDF：PDF/Word/RTF/PPT/Excel 分别用 read_pdf（扫描件自动离线 Vision OCR）/ read_word / read_rtf / read_slides / read_excel；图片文字识别用 ocr_image；格式转换（含 PPT/Word/HTML 转 PDF）用 convert_file（零 LibreOffice 依赖）；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
+            "4. 文档与 PDF：PDF/Word/RTF/PPT/Excel 分别用 read_pdf（扫描件自动离线 Vision OCR，支持中/英/日）/ read_word / read_rtf / read_slides / read_excel；图片文字识别用 ocr_image；格式转换（含 PPT/Word/HTML 转 PDF）用 convert_file（零 LibreOffice 依赖）；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
             "5. 网页与 Safari：search_web 返回真实结果（含 instant_answer 实时直出数据如天气/汇率/股价/指数/金价/加密货币/世界时间；除非用户明确指定网站或时间，否则不填 site_filter/freshness）。回答搜索问题时必须直接从 instant_answer、snippet 和 page_excerpts 中给出明确数值与结论，严禁只列一堆“查看详情”网址让用户自己点；fetch_web 抓正文（JS 页自动 WebKit 兜底，支持 url='current'、extract_links、regex）；download_file 安全下载；browser_tabs / browser_history 控制 Safari 与历史；书签支持增查开删。\n"
             "6. 视频与创作者：播视频用 search_video（支持 sort='播放量'/'最新'）；查中文博主主页先用 lookup_creator 拿真实句柄/UID，禁止硬拼 youtube.com/@中文 或 space.bilibili.com/中文。\n"
-            "7. 按需加载：若所需工具尚未挂载，先调用 load_tools(pack)（files/documents/safari/web/video/system）动态加载后再执行；多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English）。\n"
+            "7. 按需加载：若所需工具尚未挂载，先调用 load_tools(pack)（files/documents/safari/web/video/system）动态加载后再执行；多步任务连续调工具直到全部完成；回复简洁，严格跟随用户输入语言（中文→中文，English→English，日本語→日本語）。\n"
         )
         if self.memory:
             prompt += f"长期记忆：\n{self.memory}\n"
@@ -136,11 +148,12 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         return prompt
 
     def _try_fast_path(self, user_text):
-        """对极简、零歧义的中英文只读/开关命令与完整网址走零模型直连快车道（~15~20ms 响应）。"""
+        """对极简、零歧义的中/英/日三语只读/开关命令与完整网址走零模型直连快车道（~15~20ms 响应）。"""
         text = user_text.strip()
         if not text:
             return None
-        is_en = not bool(re.search(r"[\u4e00-\u9fff]", text))
+        lang = detect_lang(text, self.lang_pref)
+        self.active_lang = lang
 
         # 0) 纯完整网址 / 域名直达（允许较长 URL，不走大模型也不走搜索引擎）
         stripped_url = text.rstrip(")>].,;:'\"!?。！；】》」』")
@@ -153,49 +166,55 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             norm_url = self._normalize_url(stripped_url)
             if norm_url:
                 res = self.execute_tool("open_url", {"url": norm_url})
-                if res.get("ok") and is_en:
-                    return f"Opened {norm_url}"
-                return res.get("action") or res.get("error")
+                if res.get("ok"):
+                    return t("fast_opened", lang, target=norm_url) if lang != "zh" else (res.get("action") or t("fast_opened", "zh", target=norm_url))
+                return res.get("error")
 
         # 0.5) 含完整 http(s):// 或 www. 网址的简短纯打开句（如“帮我打开这个链接 https://...”）
         if len(text) <= 300 and not self._FAST_URL_NO_FAST_RE.search(text):
             emb = self._FAST_EMBEDDED_URL_RE.search(text)
-            if emb and re.search(r"打开|访问|进入|直达|跳转|\b(?:open|visit|go\s+to|launch)\b", text, re.I):
+            if emb and re.search(r"打开|访问|进入|直达|跳转|開いて|開く|\b(?:open|visit|go\s+to|launch)\b", text, re.I):
                 raw_u = emb.group(1).rstrip(")>].,;:'\"!?。！；】》」』")
                 norm_url = self._normalize_url(raw_u)
                 if norm_url:
                     res = self.execute_tool("open_url", {"url": norm_url})
-                    if res.get("ok") and is_en:
-                        return f"Opened {norm_url}"
-                    return res.get("action") or res.get("error")
+                    if res.get("ok"):
+                        return t("fast_opened", lang, target=norm_url) if lang != "zh" else (res.get("action") or t("fast_opened", "zh", target=norm_url))
+                    return res.get("error")
 
         if len(text) > 80:
             return None
 
         m = self._FAST_OPEN_RE.match(text)
         if m:
-            target = (m.group(1) or m.group(2) or "").strip()
+            target = (m.group(1) or m.group(2) or m.group(3) or "").strip()
             words_low = target.lower().split()
             # 英文多词短语若包含连接词/复合动词/文件词，则不走快车道，交由大模型处理
             if len(words_low) > 1 and any(w in self._EN_COMPLEX_WORDS for w in words_low):
                 return None
-            # 去掉英文尾部 website/site/app 修饰词
-            explicit_web = bool(re.search(r"(?:官网|网站|网页|网址)$", target))
+            # 去掉中/英/日尾部 website/site/app 修饰词
+            explicit_web = bool(re.search(r"(?:官网|网站|网页|网址|公式サイト|サイト|ページ)$", target))
             if re.search(r"\s+(?:website|site)$", target, re.I):
                 explicit_web = True
                 target = re.sub(r"\s+(?:website|site)$", "", target, flags=re.I).strip()
+            elif re.search(r"(?:公式サイト|サイト|ページ)$", target):
+                target = re.sub(r"(?:公式サイト|サイト|ページ)$", "", target).strip()
             elif re.search(r"\s+app$", target, re.I):
                 target = re.sub(r"\s+app$", "", target, flags=re.I).strip()
+            elif target.endswith("アプリ"):
+                target = target[:-3].strip()
 
             alias_key = target.lower().replace(" ", "")
-            # 排除明显是本地文件/文件夹、或带“的”的创作者主页/路径表达（交由正常流程处理）
+            # 排除明显是本地文件/文件夹、或带“的/の”的创作者主页/路径表达（交由正常流程处理）
             looks_local_or_complex = (
                 not target
                 or "的" in target
+                or "の" in target
                 or "/" in target
                 or target.startswith("~")
                 or target in USER_FOLDER_NAMES
                 or target.lower() in {"desktop", "downloads", "documents", "pictures", "movies"}
+                or bool(re.search(r"(?:ファイル|フォルダ|ディレクトリ|タブ|動画|ブックマーク)$", target))
                 or os.path.exists(os.path.join(self.root, target))
                 or bool(re.search(
                     r"\.(?:txt|md|py|sh|js|ts|pdf|docx|doc|rtf|ppt|pptx|xlsx|html|zip|png|jpg|jpeg|heic|mp4|csv|json|c|cpp)$",
@@ -215,50 +234,56 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                         or "." in target
                     ):
                         res = self.execute_tool("open_url", {"url": norm_url})
-                        if res.get("ok") and is_en:
-                            return f"Opened {norm_url}"
-                        return res.get("action") or res.get("error")
+                        if res.get("ok"):
+                            return t("fast_opened", lang, target=norm_url) if lang != "zh" else (res.get("action") or t("fast_opened", "zh", target=norm_url))
+                        return res.get("error")
                 # 2) 本地已安装应用 / 应用别名（未明确说“官网/网站”时优先开本地 App）
                 if not explicit_web and (alias_key in APP_ALIASES or self._find_app(target)):
                     res = self.execute_tool("open_app", {"name": target})
-                    if res.get("ok") and is_en:
-                        return f"Opened {self._resolve_app_alias(target)}"
-                    return res.get("action") or res.get("error")
+                    if res.get("ok"):
+                        app_label = self._resolve_app_alias(target)
+                        return t("fast_opened", lang, target=app_label) if lang != "zh" else (res.get("action") or t("fast_opened", "zh", target=app_label))
+                    return res.get("error")
                 # 3) 名单外网站：自动联网模糊检索真实官网并直接打开！
                 if not target.lower().endswith(".app") and len(target) >= 2:
                     res = self.execute_tool("open_url", {"url": target})
                     if res.get("ok"):
                         url = res.get("url", target)
-                        msg = (f"Opened {url}" if is_en else (res.get("action") or f"已打开 {url}"))
+                        msg = (
+                            t("fast_opened", lang, target=url)
+                            if lang != "zh"
+                            else (res.get("action") or t("fast_opened", "zh", target=url))
+                        )
                         cands = res.get("candidates") or []
                         others = [c for c in cands if c.get("url") != url][:2]
                         if others:
-                            hdr = "\nOther candidates:\n" if is_en else "\n其他候选：\n"
-                            sep = ": " if is_en else "："
+                            hdr = t("fast_other_cands", lang)
+                            sep = "：" if lang == "zh" else ": "
                             msg += hdr + "\n".join(f"- {c['title']}{sep}{c['url']}" for c in others)
                         return msg
 
         m = self._FAST_CLOSE_RE.match(text)
         if m:
-            target = (m.group(1) or m.group(2) or "").strip()
+            target = (m.group(1) or m.group(2) or m.group(3) or "").strip()
             target = re.sub(r"\s+app$", "", target, flags=re.I).strip()
+            if target.endswith("アプリ"):
+                target = target[:-3].strip()
             alias_key = target.lower().replace(" ", "")
             if alias_key in APP_ALIASES or self._find_app(target):
                 res = self.execute_tool("close_app", {"name": target})
-                if res.get("ok") and is_en:
-                    return f"Closed {self._resolve_app_alias(target)}"
-                return res.get("action") or res.get("error")
+                if res.get("ok"):
+                    app_label = self._resolve_app_alias(target)
+                    return t("fast_closed", lang, target=app_label) if lang != "zh" else (res.get("action") or t("fast_closed", "zh", target=app_label))
+                return res.get("error")
 
         if self._FAST_BOOKMARKS_RE.match(text):
             res = self.execute_tool("list_bookmarks", {})
             bms = res.get("bookmarks") or []
             if not bms:
-                return "No local bookmarks yet." if is_en else "当前还没有本地书签。"
-            sep = ": " if is_en else "："
+                return t("fast_no_bookmarks", lang)
+            sep = "：" if lang == "zh" else ": "
             lines = [f"- {b['name']}{sep}{b['url']}" for b in bms]
-            if is_en:
-                return f"{len(bms)} bookmark(s):\n" + "\n".join(lines)
-            return f"共有 {len(bms)} 个书签：\n" + "\n".join(lines)
+            return t("fast_bookmarks_hdr", lang, n=len(bms)) + "\n".join(lines)
 
         if self._FAST_CLIPBOARD_RE.match(text):
             res = self.execute_tool("read_clipboard", {})
@@ -266,15 +291,14 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                 return res["error"]
             if res["content"]:
                 return res["content"]
-            return "Clipboard is empty." if is_en else "剪贴板当前为空。"
+            return t("fast_clipboard_empty", lang)
 
         if self._FAST_CURRENT_TAB_RE.match(text):
             res = self.execute_tool("browser_tabs", {"action": "current"})
             if "error" in res:
                 return res["error"]
-            if is_en:
-                return f"{res.get('title') or '(untitled)'}\n{res['url']}"
-            return f"Safari 当前网页：{res.get('title') or '(无标题)'}\n{res['url']}"
+            title = res.get("title") or t("fast_untitled", lang)
+            return t("fast_current_tab", lang, title=title, url=res["url"])
 
         if self._FAST_LIST_TABS_RE.match(text):
             res = self.execute_tool("browser_tabs", {"action": "list"})
@@ -282,20 +306,20 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                 return res["error"]
             tabs = res.get("tabs") or []
             if not tabs:
-                return "No open Safari tabs." if is_en else "Safari 当前没有打开的标签页。"
+                return t("fast_no_tabs", lang)
+            untitled = t("fast_untitled", lang)
             lines = [
-                f"{'*' if t['active'] else ' '} #{t['index']} {t['title'] or '(untitled)'} — {t['url']}"
-                for t in tabs[:30]
+                f"{'*' if tb['active'] else ' '} #{tb['index']} {tb['title'] or untitled} — {tb['url']}"
+                for tb in tabs[:30]
             ]
-            hdr = f"{len(tabs)} Safari tab(s):\n" if is_en else f"Safari 当前共 {len(tabs)} 个标签页：\n"
-            return hdr + "\n".join(lines)
+            return t("fast_tabs_hdr", lang, n=len(tabs)) + "\n".join(lines)
 
         if self._FAST_BOOKMARK_CUR_RE.match(text):
             res = self.execute_tool("add_bookmark", {"url": "current"})
             if "error" in res:
                 return res["error"]
-            if is_en:
-                return f"Bookmarked {res.get('name', '')}: {res.get('url', '')}"
+            if lang != "zh":
+                return t("fast_bookmarked", lang, name=res.get("name", ""), url=res.get("url", ""))
             return res.get("action") or "已收藏当前网页。"
 
         return None
@@ -347,17 +371,15 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             return fast_reply
 
         self.messages.append({"role": "user", "content": user_text})
+        lang = detect_lang(user_text, self.lang_pref)
+        self.active_lang = lang
         chat_turn = self._is_chat_turn(user_text)
-        lang_hint = (
-            {"role": "system", "content": "用户本条消息是中文，请全程用中文回复。"}
-            if re.search(r"[\u4e00-\u9fff]", user_text)
-            else {"role": "system", "content": "The user's message is in English. Reply in English only; never switch to Chinese."}
-        )
+        lang_hint = {"role": "system", "content": lang_system_hint(lang)}
         evidence_tools = []
         guard_hits = 0
         last_calls = []
         self._failed_lookups = set()
-        want_open = bool(re.search(r"打开|跳转|访问|open", user_text, re.I))
+        want_open = bool(re.search(r"打开|跳转|访问|開いて|開く|open", user_text, re.I))
         tools = None if chat_turn else self._with_load_tools(self._select_tools(user_text) or self._fallback_core_tools())
 
         for _round in range(MAX_TOOL_ROUNDS):
@@ -479,7 +501,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                         guard_hits += 1
                         print(f"[guard] {label} ({guard_hits}/3), retrying...", file=sys.stderr)
                         if guard_hits >= 3:
-                            return "(Model kept claiming completion without calling a tool; nothing was executed. Please try again.)"
+                            return t("guard_abort", lang)
                         if guard_hits >= 2:
                             tools = self._merge_tool_names(tools, CORE_TOOL_NAMES)
                         if label == "claim_without_evidence":
@@ -613,7 +635,10 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                     continue
 
             self._trim()
-        return "(Max tool rounds reached; task incomplete. Try a simpler phrasing.)"
+        return t("max_rounds", lang)
+
+    def _ui_lang(self):
+        return self.lang_pref if self.lang_pref != "auto" else self.active_lang
 
     def _handle_slash_command(self, text):
         """处理 REPL 内置斜杠命令；返回回复字符串，非斜杠命令返回 None。"""
@@ -622,58 +647,62 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         parts = text.split(None, 1)
         cmd = parts[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
+        lang = self._ui_lang()
 
         if cmd in ("/help", "/?"):
-            return (
-                "Built-in commands:\n"
-                "  /clear          Reset conversation context\n"
-                "  /model [name]   Show or switch local Ollama model\n"
-                "  /root [dir]     Show or change working directory\n"
-                "  /memory         Show saved long-term memories\n"
-                "  /undo           Undo last file move, delete, or batch rename\n"
-                "  /help           Show this help"
-            )
+            return t("help", lang)
 
         if cmd == "/clear":
             self.memory = self._load_memory()
             self.messages = [{"role": "system", "content": self._system_prompt()}]
             self._failed_lookups.clear()
-            return "Context cleared."
+            return t("context_cleared", lang)
 
         if cmd == "/model":
             models = self._list_models()
             if not arg:
-                lines = [f"Current model: {self.model}"]
+                lines = [t("model_current", lang, model=self.model)]
                 if models:
-                    lines.append("Available: " + ", ".join(models))
+                    lines.append(t("model_avail", lang, models=", ".join(models)))
                 return "\n".join(lines)
             if models is not None and arg not in models and not any(m.startswith(arg + ":") for m in models):
                 avail = ", ".join(models) if models else "(none)"
-                return f"Model not found in Ollama: {arg}\nAvailable: {avail}"
+                return t("model_not_found", lang, arg=arg, avail=avail)
             self.model = arg
-            return f"Switched model to: {self.model}"
+            return t("model_switched", lang, model=self.model)
 
         if cmd == "/root":
             if not arg:
-                return f"Working dir: {self.root}"
+                return t("root_current", lang, root=self.root)
             new_root = os.path.realpath(os.path.expanduser(arg))
             if not os.path.isdir(new_root):
-                return f"Directory not found: {arg}"
+                return t("root_not_found", lang, arg=arg)
             self.root = new_root
             self.allowed_roots = [self.root, os.path.realpath(os.path.expanduser("~"))]
             if self.messages and self.messages[0].get("role") == "system":
                 self.messages[0]["content"] = self._system_prompt()
-            return f"Working dir changed to: {self.root}"
+            return t("root_changed", lang, root=self.root)
+
+        if cmd == "/lang":
+            if not arg:
+                return t("lang_status", lang, pref=self.lang_pref, active=self.active_lang)
+            new_lang = normalize_lang(arg, default=None)
+            if not new_lang:
+                return t("lang_invalid", lang, arg=arg)
+            self.lang_pref = new_lang
+            if new_lang != "auto":
+                self.active_lang = new_lang
+            return t("lang_switched", self._ui_lang(), pref=self.lang_pref)
 
         if cmd == "/memory":
             self.memory = self._load_memory()
-            return self.memory if self.memory else "No saved memories yet."
+            return self.memory if self.memory else t("memory_empty", lang)
 
         if cmd == "/undo":
             res = self._undo_last(confirm=True)
-            return res.get("action") or res.get("error") or "Nothing to undo."
+            return res.get("action") or res.get("error") or t("nothing_to_undo", lang)
 
-        return f"Unknown command: {cmd} (type /help for commands)"
+        return t("unknown_cmd", lang, cmd=cmd)
 
     @staticmethod
     def _load_history():
@@ -698,10 +727,12 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
 
     def repl(self):
         self._load_history()
-        print("Local AI assistant (mac-agent)")
-        print(f"Model: {self.model}")
-        print(f"Working dir: {self.root}")
-        print("Type /help for commands, exit / quit or Ctrl-D to leave\n")
+        lang = self._ui_lang()
+        print(t("banner_title", lang))
+        print(t("banner_model", lang, model=self.model))
+        print(t("banner_root", lang, root=self.root))
+        print(t("banner_lang", lang, lang=self.lang_pref))
+        print(t("banner_hint", lang))
         try:
             while True:
                 try:
@@ -711,7 +742,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                     break
                 if not text:
                     continue
-                if text.lower() in ("exit", "quit", "退出"):
+                if text.lower() in ("exit", "quit", "退出", "終了"):
                     break
                 slash_reply = self._handle_slash_command(text)
                 if slash_reply is not None:
@@ -732,10 +763,11 @@ def main():
     parser.add_argument("--root", default=".", help="working dir; agent may only modify files inside it (default: current dir)")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model name (default: {DEFAULT_MODEL})")
     parser.add_argument("--trash-dir", default=None, help="trash dir (default: ~/.Trash)")
-    parser.add_argument("instruction", nargs="?", help="一次性指令；不提供则进入交互模式")
+    parser.add_argument("--lang", default=DEFAULT_LANG, help="UI & reply language: auto / en / zh / ja (default: auto)")
+    parser.add_argument("instruction", nargs="?", help="one-shot instruction (omit to start interactive REPL)")
     args = parser.parse_args()
 
-    agent = Agent(args.root, model=args.model, trash_dir=args.trash_dir)
+    agent = Agent(args.root, model=args.model, trash_dir=args.trash_dir, lang=args.lang)
     agent.check_model()
     if args.instruction:
         reply = agent.run_turn(args.instruction, stream=True)
