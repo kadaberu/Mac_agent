@@ -370,7 +370,7 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "section": {"type": "string", "description": "all（默认） / battery / disk / memory / cpu / wifi"},
+                    "section": {"type": "string", "description": "all（默认） / battery / disk / memory / cpu / wifi（支持逗号组合如 'battery,disk,memory'）"},
                 },
                 "required": [],
             },

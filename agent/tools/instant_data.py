@@ -549,13 +549,15 @@ _WEATHER_RE = re.compile(
 
 def _extract_weather_city(query):
     city = re.sub(
+        r"现在几点了?|几点了?|当地时间|世界时间|时间|顺便|以及|还有|"
         r"现在|今天|今日|明天|明日|后天|当前|目前|实时|最近|这几天|一周|未来\d*天|"
         r"查一下|查查|查询|看看|告诉我|请问|帮我|"
         r"怎么样|如何|好不好|冷不冷|热不热|会下雨吗|下雨吗|多少度|几度|"
         r"天气预报|天气状况|天气情况|天气|气温|温度|预报|的|掉|吗|呢|啊|呀|"
+        r"今何時|何時|現在時刻|現地時間|時差|"
         r"天気予報|天気状況|天気|気温|最高気温|最低気温|降水確率|何度|"
         r"現在|今の|今|今日|明日|明後日|教えて|調べて|ください|ですか|ますか|どう|は|の|について|"
-        r"\b(?:what'?s?|is|the|current|today'?s?|tomorrow'?s?|now|weather|forecast|temperature|in|for|at|like|how)\b",
+        r"\b(?:what'?s?|is|the|current|today'?s?|tomorrow'?s?|now|time|clock|and|weather|forecast|temperature|in|for|at|like|how)\b",
         " ",
         query,
         flags=re.I,
@@ -570,7 +572,7 @@ def _try_weather(query, fetch_fn):
         return None
     city = _extract_weather_city(query)
     if not city:
-        return None
+        return "实时天气提示：未提供城市名称，未查询到任何天气数据。严禁编造天气，请只用一句话询问用户想查询哪个城市的天气，不要列网站链接。"
     is_ja = bool(_JA_SCRIPT_RE.search(query))
     lang_param = "ja" if is_ja else "zh"
     url = f"https://wttr.in/{urllib.parse.quote(city)}?format=j1&lang={lang_param}"
@@ -610,10 +612,11 @@ def _try_weather(query, fetch_fn):
 # ---------- Unified Entry Point ----------
 
 def fetch_instant_answer(query, fetch_fn):
-    """Attempt to resolve a real-time query directly from structured public data sources."""
+    """Attempt to resolve one or more real-time intents directly from structured public data sources."""
     q = (query or "").strip()
     if not q:
         return None
+    answers = []
     for provider in (
         lambda: _try_world_time(q),
         lambda: _try_currency(q, fetch_fn),
@@ -624,8 +627,8 @@ def fetch_instant_answer(query, fetch_fn):
     ):
         try:
             ans = provider()
-            if ans:
-                return ans
+            if ans and ans not in answers:
+                answers.append(ans)
         except Exception:
             continue
-    return None
+    return "\n".join(answers) if answers else None

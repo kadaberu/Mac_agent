@@ -637,13 +637,19 @@ class WebSearchMixin(HttpClientMixin):
         else:
             engine_used, results = self._run_search_engines(site, effective_query, query, effective_freshness)
 
+        is_clarification_hint = bool(instant_answer and instant_answer.startswith("实时天气提示："))
+        if is_clarification_hint:
+            # 用户未指定城市时不要塞一堆天气网站主页干扰模型，直接让模型简洁追问城市
+            results = []
+            engine_used = "instant_data"
+
         # 渐进式自动放宽：若过严的 freshness 或 site_filter 导致 0 结果，自动逐级放宽重试
-        if not results and effective_freshness:
+        if not is_clarification_hint and not results and effective_freshness:
             relaxed.append("dropped_freshness")
             effective_freshness = ""
             engine_used, results = self._run_search_engines(site, effective_query, query, "")
 
-        if not results and (effective_site_filter or re.search(r"\bsite:\S+", effective_query, re.I)):
+        if not is_clarification_hint and not results and (effective_site_filter or re.search(r"\bsite:\S+", effective_query, re.I)):
             stripped_q = re.sub(r"\bsite:\S+\s*", "", query, flags=re.I).strip() or query
             if stripped_q != effective_query:
                 relaxed.append("dropped_site_filter")
@@ -663,7 +669,7 @@ class WebSearchMixin(HttpClientMixin):
                 if compiled_rx.search(f"{it.get('title', '')} {it.get('url', '')} {it.get('snippet', '')}")
             ]
 
-        if instant_answer and len(results) > 4:
+        if not is_clarification_hint and instant_answer and len(results) > 4:
             results = results[:4]
 
         page_excerpts = []
@@ -679,7 +685,7 @@ class WebSearchMixin(HttpClientMixin):
 
         drift_notes = self._pop_structure_drift(query, effective_query)
         degradation_notice = ""
-        if not results and drift_notes:
+        if not results and drift_notes and not is_clarification_hint:
             degradation_notice = (
                 "已收到搜索页面 HTML 但解析出 0 条结果，站点结构疑似变化或触发反爬校验"
                 f"（{'; '.join(drift_notes[:4])}）"
@@ -707,6 +713,8 @@ class WebSearchMixin(HttpClientMixin):
 
         if compiled_rx is not None and not results:
             action = f"已检索「{effective_query}」（共 {unfiltered_count} 条），但没有结果匹配正则 {regex_str!r}"
+        elif is_clarification_hint:
+            action = "缺少城市名称，未获取天气数据；请只询问用户想查哪个城市的天气，禁止编造天气"
         elif instant_answer:
             action = f"已获取「{effective_query}」实时数据" + (f"及 {len(results)} 条参考结果" if results else "")
         else:

@@ -376,13 +376,11 @@ class FileToolsMixin:
         if not query:
             return {"error": "query 不能为空"}
         path = self._resolve(args.get("path") or ".", must_exist=True)
-        if not os.path.isdir(path):
-            return {"error": f"不是目录：{path}"}
         try:
-            max_results = max(1, int(args.get("max_results") or 30))
+            max_results = max(1, int(args.get("limit") or args.get("max_results") or 30))
         except (TypeError, ValueError):
             max_results = 30
-        file_type = (args.get("file_type") or "").strip()
+        file_type = (args.get("file_type") or args.get("ext") or "").strip()
         exts = [
             e.strip().lstrip(".").lower()
             for e in file_type.replace("，", ",").split(",")
@@ -397,9 +395,47 @@ class FileToolsMixin:
                 compiled_rx = re.compile(query, 0 if case_sensitive else re.I)
             except re.error as exc:
                 return {"error": f"正则表达式语法错误：{exc}"}
-        # 正则模式默认不把原始正则串拿去联网搜索（除非显式传 fallback_web=true）
+
+        # 单文件搜索支持：用户或模型直接传 path="verify_apple.py" 时直接按行检索该文件
+        if os.path.isfile(path):
+            line_hits = []
+            try:
+                with open(path, "rb") as fh:
+                    raw = fh.read(MAX_READ_BYTES)
+                text = raw.decode("utf-8", errors="replace")
+                q_low = query.casefold()
+                for lno, line in enumerate(text.splitlines(), 1):
+                    matched = (
+                        bool(compiled_rx.search(line))
+                        if use_regex
+                        else ((query in line) if case_sensitive else (q_low in line.casefold()))
+                    )
+                    if matched:
+                        line_hits.append((path, lno, line.strip()[:220]))
+                        if len(line_hits) >= max_results * 2:
+                            break
+            except OSError as exc:
+                return {"error": f"读取文件失败：{exc}"}
+            disp = self._display(path)
+            result = {
+                "query": query,
+                "regex": use_regex,
+                "path": disp,
+                "local_found": len(line_hits) > 0,
+                "matches": [disp] if line_hits else [],
+                "total": len(line_hits),
+                "truncated": len(line_hits) >= max_results * 2,
+            }
+            if line_hits:
+                result["lines"] = [f"{disp}:{lno}: {txt}" for _, lno, txt in line_hits]
+            return result
+
+        if not os.path.isdir(path):
+            return {"error": f"路径既不是文件也不是目录：{path}"}
+        # 正则模式默认不把原始正则串拿去联网搜索（除非显式传 web_fallback/fallback_web=true）
         default_fallback = not use_regex
-        fallback_web = bool(args.get("fallback_web", default_fallback))
+        fb_raw = args.get("web_fallback") if "web_fallback" in args else args.get("fallback_web", default_fallback)
+        fallback_web = bool(fb_raw)
         open_first = bool(args.get("open_first", False))
 
         # 并行执行「文件名检索」与「全文内容检索」，优先展示文件名命中的脚本/文件
@@ -460,9 +496,9 @@ class FileToolsMixin:
             return {"error": "系统缺少 mdfind（仅支持 macOS Spotlight），请改用 search_text"}
 
         query = (args.get("query") or "").strip()
-        file_type = (args.get("file_type") or "").strip()
+        file_type = (args.get("ext") or args.get("file_type") or "").strip()
         name_only = bool(args.get("name_only", False))
-        modified_days = args.get("modified_days")
+        modified_days = args.get("days") if args.get("days") is not None else args.get("modified_days")
         regex_str = (args.get("regex") or "").strip()
         case_sensitive = bool(args.get("case_sensitive", False))
 
@@ -474,9 +510,9 @@ class FileToolsMixin:
                 return {"error": f"正则表达式语法错误：{exc}"}
 
         if not query and not file_type and modified_days is None and not regex_str:
-            return {"error": "至少需要提供 query、regex、file_type 或 modified_days 之一"}
+            return {"error": "至少需要提供 query、regex、ext/file_type 或 days/modified_days 之一"}
 
-        raw_scope = (args.get("path") or "").strip()
+        raw_scope = (args.get("scope") or args.get("path") or "").strip()
         if raw_scope in ("all", "/", "全盘"):
             scope_dir = None
         elif raw_scope:
@@ -487,7 +523,7 @@ class FileToolsMixin:
             scope_dir = os.path.realpath(os.path.expanduser("~"))
 
         try:
-            max_results = max(1, min(100, int(args.get("max_results") or 30)))
+            max_results = max(1, min(100, int(args.get("limit") or args.get("max_results") or 30)))
         except (TypeError, ValueError):
             max_results = 30
 

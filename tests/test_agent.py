@@ -2144,7 +2144,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertTrue(b1["present"])
         self.assertEqual(b1["percent"], 82)
         self.assertEqual(b1["state"], "discharging")
-        self.assertEqual(b1["remaining"], "5:14 remaining")
+        self.assertEqual(b1["remaining"], "5h 14m remaining")
 
         b2 = _parse_pmset_battery("Now drawing from 'AC Power'\n")
         self.assertFalse(b2["present"])
@@ -2703,6 +2703,108 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertIsNone(data2)
         self.assertIn("未闭合", err2)
         mock_sub.assert_not_called()
+
+    def test_v111_real_world_ux_bugfixes(self):
+        from agent.tools.instant_data import _extract_weather_city, fetch_instant_answer
+        from agent.tools.mac_control import _parse_pmset_battery
+
+        # 1) spotlight_search accepts both schema names (scope/ext/days/limit) & legacy names
+        sample_py = os.path.join(self.tmpdir, "sample_demo.py")
+        with open(sample_py, "w", encoding="utf-8") as fh:
+            fh.write("# header\ndef alpha():\n    return 1\n\ndef beta(x):\n    return x\n")
+
+        seen_mdfind_cmds = []
+
+        def fake_mdfind(cmd, **kw):
+            seen_mdfind_cmds.append(cmd)
+            return MagicMock(returncode=0, stdout=sample_py + "\n", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_mdfind):
+            sp_schema = self.a.execute_tool("spotlight_search", {"scope": self.tmpdir, "ext": "py", "days": 7, "limit": 5})
+            sp_legacy = self.a.execute_tool("spotlight_search", {"path": self.tmpdir, "file_type": "py", "modified_days": 7, "max_results": 5})
+        self.assertTrue(sp_schema["ok"])
+        self.assertTrue(sp_legacy["ok"])
+        self.assertEqual(sp_schema["total"], 1)
+        self.assertEqual(seen_mdfind_cmds[0], seen_mdfind_cmds[1])
+        self.assertIn("-onlyin", seen_mdfind_cmds[0])
+        self.assertIn("*.py", seen_mdfind_cmds[0][-1])
+        self.assertIn("$time.today(-7)", seen_mdfind_cmds[0][-1])
+
+        # 2) search_text supports single-file path with regex & line numbers
+        st_hit = self.a.execute_tool("search_text", {"path": sample_py, "query": r"def\s+\w+", "regex": True, "show_lines": True})
+        self.assertNotIn("error", st_hit)
+        self.assertTrue(st_hit["local_found"])
+        self.assertEqual(st_hit["total"], 2)
+        self.assertEqual(len(st_hit["lines"]), 2)
+        self.assertIn(":2: def alpha():", st_hit["lines"][0])
+        self.assertIn(":5: def beta(x):", st_hit["lines"][1])
+        st_miss = self.a.execute_tool("search_text", {"path": sample_py, "query": "nonexistent_symbol"})
+        self.assertNotIn("error", st_miss)
+        self.assertFalse(st_miss["local_found"])
+        self.assertEqual(st_miss["matches"], [])
+
+        # 3) Duplicate failed-tool circuit breaker stops infinite identical retry loops
+        bad_turn = {
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": "spotlight_search", "arguments": {}}}],
+            }
+        }
+        with patch.object(self.a, "_chat", return_value=bad_turn) as mock_chat:
+            reply = self.a.run_turn("spotlight search recently modified files")
+        self.assertEqual(mock_chat.call_count, 3)
+        self.assertIn("已中止重试", reply)
+        self.assertTrue(
+            any("严禁继续传完全相同的参数重试" in str(m.get("content", "")) for m in self.a.messages if m.get("role") == "system")
+        )
+
+        # 4) system_status multi-section comma/Chinese list + battery HHh MMm format
+        b_rem = _parse_pmset_battery("Now drawing from 'Battery Power'\n -InternalBattery-0\t91%; discharging; 8:11 remaining present: true\n")
+        self.assertEqual(b_rem["remaining"], "8h 11m remaining")
+        def fake_status_cmd(cmd, timeout=5):
+            if cmd[0] == "pmset":
+                return "Now drawing from 'AC Power'\n -InternalBattery-0\t95%; charged; 0:00 remaining\n"
+            if cmd[0] == "sysctl":
+                return str(16 * (1024 ** 3))
+            if cmd[0] == "vm_stat":
+                return "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages active: 262144.\n"
+            return ""
+
+        with patch.object(self.a, "_run_status_cmd", side_effect=fake_status_cmd):
+            ms = self.a.execute_tool("system_status", {"section": "battery,disk,memory"})
+            ms_zh = self.a.execute_tool("system_status", {"section": "电量、内存"})
+        self.assertTrue(ms["ok"])
+        self.assertEqual(set(ms.keys()), {"ok", "battery", "disk", "memory"})
+        self.assertEqual(set(ms_zh.keys()), {"ok", "battery", "memory"})
+        self.assertIn("error", self.a.execute_tool("system_status", {"section": "battery,gpu"}))
+
+        # 5) Multi-intent instant_data: world time + live weather in one query
+        self.assertEqual(_extract_weather_city("东京现在几点？天气怎么样？"), "东京")
+        self.assertEqual(_extract_weather_city("今天天气怎么样？"), "")
+        fake_wttr = json.dumps({
+            "current_condition": [{
+                "temp_C": "18", "FeelsLikeC": "17", "humidity": "55",
+                "windspeedKmph": "12", "lang_zh": [{"value": "晴"}],
+            }],
+            "weather": [{"mintempC": "12", "maxtempC": "20", "hourly": [{"chanceofrain": "10"}]}],
+        })
+        combo = fetch_instant_answer("东京现在几点？天气怎么样？", lambda url, timeout=4: fake_wttr if "wttr.in" in url else None)
+        self.assertIsNotNone(combo)
+        self.assertIn("实时世界时间（东京", combo)
+        self.assertIn("实时天气", combo)
+        self.assertIn("18°C", combo)
+
+        # 6) Cityless weather suppresses 7-link weather homepage dump in search_web
+        fake_portals = [{"title": f"Weather Portal {i}", "url": f"https://weather{i}.example.com", "snippet": "..."} for i in range(7)]
+        with patch.object(self.a, "_run_search_engines", return_value=("bing", fake_portals)):
+            w_res = self.a.execute_tool("search_web", {"query": "今天天气怎么样？"})
+        self.assertTrue(w_res["ok"])
+        self.assertTrue(w_res.get("instant_answer", "").startswith("实时天气提示："))
+        self.assertEqual(w_res["results"], [])
+        self.assertEqual(w_res["count"], 0)
+        self.assertEqual(w_res["engine"], "instant_data")
+        self.assertFalse(w_res.get("degraded", False))
 
 
 if __name__ == "__main__":

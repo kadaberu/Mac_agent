@@ -215,6 +215,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
         evidence_tools = []
         guard_hits = 0
         last_calls = []
+        repeat_error_counts = {}
         self._failed_lookups = set()
         want_open = bool(re.search(r"打开|跳转|访问|開いて|開く|open", user_text, re.I))
         tools = None if chat_turn else self._with_load_tools(self._select_tools(user_text) or self._fallback_core_tools())
@@ -413,6 +414,8 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
             self.messages.append({"role": "assistant", "content": content, "tool_calls": normalized_calls})
 
             missing_local_target = None
+            repeated_err_notice = None
+            abort_err_msg = None
             for cid, (name, args), result in zip(call_ids, parsed, self._execute_tools(parsed)):
                 canon = self._canonical_tool_name(name) or name
                 ok_evidence = (
@@ -434,11 +437,29 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                 if canon == "read_file" and "路径不存在" in (result.get("error") or ""):
                     missing_local_target = os.path.basename((args.get("path") or "").strip())
                     tools = self._ensure_web_tools(tools)
+                if result.get("error") and not result.get("cancelled"):
+                    sig = (canon, json.dumps(args, sort_keys=True, ensure_ascii=False))
+                    cnt = repeat_error_counts.get(sig, 0) + 1
+                    repeat_error_counts[sig] = cnt
+                    if cnt == 2:
+                        repeated_err_notice = (
+                            f"警告：你已连续使用相同参数调用 {name} 且再次失败（{result['error']}）。"
+                            "严禁继续传完全相同的参数重试，请根据报错调整参数、换用其他工具，或直接向用户说明失败原因。"
+                        )
+                    elif cnt >= 3:
+                        abort_err_msg = f"工具 {name} 连续多次失败已中止重试：{result['error']}"
                 result_text = json.dumps(result, ensure_ascii=False)
                 if len(result_text) > MAX_TOOL_RESULT_CHARS:
                     result_text = result_text[:MAX_TOOL_RESULT_CHARS] + " (truncated)"
                 self.messages.append({"role": "tool", "tool_call_id": cid, "name": name, "content": result_text})
             last_calls = parsed
+
+            if abort_err_msg:
+                self.messages.append({"role": "assistant", "content": abort_err_msg})
+                self._trim()
+                return abort_err_msg
+            if repeated_err_notice:
+                self.messages.append({"role": "system", "content": repeated_err_notice})
 
             if (
                 missing_local_target

@@ -84,6 +84,13 @@ def _parse_pmset_battery(raw):
     state = pct_m.group(2).strip()
     rem = (pct_m.group(3) or "").strip()
     rem = re.sub(r"\s*present:\s*(?:true|false).*$", "", rem, flags=re.I).strip()
+    # 将 pmset 的 HH:MM（如 8:11 remaining）转为明确的小时/分钟格式，避免小模型误读成“8分11秒”
+    rem = re.sub(
+        r"\b(\d+):(\d{2})\s+remaining\b",
+        lambda m: f"{int(m.group(1))}h {int(m.group(2)):02d}m remaining",
+        rem,
+        flags=re.I,
+    )
     return {
         "present": True,
         "power_source": power_source,
@@ -394,15 +401,34 @@ class MacControlMixin:
         return ""
 
     def _tool_system_status(self, args):
-        section = (args.get("section") or "all").strip().lower()
-        if section not in {"all", "battery", "disk", "memory", "cpu", "wifi"}:
-            return {"error": f"不支持的状态分类：{section}（可选 all / battery / disk / memory / cpu / wifi）"}
+        raw_section = (args.get("section") or "all").strip().lower()
+        sec_aliases = {
+            "all": "all", "全部": "all",
+            "battery": "battery", "batt": "battery", "power": "battery", "电量": "battery", "电池": "battery", "バッテリー": "battery",
+            "disk": "disk", "storage": "disk", "磁盘": "disk", "硬盘": "disk", "ディスク": "disk",
+            "memory": "memory", "mem": "memory", "ram": "memory", "内存": "memory", "メモリ": "memory",
+            "cpu": "cpu", "load": "cpu",
+            "wifi": "wifi", "wi-fi": "wifi", "network": "wifi", "net": "wifi",
+        }
+        tokens = [tok for tok in re.split(r"[,，、\s/|]+", raw_section) if tok]
+        sections = set()
+        unknown = []
+        for tok in tokens:
+            mapped = sec_aliases.get(tok)
+            if mapped:
+                sections.add(mapped)
+            else:
+                unknown.append(tok)
+        if not sections or unknown:
+            return {"error": f"不支持的状态分类：{', '.join(unknown) or raw_section}（可选 all / battery / disk / memory / cpu / wifi，支持逗号组合）"}
+        if "all" in sections:
+            sections = {"battery", "disk", "memory", "cpu", "wifi"}
 
         out = {"ok": True}
-        if section in ("all", "battery"):
+        if "battery" in sections:
             out["battery"] = _parse_pmset_battery(self._run_status_cmd(["pmset", "-g", "batt"]))
 
-        if section in ("all", "disk"):
+        if "disk" in sections:
             du = shutil.disk_usage("/")
             out["disk"] = {
                 "mount": "/",
@@ -412,12 +438,12 @@ class MacControlMixin:
                 "used_percent": round((du.used / du.total) * 100, 1) if du.total else 0.0,
             }
 
-        if section in ("all", "memory"):
+        if "memory" in sections:
             mem_raw = self._run_status_cmd(["sysctl", "-n", "hw.memsize"]).strip()
             total_bytes = int(mem_raw) if mem_raw.isdigit() else 0
             out["memory"] = _parse_vm_stat_memory(self._run_status_cmd(["vm_stat"]), total_bytes)
 
-        if section in ("all", "cpu"):
+        if "cpu" in sections:
             brand = self._run_status_cmd(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
             top_raw = self._run_status_cmd(["top", "-l", "1", "-n", "0"], timeout=6)
             ps_raw = "" if top_raw else self._run_status_cmd(["ps", "-A", "-o", "%cpu"])
@@ -429,7 +455,7 @@ class MacControlMixin:
                 top_raw=top_raw, ps_raw=ps_raw, cores=os.cpu_count(), load_avg=load_avg, brand=brand
             )
 
-        if section in ("all", "wifi"):
+        if "wifi" in sections:
             ports_raw = self._run_status_cmd(["networksetup", "-listallhardwareports"])
             dev = "en0"
             m = re.search(r"Hardware Port:\s*(?:Wi-Fi|AirPort)\s*\nDevice:\s*(\S+)", ports_raw, re.I)
