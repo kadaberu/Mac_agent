@@ -35,7 +35,7 @@ class HttpClientMixin:
 
     @classmethod
     def _note_structure_drift(cls, query, engine, reason):
-        """线程安全地记录「收到 HTML 但解析出 0 条结果」的站点结构疑似变化信号。"""
+        """Thread-safely record suspected HTML structure drift when non-empty HTML yields 0 parsed results."""
         key = (query or "").strip().casefold()
         if not key:
             return
@@ -105,7 +105,7 @@ class HttpClientMixin:
                 new_cache[key] = (now, value)
                 setattr(HttpClientMixin, attr, new_cache)
 
-    # ---------- 代理自动探测 ----------
+    # ---------- Proxy Auto-Probing ----------
 
     @classmethod
     def _probe_port(cls, port):
@@ -118,7 +118,7 @@ class HttpClientMixin:
 
     @classmethod
     def _http_proxy(cls):
-        """返回可用 HTTP 代理：env 指定优先，其次并发极速探测常见本地代理端口（<10ms）。"""
+        """Return usable HTTP proxy: env var first, then fast parallel probe of common local proxy ports (<10ms)."""
         if cls._proxy_cache is not None:
             return cls._proxy_cache
         proxy = (
@@ -145,7 +145,7 @@ class HttpClientMixin:
             return False
         return any(host == d or host.endswith("." + d) for d in DOMESTIC_DOMAINS)
 
-    # ---------- URL 与站点归一化及协议 / SSRF 安全校验 ----------
+    # ---------- URL / Site Normalization & Scheme / SSRF Validation ----------
 
     _ALLOWED_URL_SCHEMES = ("http", "https")
     _BLOCKED_HOST_EXACT = frozenset({
@@ -179,30 +179,30 @@ class HttpClientMixin:
 
     @classmethod
     def _validate_public_http_url(cls, url):
-        """严格校验外部请求 URL：仅允许 http/https，阻止 file:// 等任意协议及回环/内网/元数据 SSRF。"""
+        """Strictly validate outbound URL: allow http/https only; block file://, custom schemes, and loopback/private/metadata SSRF."""
         u = (url or "").strip()
         try:
             parsed = urllib.parse.urlparse(u)
         except Exception:
-            return False, f"无效 URL：{u}"
+            return False, f"Invalid URL: {u}"
         scheme = (parsed.scheme or "").lower()
         if scheme not in cls._ALLOWED_URL_SCHEMES:
-            return False, f"安全策略仅允许 http/https 协议，已拒绝：{scheme or '(无协议)'}://"
+            return False, f"Security policy allows http/https URLs only; rejected scheme: {scheme or '(none)'}://"
         host = (parsed.hostname or "").strip().lower().rstrip(".")
         if not host:
-            return False, f"URL 缺少有效主机名：{u}"
+            return False, f"URL is missing a valid hostname: {u}"
         if host in cls._BLOCKED_HOST_EXACT or any(host.endswith(sfx) for sfx in cls._BLOCKED_HOST_SUFFIXES):
-            return False, f"安全策略禁止抓取本机或内网地址（SSRF 防护）：{host}"
-        # 1) 字面 IP 校验（涵盖 IPv4 / IPv6 / IPv4-mapped IPv6）
+            return False, f"Security policy blocks localhost or internal network hosts (SSRF protection): {host}"
+        # 1) Literal IP check (IPv4 / IPv6 / IPv4-mapped IPv6)
         try:
             ip_obj = ipaddress.ip_address(host)
             mapped = getattr(ip_obj, "ipv4_mapped", None)
             if cls._is_blocked_ip(ip_obj) or (mapped is not None and cls._is_blocked_ip(mapped)):
-                return False, f"安全策略禁止抓取内网/回环 IP（SSRF 防护）：{host}"
+                return False, f"Security policy blocks private or loopback IP addresses (SSRF protection): {host}"
             return True, ""
         except ValueError:
             pass
-        # 2) DNS 解析结果校验（若离线或走代理导致解析失败，放行给后续网络层；若解析到内网/回环 IP 则直接拦截）
+        # 2) DNS resolution check (if resolution fails offline or behind a proxy, defer to transport; block if it resolves to private/loopback)
         try:
             infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
             for _fam, _type, _proto, _canon, sockaddr in infos:
@@ -211,7 +211,7 @@ class HttpClientMixin:
                     ip_obj = ipaddress.ip_address(ip_str)
                     mapped = getattr(ip_obj, "ipv4_mapped", None)
                     if cls._is_blocked_ip(ip_obj) or (mapped is not None and cls._is_blocked_ip(mapped)):
-                        return False, f"安全策略拦截：{host} 解析到内网/回环地址 {ip_str}（SSRF 防护）"
+                        return False, f"Security policy blocked request: {host} resolves to private/loopback IP {ip_str} (SSRF protection)"
                 except ValueError:
                     continue
         except OSError:
@@ -219,7 +219,7 @@ class HttpClientMixin:
         return True, ""
 
     def _guard_exfiltration(self, target_url, tool_name):
-        """防间接提示注入数据外传：本轮已读本地文件后再访问用户未明确指定的外部 URL 时，强制弹出人工确认。"""
+        """Anti-exfiltration gate: require human confirmation before fetching an unprompted external URL after reading local files."""
         read_sensitive = bool(getattr(self, "_turn_read_sensitive", False))
         read_local = bool(getattr(self, "_turn_read_local", False))
         saw_untrusted = bool(getattr(self, "_turn_saw_untrusted", False))
@@ -230,25 +230,25 @@ class HttpClientMixin:
             return None
         parsed = urllib.parse.urlparse(target_url)
         host = (parsed.hostname or "").lower()
-        # 仅在以下高风险情形拦截：读过敏感凭证、已接触不可信外部文本、或 URL 携带 query/超长路径（典型外传通道）
+        # Trigger only in high-risk conditions: sensitive credential read, untrusted content seen, or query/fragment/long URL channel
         high_risk = read_sensitive or saw_untrusted or bool(parsed.query) or bool(parsed.fragment) or len(target_url) > 96
         if not high_risk:
             return None
         if host and host in user_text.lower() and not parsed.query and not read_sensitive:
             return None
         steps = [
-            f"安全确认（防数据外传）：本轮已读取本地文件，{tool_name} 即将访问外部地址：",
+            f"Security confirmation (exfiltration protection): local files were read this turn, and {tool_name} is about to access an external URL:",
             f"  {target_url}",
         ]
         if not self._ask(steps):
-            res = {"error": "安全策略拦截：用户取消外部网址访问", "cancelled": True}
+            res = {"error": "Blocked by security policy: user cancelled external URL request", "cancelled": True}
             self._audit(tool_name, {"url": target_url}, res, False)
             return res
         return None
 
     @staticmethod
     def _normalize_url(url):
-        """把网站名补全成完整 http(s) 网址；严禁放行 file:// 等非 http(s) 协议。"""
+        """Normalize a site name or domain to a full http(s) URL; never allow file:// or non-http(s) schemes."""
         url = (url or "").strip()
         if not url:
             return None
@@ -268,7 +268,7 @@ class HttpClientMixin:
 
     @staticmethod
     def _normalize_site(site):
-        """容错处理站点参数：bilibili.com / www.youtube.com / B站 / 必应 都能归一化。"""
+        """Normalize site names such as bilibili.com, www.youtube.com, B站, or Bing."""
         s = (site or "").strip().lower()
         s = s.replace("https://", "").replace("http://", "").replace("www.", "")
         s = s.split("/")[0].rstrip(".")
@@ -279,7 +279,7 @@ class HttpClientMixin:
 
     @staticmethod
     def _url_from_user_text(text):
-        """从用户原话提取网址：完整 URL 优先（去尾标点），其次常见网站名（ASCII 词边界匹配）。"""
+        """Extract a URL from user text: full URL first (stripping trailing punctuation), then known site names with ASCII word boundaries."""
         m = re.search(r"https?://[^\s，。、；！？]+", text)
         if m:
             cleaned = m.group(0).rstrip(")>].,;:'\"!?】》」』")
@@ -309,7 +309,7 @@ class HttpClientMixin:
             return "youtube"
         return None
 
-    # ---------- 浏览器打开 ----------
+    # ---------- Browser Launch ----------
 
     @staticmethod
     def _normalize_media_url(url):
@@ -322,14 +322,14 @@ class HttpClientMixin:
 
     def _open_url_in_browser(self, url, timeout=15):
         if not self._is_http_url(url):
-            return False, f"安全策略仅允许打开 http/https 网址：{url}"
+            return False, f"Security policy allows opening http/https URLs only: {url}"
         url = self._normalize_media_url(url)
         m = re.search(r"youtube\.com/@([^/?#]+)", url)
         if m and re.search(r"[^\x00-\x7f]", m.group(1)):
-            return False, f"疑似拼出来的中文频道链接（@{m.group(1)}），请先用 lookup_creator 查真实句柄"
+            return False, f"Suspected fabricated non-ASCII YouTube handle (@{m.group(1)}); call lookup_creator to find the real handle first"
         m = re.search(r"space\.bilibili\.com/([^/?#]+)", url)
         if m and not m.group(1).isdigit():
-            return False, f"疑似拼出来的B站空间链接（{m.group(1)}），请先用 lookup_creator 查真实 UID"
+            return False, f"Suspected fabricated Bilibili space URL ({m.group(1)}); call lookup_creator to find the numeric UID first"
         attempts = [
             ["open", url],
             ["open", "-a", "Safari", url],
@@ -354,11 +354,11 @@ class HttpClientMixin:
         self._audit(tool_name, args, result, True)
         return result
 
-    # ---------- HTTP 抓取与 HTML 正文/链接提取 ----------
+    # ---------- HTTP Fetching & HTML Text/Link Extraction ----------
 
     @staticmethod
     def _decode_html_bytes(raw_bytes):
-        """按 HTML meta charset → UTF-8 → GB18030 顺序解码，避免中文网站乱码。"""
+        """Decode HTML bytes via meta charset -> UTF-8 -> GB18030 to avoid mojibake on CJK sites."""
         head = raw_bytes[:4096].decode("ascii", errors="ignore")
         m = re.search(r'charset\s*=\s*["\']?\s*([a-zA-Z0-9_\-]+)', head, re.I)
         candidates = []
@@ -411,7 +411,7 @@ class HttpClientMixin:
         return self._decode_html_bytes(raw[:max_bytes])
 
     def _build_proxy_plans(self, url, use_proxy=None):
-        """统一代理调度计划：国内站点直连优先，海外站点代理优先，支持显式强制/禁用。"""
+        """Build proxy schedule: direct-first for domestic domains, proxy-first for overseas, or explicit override."""
         proxy = self._http_proxy()
         if use_proxy is True:
             return [proxy] if proxy else [""]
@@ -422,7 +422,7 @@ class HttpClientMixin:
         return [proxy, ""] if proxy else [""]
 
     def _fetch_with_policy(self, url, timeout=15, max_bytes=2 * 1024 * 1024, headers=None, use_proxy=None, retries=1):
-        """统一抓取策略 helper：集中管理代理顺序、超时控制与短退避重试。"""
+        """Unified HTTP fetch helper managing proxy ordering, timeouts, and short backoff retries."""
         plans = self._build_proxy_plans(url, use_proxy=use_proxy)
         attempts = max(1, int(retries))
         for p in plans:
@@ -435,7 +435,7 @@ class HttpClientMixin:
         return None
 
     def _fetch_html(self, url, timeout=15, max_bytes=2 * 1024 * 1024, headers=None, use_proxy=None, retries=1):
-        """用 curl 抓取网页 HTML：支持 gzip/br 解压、线程安全 TTL 内存缓存与统一重试/代理策略。"""
+        """Fetch HTML via curl with compression, thread-safe TTL cache, and unified proxy/retry policy."""
         cache_key = (url, use_proxy, tuple(sorted((headers or {}).items())))
         cached = self._cache_get("_html_cache", cache_key, WEB_CACHE_TTL)
         if cached is not None:
@@ -451,7 +451,7 @@ class HttpClientMixin:
 
     @staticmethod
     def _html_to_text(raw_html):
-        """提取页面标题、摘要和干净正文（去注释/脚本/样式/导航/页脚，完整解码 HTML5 实体）。"""
+        """Extract page title, meta description, and clean body text (stripping scripts/styles/nav/footer)."""
         title_m = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw_html)
         title = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", "", title_m.group(1)))).strip() if title_m else ""
         desc_m = re.search(
@@ -475,9 +475,9 @@ class HttpClientMixin:
 
         header_parts = []
         if title:
-            header_parts.append(f"标题：{title}")
+            header_parts.append(f"Title: {title}")
         if desc and desc not in body[:400]:
-            header_parts.append(f"简介：{desc}")
+            header_parts.append(f"Description: {desc}")
         if header_parts:
             return "\n".join(header_parts) + ("\n\n" + body if body else "")
         return body

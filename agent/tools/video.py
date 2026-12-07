@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ..config import CREATOR_SEARCH_URLS, SITE_NAMES
 
-# YouTube 搜索页 ytInitialData 内嵌视频卡片标记 (https://www.youtube.com/results)
+# YouTube search page ytInitialData embedded video card marker (https://www.youtube.com/results)
 _YT_VIDEO_RENDERER_MARKER = '"videoRenderer":{'
 
 
@@ -65,9 +65,9 @@ class VideoToolsMixin:
                 query = cname
         sort = ""
         if re.search(r"最近|最新|newest", user_text):
-            sort = "最新"
-        elif re.search(r"播放量|最高|热门", user_text):
-            sort = "播放量"
+            sort = "newest"
+        elif re.search(r"播放量|最高|热门|views|popular", user_text, re.I):
+            sort = "views"
         return query, site, sort
 
     def _auto_play(self, query, site, content, evidence_tools, sort=""):
@@ -90,7 +90,7 @@ class VideoToolsMixin:
         evidence_tools.append("search_video")
         self.messages.append({
             "role": "system",
-            "content": "search_video 已执行并打开视频页，请基于工具结果如实总结。",
+            "content": "search_video has been executed and opened the video page; summarize factually based on the tool result.",
         })
         return True
 
@@ -105,7 +105,7 @@ class VideoToolsMixin:
             return False
         ok2, err2 = self._open_url_in_browser(lr["url"])
         result = (
-            {"ok": True, "action": f"已打开 {name} 的主页 {lr['url']}"}
+            {"ok": True, "action": f"Opened homepage for {name}: {lr['url']}"}
             if ok2 else {"error": err2}
         )
         self.messages.append({
@@ -130,7 +130,7 @@ class VideoToolsMixin:
         evidence_tools.append("open_url")
         self.messages.append({
             "role": "system",
-            "content": "已代为查询并打开真实主页，请基于工具结果如实总结。",
+            "content": "Resolved and opened the verified creator homepage; summarize factually based on the tool result.",
         })
         return True
 
@@ -141,13 +141,13 @@ class VideoToolsMixin:
             url += f"{sep}autoplay=1"
         return url
 
-    # ---------- 视频搜索（yt-dlp + B站官方 API） ----------
+    # ---------- Video Search (yt-dlp + Bilibili official API) ----------
 
     def _ytdlp_search(self, prefix, count, query, full_only=False):
-        """用 yt-dlp 搜索视频，始终返回真实网页链接（绝不返回 googlevideo.com CDN 流地址）。"""
+        """Search videos via yt-dlp, always returning webpage URLs (never googlevideo.com CDN streams)."""
         yt = shutil.which("yt-dlp")
         if not yt:
-            return None, "缺少 yt-dlp，请先安装：pip3 install --user yt-dlp （或 brew install yt-dlp），装完重试"
+            return None, "yt-dlp is not installed; install via `brew install yt-dlp` (or `pip3 install --user yt-dlp`) and retry"
         modes = [(False, 90)] if full_only else [(True, 45), (False, 90)]
         for flat, timeout in modes:
             cmd = [yt, "--ignore-errors", "--no-warnings", "--dump-json"]
@@ -184,7 +184,7 @@ class VideoToolsMixin:
                 if "ytsearch" in prefix:
                     url = self._add_youtube_autoplay(url)
                 entries.append({
-                    "title": data.get("title") or "无标题",
+                    "title": data.get("title") or "Untitled",
                     "url": url,
                     "view_count": data.get("view_count"),
                 })
@@ -207,10 +207,10 @@ class VideoToolsMixin:
                 return entries, ""
             if not flat and proc.returncode != 0:
                 return None, (proc.stderr or proc.stdout or "")[-300:]
-        return None, "没有搜到结果（站点可能反爬，稍后重试，或改用 search_web 检索）"
+        return None, "No video results found (the site may be rate-limiting; retry later or use search_web)"
 
     def _yt_web_search(self, query, count=6, sort=""):
-        """零依赖 YouTube 原生检索（无需安装 yt-dlp）：直接解析 YouTube 搜索页，失败时回退 Brave。"""
+        """Zero-dependency native YouTube search (without yt-dlp): parse YouTube results HTML, falling back to Brave."""
         url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query)
         if sort == "views":
             url += "&sp=CAMSAhAB"
@@ -247,7 +247,7 @@ class VideoToolsMixin:
                             view_count = int(digits)
                     seen.add(vid)
                     entries.append({
-                        "title": title or "无标题",
+                        "title": title or "Untitled",
                         "url": self._add_youtube_autoplay(f"https://www.youtube.com/watch?v={vid}"),
                         "view_count": view_count,
                     })
@@ -261,7 +261,7 @@ class VideoToolsMixin:
                 if "youtube.com/watch" in u and u not in seen:
                     seen.add(u)
                     entries.append({
-                        "title": it.get("title") or "无标题",
+                        "title": it.get("title") or "Untitled",
                         "url": self._add_youtube_autoplay(u),
                         "view_count": None,
                     })
@@ -284,7 +284,7 @@ class VideoToolsMixin:
         else:
             sort = ""
         if not query:
-            return {"error": "搜索关键词不能为空"}
+            return {"error": "Search query cannot be empty"}
         if site in ("youtube", "油管"):
             count = max(index, 5)
             results, err = None, ""
@@ -302,7 +302,7 @@ class VideoToolsMixin:
                 if results:
                     err = ""
                 elif not err:
-                    err = "未在 YouTube 搜到相关视频，请稍后重试或换个关键词"
+                    err = "No matching YouTube videos found; retry later or try different keywords"
         elif site in ("bilibili", "b站", "哔哩哔哩"):
             count = max(index, 5)
             order = {"views": "click", "newest": "pubdate"}.get(sort, "")
@@ -313,18 +313,18 @@ class VideoToolsMixin:
             if sort == "views" and results:
                 results = sorted(results, key=lambda e: e.get("view_count") or 0, reverse=True)
         else:
-            return {"error": f"site 只支持 youtube / bilibili，收到：{site}"}
+            return {"error": f"site only supports youtube / bilibili, got: {site}"}
         if not results:
             return {"error": err}
         if index > len(results):
-            return {"error": f"只找到 {len(results)} 条结果，没有第 {index} 条"}
+            return {"error": f"Only found {len(results)} result(s); result #{index} does not exist"}
         target = results[index - 1]
         ok, open_err = self._open_url_in_browser(target["url"])
         if not ok:
-            return {"error": f"打开视频失败：{open_err}"}
+            return {"error": f"Failed to open video: {open_err}"}
         result = {
             "ok": True,
-            "action": f"已打开第 {index} 个视频：{target['title'][:60]}",
+            "action": f"Opened video #{index}: {target['title'][:60]}",
             "top": results[:5],
             "opened": target,
         }
@@ -335,20 +335,20 @@ class VideoToolsMixin:
         site = self._normalize_site(args.get("site") or "")
         name = (args.get("name") or "").strip()
         if not name:
-            return {"error": "创作者名称不能为空"}
+            return {"error": "Creator name cannot be empty"}
         template = CREATOR_SEARCH_URLS.get(site)
         if not template:
-            return {"error": f"不支持的站点：{site}（支持 youtube / bilibili）"}
+            return {"error": f"Unsupported site: {site} (supported: youtube / bilibili)"}
         url = template.format(urllib.parse.quote(name))
-        return self._open_and_audit(url, "search_creator", args, f"已打开 {site} 创作者搜索：{name}")
+        return self._open_and_audit(url, "search_creator", args, f"Opened {site} creator search for: {name}")
 
-    # ---------- 创作者真实频道/UID 查找 ----------
+    # ---------- Verified Creator Channel / UID Lookup ----------
 
     def _tool_lookup_creator(self, args):
         site = self._normalize_site(args.get("site") or "")
         name = (args.get("name") or "").strip()
         if not name:
-            return {"error": "创作者名称不能为空"}
+            return {"error": "Creator name cannot be empty"}
         if args.get("open_search_page"):
             return self._tool_search_creator(args)
         if site in ("youtube", "油管"):
@@ -381,11 +381,11 @@ class VideoToolsMixin:
                     "name": name,
                     "handle": first["url"].split("/")[-1],
                     "url": first["url"],
-                    "candidates": [f"{c['name'] or name}（{c['url']}）" for c in channels],
+                    "candidates": [f"{c['name'] or name} ({c['url']})" for c in channels],
                 }
             return {
-                "error": f"在 YouTube 没找到创作者：{name}（可打开搜索页人工确认：{search_url}）。"
-                "若终端连不上 YouTube，请设置 MAC_AGENT_PROXY（如 http://127.0.0.1:7890）后重试",
+                "error": f"Creator not found on YouTube: {name} (open search page manually: {search_url}). "
+                "If your terminal cannot reach YouTube, set MAC_AGENT_PROXY (e.g. http://127.0.0.1:7890) and retry",
             }
         if site in ("bilibili", "b站", "哔哩哔哩"):
             search_url = "https://search.bilibili.com/upuser?keyword={}".format(urllib.parse.quote(name))
@@ -417,13 +417,13 @@ class VideoToolsMixin:
                     "name": name,
                     "uid": first["uid"],
                     "url": f"https://space.bilibili.com/{first['uid']}",
-                    "candidates": [f"{u['uname']}（UID {u['uid']}）" for u in users],
+                    "candidates": [f"{u['uname']} (UID {u['uid']})" for u in users],
                 }
             return {
-                "error": f"暂时无法解析B站UP主：{name}（API 和页面都没拿到结果，可能是反爬；"
-                f"可打开搜索页人工确认：{search_url}）",
+                "error": f"Could not resolve Bilibili creator: {name} (API and page scrape returned no match; "
+                f"open search page manually: {search_url})",
             }
-        return {"error": f"不支持的站点：{site}（支持 youtube / bilibili）"}
+        return {"error": f"Unsupported site: {site} (supported: youtube / bilibili)"}
 
     def _bili_search_users(self, name):
         api_url = (
@@ -524,7 +524,7 @@ class VideoToolsMixin:
         return channels[:5]
 
     def _resolve_bili_bvid(self, vid):
-        """B站数字视频 id → 通过官方 API 查真实 BV id；失败返回 None。"""
+        """Resolve numeric Bilibili aid -> real BV id via official API; returns None on failure."""
         try:
             raw = self._fetch_html(
                 f"https://api.bilibili.com/x/web-interface/view?aid={vid}",
@@ -540,7 +540,7 @@ class VideoToolsMixin:
         return None
 
     def _resolve_bili_view(self, bvid):
-        """根据 BV 号查 B站视频真实标题与播放量（用于补全 yt-dlp 扁平列表缺失的标题）。"""
+        """Fetch Bilibili title and view count by BV id (fills titles missing from yt-dlp flat listings)."""
         try:
             raw = self._fetch_html(
                 f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}",
@@ -560,7 +560,7 @@ class VideoToolsMixin:
         return None
 
     def _fetch_video_or_channel(self, target, yt):
-        """提取 YouTube / B站 视频简介或频道/空间最近视频列表。"""
+        """Extract YouTube / Bilibili video metadata or recent videos from a channel/space."""
         is_channel = (
             "youtube.com/@" in target or "/channel/" in target
             or "space.bilibili.com" in target
@@ -603,10 +603,10 @@ class VideoToolsMixin:
                         metas = list(ex.map(lambda p: self._resolve_bili_view(p[1]), missing_bv))
                     for (it, _), meta in zip(missing_bv, metas):
                         if meta and meta.get("title"):
-                            v_str = f"（播放 {meta['views']}）" if meta.get("views") is not None else ""
+                            v_str = f" ({meta['views']} views)" if meta.get("views") is not None else ""
                             it["title"] = f"{meta['title']}{v_str}"
-            lines = [f"- {it['title'] or '无标题'}  {it['url']}" for it in items]
-            return "频道/空间最近内容：\n" + "\n".join(lines) if lines else ""
+            lines = [f"- {it['title'] or 'Untitled'}  {it['url']}" for it in items]
+            return "Recent channel/space videos:\n" + "\n".join(lines) if lines else ""
 
         proxy = self._http_proxy()
         proc = subprocess.run(
@@ -621,12 +621,12 @@ class VideoToolsMixin:
             except json.JSONDecodeError:
                 continue
             parts = [
-                f"标题：{data.get('title') or '无标题'}",
-                f"作者：{data.get('uploader') or data.get('channel') or '未知'}",
-                f"播放量：{data.get('view_count') or '未知'}",
+                f"Title: {data.get('title') or 'Untitled'}",
+                f"Creator: {data.get('uploader') or data.get('channel') or 'Unknown'}",
+                f"Views: {data.get('view_count') or 'Unknown'}",
             ]
             desc = (data.get("description") or "").strip()
             if desc:
-                parts.append(f"简介：{desc[:1000]}")
+                parts.append(f"Description: {desc[:1000]}")
             return "\n".join(parts)
         return ""

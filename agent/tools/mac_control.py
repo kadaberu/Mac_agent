@@ -63,7 +63,7 @@ function run(argv) {
     return JSON.stringify({ ok: true, title: opts.withTitle, message: args.message || "" });
   }
 
-  return JSON.stringify({ error: "不支持的系统控制操作：" + action });
+  return JSON.stringify({ error: "Unsupported system control action: " + action });
 }
 """
 
@@ -84,7 +84,7 @@ def _parse_pmset_battery(raw):
     state = pct_m.group(2).strip()
     rem = (pct_m.group(3) or "").strip()
     rem = re.sub(r"\s*present:\s*(?:true|false).*$", "", rem, flags=re.I).strip()
-    # 将 pmset 的 HH:MM（如 8:11 remaining）转为明确的小时/分钟格式，避免小模型误读成“8分11秒”
+    # Convert pmset HH:MM (e.g. '8:11 remaining') into explicit hours/minutes so small models don't misread it as 8m11s.
     rem = re.sub(
         r"\b(\d+):(\d{2})\s+remaining\b",
         lambda m: f"{int(m.group(1))}h {int(m.group(2)):02d}m remaining",
@@ -252,15 +252,15 @@ class MacControlMixin:
         if action == "set_volume":
             raw_v = args.get("volume")
             if raw_v is None:
-                return {"error": "请提供 volume 音量数值（0-100）"}
+                return {"error": "Please provide a volume level (0-100)"}
             try:
                 lvl = max(0, min(100, int(round(float(raw_v)))))
             except (TypeError, ValueError):
-                return {"error": f"无效音量值：{raw_v}（应为 0-100）"}
+                return {"error": f"Invalid volume value: {raw_v} (must be 0-100)"}
             data, err = self._run_mac_jxa("System", _JXA_SYSTEM_CONTROL, {"action": "set_volume", "volume": lvl})
             if err:
                 return {"error": err}
-            data["action"] = f"已将系统音量调至 {lvl}%"
+            data["action"] = f"Set system volume to {lvl}%"
             self._audit("mac_system_control", args, data, True)
             return data
 
@@ -268,7 +268,7 @@ class MacControlMixin:
             data, err = self._run_mac_jxa("System", _JXA_SYSTEM_CONTROL, {"action": action})
             if err:
                 return {"error": err}
-            data["action"] = "系统已静音" if data.get("muted") else "系统已取消静音"
+            data["action"] = "Muted system audio" if data.get("muted") else "Unmuted system audio"
             self._audit("mac_system_control", args, data, True)
             return data
 
@@ -283,12 +283,12 @@ class MacControlMixin:
             elif mode in ("状態", "状态"):
                 mode = "status"
             elif mode not in ("dark", "light", "toggle", "status"):
-                return {"error": f"不支持的外观模式：{mode}（可选 dark / light / toggle / status）"}
+                return {"error": f"Unsupported appearance mode: {mode} (valid: dark / light / toggle / status)"}
             data, err = self._run_mac_jxa("System Events", _JXA_SYSTEM_CONTROL, {"action": "dark_mode", "mode": mode})
             if err:
                 return {"error": err}
             if mode != "status":
-                data["action"] = "已切换为深色模式" if data.get("dark_mode") else "已切换为浅色模式"
+                data["action"] = "Switched to Dark Mode" if data.get("dark_mode") else "Switched to Light Mode"
                 self._audit("mac_system_control", args, data, True)
             return data
 
@@ -298,38 +298,38 @@ class MacControlMixin:
             subtitle = (args.get("subtitle") or "").strip()
             sound = (args.get("sound") or "").strip()
             if not message:
-                return {"error": "通知内容 message 不能为空"}
+                return {"error": "Notification message cannot be empty"}
             data, err = self._run_mac_jxa(
                 "System", _JXA_SYSTEM_CONTROL,
                 {"action": "notify", "title": title, "subtitle": subtitle, "message": message, "sound": sound},
             )
             if err:
                 return {"error": err}
-            data["action"] = f"已发送系统通知：{title}"
+            data["action"] = f"Sent notification: {title}"
             self._audit("mac_system_control", args, data, True)
             return data
 
         if action == "sleep":
             lang = getattr(self, "active_lang", "en")
             if not self._ask([t("ask_sleep", lang)]):
-                res = {"error": "用户取消", "cancelled": True}
+                res = {"error": "Cancelled by user", "cancelled": True}
                 self._audit("mac_system_control", args, res, False)
                 return res
             exe = shutil.which("pmset") or "/usr/bin/pmset"
             try:
                 proc = subprocess.run([exe, "sleepnow"], timeout=10, capture_output=True, text=True)
             except Exception as exc:
-                return {"error": f"触发休眠失败：{exc}"}
+                return {"error": f"Failed to trigger sleep: {exc}"}
             if proc.returncode != 0:
-                return {"error": f"触发休眠失败：{(proc.stderr or proc.stdout or '').strip()[:200]}"}
-            res = {"ok": True, "action": "已发送系统休眠指令"}
+                return {"error": f"Failed to trigger sleep: {(proc.stderr or proc.stdout or '').strip()[:200]}"}
+            res = {"ok": True, "action": "Sent system sleep command"}
             self._audit("mac_system_control", args, res, True)
             return res
 
         if action == "caffeinate_status":
             state = self._read_caffeinate_state()
             if not state:
-                return {"ok": True, "active": False, "message": "当前未开启防休眠"}
+                return {"ok": True, "active": False, "message": "Prevent-sleep (caffeinate) is not currently active"}
             return {"ok": True, "active": True, **state}
 
         if action == "caffeinate_stop":
@@ -337,7 +337,7 @@ class MacControlMixin:
             res = {
                 "ok": True,
                 "stopped": stopped,
-                "action": "已停止防休眠" if stopped else "当前没有由 Mac Agent 启动的防休眠任务",
+                "action": "Stopped caffeinate" if stopped else "No active caffeinate task started by Mac Agent",
             }
             if prev:
                 res["previous_pid"] = prev.get("pid")
@@ -349,10 +349,10 @@ class MacControlMixin:
             try:
                 mins = max(1, min(24 * 60, int(round(float(minutes)))))
             except (TypeError, ValueError):
-                return {"error": f"无效防休眠时长：{minutes}（单位：分钟，1-1440）"}
+                return {"error": f"Invalid caffeinate duration: {minutes} (minutes, 1-1440)"}
             lang = getattr(self, "active_lang", "en")
             if not self._ask([t("ask_caffeinate", lang, mins=mins, secs=mins * 60)]):
-                res = {"error": "用户取消", "cancelled": True}
+                res = {"error": "Cancelled by user", "cancelled": True}
                 self._audit("mac_system_control", args, res, False)
                 return res
             self._stop_managed_caffeinate()
@@ -366,7 +366,7 @@ class MacControlMixin:
                     start_new_session=True,
                 )
             except Exception as exc:
-                return {"error": f"启动防休眠失败：{exc}"}
+                return {"error": f"Failed to start caffeinate: {exc}"}
             now = _dt.datetime.now()
             until = (now + _dt.timedelta(minutes=mins)).strftime("%Y-%m-%d %H:%M")
             state = {"pid": proc.pid, "minutes": mins, "started_at": now.strftime("%Y-%m-%d %H:%M"), "until": until}
@@ -377,14 +377,14 @@ class MacControlMixin:
                     json.dump(state, fh, ensure_ascii=False)
             except OSError:
                 pass
-            res = {"ok": True, **state, "action": f"已开启防休眠 {mins} 分钟（至 {until}）"}
+            res = {"ok": True, **state, "action": f"Started caffeinate for {mins} minutes (until {until})"}
             self._audit("mac_system_control", args, res, True)
             return res
 
         return {
             "error": (
-                f"不支持的系统控制操作：{action}（可选 get_volume / set_volume / mute / unmute / "
-                "toggle_mute / dark_mode / notify / sleep / caffeinate / caffeinate_status / caffeinate_stop）"
+                f"Unsupported system control action: {action} (valid: get_volume / set_volume / mute / unmute / "
+                "toggle_mute / dark_mode / notify / sleep / caffeinate / caffeinate_status / caffeinate_stop)"
             )
         }
 
@@ -420,7 +420,7 @@ class MacControlMixin:
             else:
                 unknown.append(tok)
         if not sections or unknown:
-            return {"error": f"不支持的状态分类：{', '.join(unknown) or raw_section}（可选 all / battery / disk / memory / cpu / wifi，支持逗号组合）"}
+            return {"error": f"Unsupported status section(s): {', '.join(unknown) or raw_section} (valid: all / battery / disk / memory / cpu / wifi; comma-separated supported)"}
         if "all" in sections:
             sections = {"battery", "disk", "memory", "cpu", "wifi"}
 
@@ -481,7 +481,7 @@ class MacControlMixin:
         }
         norm_mode = mode_map.get(mode)
         if not norm_mode:
-            return {"error": f"不支持的截图模式：{mode}（可选 fullscreen / selection / window）"}
+            return {"error": f"Unsupported screenshot mode: {mode} (valid: fullscreen / selection / window)"}
 
         run_ocr = bool(args.get("ocr"))
         raw_dst = (args.get("dst") or "").strip()
@@ -492,11 +492,11 @@ class MacControlMixin:
             try:
                 delay = max(0, min(30, int(args.get("delay"))))
             except (TypeError, ValueError):
-                return {"error": f"无效延时秒数：{args.get('delay')}"}
+                return {"error": f"Invalid delay seconds: {args.get('delay')}"}
 
         exe = shutil.which("screencapture") or "/usr/sbin/screencapture"
         if not os.path.exists(exe) and not shutil.which("screencapture"):
-            return {"error": "未找到 macOS 原生截图命令 /usr/sbin/screencapture"}
+            return {"error": "macOS native screenshot utility /usr/sbin/screencapture not found"}
 
         tmp_file = None
         if keep_file:
@@ -512,7 +512,7 @@ class MacControlMixin:
                 lang = getattr(self, "active_lang", "en")
                 if not self._ask([t("ask_capture_fullscreen", lang, dst=self._display(target))]):
                     cancel_res = {
-                        "error": "用户取消",
+                        "error": "Cancelled by user",
                         "cancelled": True,
                         "mode": norm_mode,
                         "capture_type": norm_mode,
@@ -544,9 +544,9 @@ class MacControlMixin:
                 err = (proc.stderr or proc.stdout or "").strip()
                 if "permission" in err.lower() or "could not create image" in err.lower():
                     return {"error": t("err_tcc_screen", getattr(self, "active_lang", "en"))}
-                return {"error": f"截图失败：{err[:220] or f'exit {proc.returncode}'}"}
+                return {"error": f"Screenshot failed: {err[:220] or f'exit {proc.returncode}'}"}
             if not os.path.isfile(target) or os.path.getsize(target) == 0:
-                return {"error": "用户取消了截图或未生成图像文件", "cancelled": True}
+                return {"error": "Screenshot cancelled by user or no image produced", "cancelled": True}
 
             res = {"ok": True, "mode": norm_mode, "capture_type": norm_mode, "saved": keep_file}
             if keep_file:
@@ -555,10 +555,10 @@ class MacControlMixin:
                 res["display_path"] = disp
                 res["size"] = os.path.getsize(target)
                 res["action"] = (
-                    f"已执行全屏截图并保存至 {disp}" if norm_mode == "fullscreen" else f"已截图保存至 {disp}"
+                    f"Captured fullscreen screenshot to {disp}" if norm_mode == "fullscreen" else f"Saved screenshot to {disp}"
                 )
             else:
-                res["action"] = "已完成临时全屏截屏" if norm_mode == "fullscreen" else "已完成临时截屏"
+                res["action"] = "Captured temporary fullscreen screenshot" if norm_mode == "fullscreen" else "Captured temporary screenshot"
 
             if run_ocr:
                 try:
@@ -568,14 +568,17 @@ class MacControlMixin:
                     res["ocr_text"] = text[:MAX_READ_CHARS]
                     res["ocr_truncated"] = len(text) > MAX_READ_CHARS
                     if not text:
-                        res["ocr_warning"] = "截图成功，但未在画面中识别到文字（若截出纯桌面背景，请检查终端的「录屏与系统录音」权限）"
+                        res["ocr_warning"] = (
+                            "Screenshot succeeded, but no text was recognized (if only the desktop wallpaper was "
+                            "captured, check Screen & System Audio Recording permission for your terminal)"
+                        )
                 except Exception as exc:
-                    res["ocr_error"] = f"离线 Vision OCR 失败：{exc}"
+                    res["ocr_error"] = f"Offline Vision OCR failed: {exc}"
 
             self._audit("capture_screen", args, {k: v for k, v in res.items() if k != "ocr_text"}, True)
             return res
         except subprocess.TimeoutExpired:
-            return {"error": "截图等待超时"}
+            return {"error": "Screenshot timed out"}
         finally:
             if tmp_file and os.path.exists(tmp_file):
                 try:

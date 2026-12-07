@@ -435,7 +435,7 @@ func emitJSON(_ obj: [String: Any]) {
 do {
     if inputURL.pathExtension.lowercased() == "pdf" {
         guard let doc = PDFDocument(url: inputURL) else {
-            emitJSON(["ok": false, "error": "无法打开 PDF 文件"])
+            emitJSON(["ok": false, "error": "Cannot open PDF file"])
             exit(1)
         }
         let total = doc.pageCount
@@ -457,7 +457,7 @@ do {
     } else {
         guard let src = CGImageSourceCreateWithURL(inputURL as CFURL, nil),
               let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-            emitJSON(["ok": false, "error": "无法加载图片文件"])
+            emitJSON(["ok": false, "error": "Cannot load image file"])
             exit(1)
         }
         let txt = try recognizeText(cgImage: cg)
@@ -471,7 +471,7 @@ do {
 
 
 def fix_quicklook_html(raw_html):
-    """修复 macOS QuickLook 导出 Windows Office 课件时的 Symbol / Wingdings PUA 缺字问题。"""
+    """Fix missing Symbol / Wingdings PUA glyphs in macOS QuickLook exports of Windows Office decks."""
     html = raw_html
     for pua, uni in _SYMBOL_PUA_MAP.items():
         if pua in html:
@@ -487,7 +487,7 @@ def fix_quicklook_html(raw_html):
 
         def _repl(m):
             txt = m.group(2)
-            # 仅替换独立单字母符号（不破坏 cos / sin 等英文单词）或 HTML 实体之外的字符
+            # Replace only standalone single-letter symbols outside HTML entities (preserves words like cos/sin).
             pieces = re.split(r"(&[A-Za-z0-9#]+;)", txt)
             for idx in range(0, len(pieces), 2):
                 pieces[idx] = re.sub(
@@ -508,7 +508,7 @@ def fix_quicklook_html(raw_html):
 
 
 def extract_slides_text_from_quicklook_html(raw_html):
-    """从 QuickLook 导出的 Preview.html 中按页提取 PPT 正文文本。"""
+    """Extract per-slide text from QuickLook-exported Preview.html."""
     fixed = fix_quicklook_html(raw_html)
     parts = re.split(r'<div class="slide"[^>]*>', fixed)
     if len(parts) <= 1:
@@ -522,7 +522,7 @@ def extract_slides_text_from_quicklook_html(raw_html):
         chunk = re.sub(r"(?s)<[^>]+>", " ", chunk)
         chunk = _html.unescape(chunk)
         lines = [re.sub(r"[ \t\xa0]+", " ", ln).strip() for ln in chunk.splitlines()]
-        # 过滤旧课件常见导航按钮文字
+        # Filter boilerplate navigation button text found in legacy Chinese slide decks
         filtered = [ln for ln in lines if ln and ln not in ("返 回", "上 页", "下 页", "首 页", "返回", "上页", "下页")]
         if filtered:
             slides.append(f"=== Slide {idx} ===\n" + "\n".join(filtered))
@@ -530,7 +530,7 @@ def extract_slides_text_from_quicklook_html(raw_html):
 
 
 def ensure_swift_helper(name, source):
-    """按源码内容哈希编译并缓存 macOS Swift 工具到 ~/.local-file-agent/bin/。"""
+    """Compile and cache a macOS Swift helper binary by source content hash under ~/.local-file-agent/bin/."""
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:10]
     os.makedirs(HELPER_BIN_DIR, exist_ok=True)
     bin_path = os.path.join(HELPER_BIN_DIR, f"{name}-{digest}")
@@ -539,9 +539,9 @@ def ensure_swift_helper(name, source):
 
     swiftc = shutil.which("swiftc")
     if not swiftc:
-        raise RuntimeError("缺少 swiftc（请运行 xcode-select --install，或安装 LibreOffice）")
+        raise RuntimeError("Missing swiftc (run `xcode-select --install`, or install LibreOffice)")
 
-    # 清理同名旧版本缓存
+    # Remove older cached binaries with the same helper name
     try:
         for entry in os.listdir(HELPER_BIN_DIR):
             if entry.startswith(f"{name}-") and entry != os.path.basename(bin_path):
@@ -566,7 +566,7 @@ def ensure_swift_helper(name, source):
         )
         if proc.returncode != 0 or not os.path.isfile(tmp_bin):
             tail = (proc.stderr or proc.stdout or "")[-400:]
-            raise RuntimeError(f"编译 macOS 原生工具 {name} 失败：{tail}")
+            raise RuntimeError(f"Failed to compile macOS native helper {name}: {tail}")
         os.chmod(tmp_bin, 0o755)
         shutil.move(tmp_bin, bin_path)
         return bin_path
@@ -575,10 +575,10 @@ def ensure_swift_helper(name, source):
 
 
 def run_quicklook_preview(src_path, out_dir, timeout=90):
-    """调用 macOS 原生 qlmanage 生成 .qlpreview 预览包并返回 Preview.html 路径。"""
+    """Run macOS native qlmanage to generate a .qlpreview bundle and return Preview.html path."""
     ql = shutil.which("qlmanage")
     if not ql:
-        raise RuntimeError("系统缺少 qlmanage，无法使用 macOS 原生预览导出")
+        raise RuntimeError("Missing qlmanage; cannot run macOS native QuickLook export")
     proc = subprocess.run(
         [ql, "-o", out_dir, "-p", src_path],
         timeout=timeout,
@@ -587,13 +587,13 @@ def run_quicklook_preview(src_path, out_dir, timeout=90):
     )
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "")[-300:]
-        raise RuntimeError(f"QuickLook 渲染失败：{tail}")
+        raise RuntimeError(f"QuickLook rendering failed: {tail}")
     for entry in os.listdir(out_dir):
         if entry.endswith(".qlpreview"):
             preview_html = os.path.join(out_dir, entry, "Preview.html")
             if os.path.isfile(preview_html):
                 return preview_html
-    raise RuntimeError("QuickLook 未生成 Preview.html（可能不支持该文件格式）")
+    raise RuntimeError("QuickLook did not generate Preview.html (format may be unsupported)")
 
 
 def markdown_to_html(md_text, title=""):
@@ -724,7 +724,7 @@ def markdown_to_html(md_text, title=""):
 
 
 def native_convert_to_pdf(src_path, dst_path, timeout=240):
-    """零 LibreOffice 依赖：用 macOS 原生 QuickLook / textutil + WebKit/PDFKit 将文档或 PPT 转为 PDF。"""
+    """Zero-LibreOffice PDF conversion via macOS native QuickLook/textutil + WebKit/PDFKit."""
     ext = os.path.splitext(src_path)[1].lstrip(".").lower()
     helper = ensure_swift_helper("mac-agent-html2pdf", _HTML2PDF_SWIFT)
     workdir = tempfile.mkdtemp(prefix="mac-agent-pdf-")
@@ -739,7 +739,7 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
             mode = "slides"
             html_input = fixed_path
         elif ext == "html":
-            # 复制到临时 workdir 再交由 WebKit 渲染，避免在只读或沙箱外的源目录写入 _mac_agent_render.html
+            # Stage in a temp workdir before WebKit rendering so we never write _mac_agent_render.html into a read-only or out-of-sandbox source directory.
             with open(src_path, "r", encoding="utf-8", errors="replace") as fh:
                 raw_html = fh.read()
             src_dir = os.path.dirname(os.path.realpath(src_path))
@@ -764,7 +764,7 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
         elif ext in ("docx", "doc", "rtf", "txt"):
             textutil = shutil.which("textutil")
             if not textutil:
-                raise RuntimeError("系统缺少 textutil")
+                raise RuntimeError("Missing system textutil utility")
             html_input = os.path.join(workdir, "doc.html")
             proc = subprocess.run(
                 [textutil, "-convert", "html", "-output", html_input, src_path],
@@ -773,7 +773,7 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
                 text=True,
             )
             if proc.returncode != 0 or not os.path.isfile(html_input):
-                # 部分复杂 .doc/.docx 用 QuickLook 回退
+                # Fall back to QuickLook for complex .doc/.docx files
                 preview_html = run_quicklook_preview(src_path, workdir, timeout=90)
                 with open(preview_html, "r", encoding="utf-8", errors="replace") as fh:
                     fixed = fix_quicklook_html(fh.read())
@@ -782,7 +782,7 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
                     fh.write(fixed)
             mode = "doc"
         else:
-            raise ValueError(f"原生转 PDF 暂不支持 .{ext}")
+            raise ValueError(f"Native PDF conversion does not support .{ext}")
 
         os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
         proc = subprocess.run(
@@ -793,7 +793,7 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
         )
         if proc.returncode != 0 or not os.path.isfile(dst_path):
             tail = (proc.stderr or proc.stdout or "")[-300:]
-            raise RuntimeError(f"PDF 导出失败：{tail}")
+            raise RuntimeError(f"PDF export failed: {tail}")
         pages = None
         for line in reversed(proc.stdout.splitlines()):
             line = line.strip()
@@ -809,10 +809,10 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
 
 
 def native_textutil_convert(src_path, dst_path, dst_ext, timeout=90):
-    """用 macOS 自带 textutil 互转 docx / doc / rtf / txt / html。"""
+    """Convert between docx / doc / rtf / txt / html using macOS native textutil."""
     textutil = shutil.which("textutil")
     if not textutil:
-        raise RuntimeError("系统缺少 textutil")
+        raise RuntimeError("Missing system textutil utility")
     os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
     proc = subprocess.run(
         [textutil, "-convert", dst_ext, "-output", dst_path, src_path],
@@ -822,12 +822,12 @@ def native_textutil_convert(src_path, dst_path, dst_ext, timeout=90):
     )
     if proc.returncode != 0 or not os.path.isfile(dst_path):
         tail = (proc.stderr or proc.stdout or "")[-300:]
-        raise RuntimeError(f"textutil 转换失败：{tail}")
+        raise RuntimeError(f"textutil conversion failed: {tail}")
     return {"ok": True, "engine": "textutil"}
 
 
 def native_images_to_pdf(image_paths, dst_path, timeout=120):
-    """将多张图片（含 HEIC/PNG/JPG/TIFF）合并输出为多页 PDF。"""
+    """Merge multiple images (HEIC/PNG/JPG/TIFF) into a multi-page PDF."""
     helper = ensure_swift_helper("mac-agent-html2pdf", _HTML2PDF_SWIFT)
     os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
     proc = subprocess.run(
@@ -838,7 +838,7 @@ def native_images_to_pdf(image_paths, dst_path, timeout=120):
     )
     if proc.returncode != 0 or not os.path.isfile(dst_path):
         tail = (proc.stderr or proc.stdout or "")[-300:]
-        raise RuntimeError(f"图片合成 PDF 失败：{tail}")
+        raise RuntimeError(f"Failed to combine images into PDF: {tail}")
     pages = len(image_paths)
     for line in reversed(proc.stdout.splitlines()):
         line = line.strip()
@@ -852,7 +852,7 @@ def native_images_to_pdf(image_paths, dst_path, timeout=120):
 
 
 def native_vision_ocr(path, page_spec="", timeout=180):
-    """调用 macOS Apple Vision 框架对图片或扫描版 PDF 执行离线中英文 OCR。"""
+    """Run offline multilingual OCR on an image or scanned PDF via macOS Apple Vision."""
     helper = ensure_swift_helper("mac-agent-ocr", _VISION_OCR_SWIFT)
     cmd = [helper, path]
     if page_spec:
@@ -870,7 +870,7 @@ def native_vision_ocr(path, page_spec="", timeout=180):
                 pass
     if proc.returncode != 0 or not isinstance(data, dict) or not data.get("ok"):
         err = (data or {}).get("error") if isinstance(data, dict) else ""
-        tail = err or (proc.stderr or raw)[-300:] or "Vision OCR 执行失败"
+        tail = err or (proc.stderr or raw)[-300:] or "Vision OCR failed"
         raise RuntimeError(tail)
     return data
 
@@ -997,7 +997,7 @@ app.run()
 
 
 def native_render_webpage(url, wait_sec=1.8, timeout=25):
-    """用 macOS 原生 WKWebView 无头加载并执行 JS，提取 SPA / 动态网页正文与链接。"""
+    """Render a JS/SPA webpage headlessly via macOS native WKWebView and extract text and links."""
     helper = ensure_swift_helper("mac-agent-webrender", _WEB_RENDER_SWIFT)
     proc = subprocess.run(
         [helper, url, str(wait_sec)],
@@ -1017,6 +1017,6 @@ def native_render_webpage(url, wait_sec=1.8, timeout=25):
                 pass
     if proc.returncode != 0 or not isinstance(data, dict) or not data.get("ok"):
         err = (data or {}).get("error") if isinstance(data, dict) else ""
-        tail = err or (proc.stderr or raw)[-300:] or "WebKit 渲染失败"
+        tail = err or (proc.stderr or raw)[-300:] or "WebKit rendering failed"
         raise RuntimeError(tail)
     return data

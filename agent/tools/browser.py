@@ -47,9 +47,9 @@ class BrowserToolsMixin:
         )
 
     def _get_current_tab(self, browser=""):
-        """获取 Safari 当前激活标签页的 {browser, title, url}。"""
+        """Get {browser, title, url} of the active Safari tab."""
         if not self._is_safari_running():
-            return None, "Safari 当前未运行"
+            return None, "Safari is not currently running"
         script = (
             'tell application "Safari"\n'
             '  if (count of windows) = 0 then return ""\n'
@@ -66,18 +66,18 @@ class BrowserToolsMixin:
             return None, err
         line = (out or "").strip()
         if not line:
-            return None, "Safari 当前没有打开任何标签页"
+            return None, "Safari has no open tabs"
         parts = line.split("\t", 1)
         title = parts[0].strip()
         url = parts[1].strip() if len(parts) > 1 else ""
         if not url:
-            return None, "Safari 当前标签页没有有效网址（可能是起始页或空白页）"
+            return None, "Current Safari tab has no valid URL (may be the Start Page or a blank tab)"
         return {"browser": "Safari", "title": title, "url": url}, ""
 
     def _list_safari_tabs(self):
-        """列出 Safari 所有窗口中的全部标签页。"""
+        """List all tabs across all Safari windows."""
         if not self._is_safari_running():
-            return None, "Safari 当前未运行"
+            return None, "Safari is not currently running"
         script = (
             'tell application "Safari"\n'
             '  set out to ""\n'
@@ -136,7 +136,7 @@ class BrowserToolsMixin:
             try:
                 compiled = re.compile(regex_str, re.I)
             except re.error as exc:
-                return None, f"正则表达式语法错误：{exc}"
+                return None, f"Invalid regular expression: {exc}"
         q_low = (query or "").strip().casefold()
         matched = []
         for t in tabs:
@@ -149,12 +149,12 @@ class BrowserToolsMixin:
         return matched, ""
 
     def _tool_browser_tabs(self, args):
-        """双向控制 Safari 标签页：current / list / switch / close / close_duplicates。"""
+        """Bidirectional Safari tab control: current / list / switch / close / close_duplicates."""
         action = (args.get("action") or "current").strip().lower()
         if action in ("dedup", "dedupe", "duplicates"):
             action = "close_duplicates"
         if action not in ("current", "list", "switch", "close", "close_duplicates"):
-            return {"error": "action 仅支持 current / list / switch / close / close_duplicates"}
+            return {"error": "action must be one of: current / list / switch / close / close_duplicates"}
 
         if action == "current":
             info, err = self._get_current_tab()
@@ -189,21 +189,21 @@ class BrowserToolsMixin:
                     idx_int = int(req_index)
                     target = next((t for t in tabs if t["index"] == idx_int), None)
                 except (TypeError, ValueError):
-                    return {"error": "index 必须是正整数"}
+                    return {"error": "index must be a positive integer"}
             else:
                 if not query and not regex_str:
-                    return {"error": "switch 需要提供 index、query 或 regex"}
+                    return {"error": "switch requires index, query, or regex"}
                 filtered, ferr = self._filter_tabs(tabs, query=query, regex_str=regex_str)
                 if ferr:
                     return {"error": ferr}
                 if filtered:
                     target = filtered[0]
             if not target:
-                return {"error": "在 Safari 中没有找到匹配的标签页"}
+                return {"error": "No matching Safari tab found"}
 
             w_i, t_i = int(target["window"]), int(target["tab"])
             if w_i < 1 or t_i < 1:
-                return {"error": "无效的 Safari 窗口或标签索引"}
+                return {"error": "Invalid Safari window or tab index"}
             script = (
                 'tell application "Safari"\n'
                 f'  set current tab of window {w_i} to tab {t_i} of window {w_i}\n'
@@ -218,7 +218,7 @@ class BrowserToolsMixin:
                 "ok": True,
                 "browser": "Safari",
                 "tab": target,
-                "action": f"已切换到 Safari 标签页：{target['title'] or target['url']}",
+                "action": f"Switched to Safari tab: {target['title'] or target['url']}",
             }
             self._audit("browser_tabs", args, res, True)
             return res
@@ -240,31 +240,31 @@ class BrowserToolsMixin:
                     if t is not keep:
                         to_close.append(t)
             if not to_close:
-                return {"ok": True, "browser": "Safari", "closed": 0, "action": "Safari 没有重复的标签页"}
+                return {"ok": True, "browser": "Safari", "closed": 0, "action": "No duplicate Safari tabs found"}
         else:
             if req_index is not None:
                 try:
                     idx_int = int(req_index)
                 except (TypeError, ValueError):
-                    return {"error": "index 必须是正整数"}
+                    return {"error": "index must be a positive integer"}
                 to_close = [t for t in tabs if t["index"] == idx_int]
             else:
                 if not query and not regex_str:
-                    return {"error": "close 需要提供 index、query 或 regex（避免误关全部标签页）"}
+                    return {"error": "close requires index, query, or regex (to avoid closing all tabs accidentally)"}
                 to_close, ferr = self._filter_tabs(tabs, query=query, regex_str=regex_str)
                 if ferr:
                     return {"error": ferr}
             if not to_close:
-                return {"error": "在 Safari 中没有找到要关闭的匹配标签页"}
+                return {"error": "No matching Safari tabs found to close"}
 
-        steps = [f"关闭 Safari 中的 {len(to_close)} 个标签页："] + [
-            f"  #{t['index']} {t['title'][:50] or '(无标题)'} — {t['url'][:80]}"
+        steps = [f"Close {len(to_close)} Safari tab(s):"] + [
+            f"  #{t['index']} {t['title'][:50] or '(untitled)'} — {t['url'][:80]}"
             for t in to_close[:15]
         ]
         if len(to_close) > 15:
-            steps.append(f"  ...（另 {len(to_close) - 15} 个标签页）")
+            steps.append(f"  ... ({len(to_close) - 15} more tab(s))")
         if not self._ask(steps):
-            return {"error": "用户取消", "cancelled": True}
+            return {"error": "Cancelled by user", "cancelled": True}
 
         ordered = sorted(to_close, key=lambda t: (int(t["window"]), int(t["tab"])), reverse=True)
         close_lines = [f'  close tab {int(t["tab"])} of window {int(t["window"])}' for t in ordered]
@@ -276,19 +276,19 @@ class BrowserToolsMixin:
             "ok": True,
             "browser": "Safari",
             "closed": len(ordered),
-            "action": f"已关闭 Safari 中的 {len(ordered)} 个标签页",
+            "action": f"Closed {len(ordered)} Safari tab(s)",
         }
         self._audit("browser_tabs", args, res, True)
         return res
 
-    # ---------- Safari 本地历史记录只读查询 ----------
+    # ---------- Read-Only Safari Local History Search ----------
 
     @staticmethod
     def _query_safari_history(db_path=_SAFARI_HISTORY_DB, since_ts=None):
-        """安全复制 Safari History.db 到临时目录只读查询，绝不锁表或修改原数据库。"""
+        """Safely copy Safari History.db to a temp directory for read-only queries without locking or modifying the live DB."""
         expanded = os.path.expanduser(db_path)
         if not os.path.isfile(expanded):
-            return [], "未找到 Safari 历史数据库"
+            return [], "Safari history database not found"
         workdir = tempfile.mkdtemp(prefix="mac-agent-hist-")
         try:
             tmp_db = os.path.join(workdir, "History.db")
@@ -298,9 +298,9 @@ class BrowserToolsMixin:
                     if os.path.isfile(expanded + suffix):
                         shutil.copy2(expanded + suffix, tmp_db + suffix)
             except PermissionError:
-                return [], "无权读取 Safari 历史记录（需在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」授权终端）"
+                return [], "Permission denied reading Safari history (grant Full Disk Access to your terminal in System Settings -> Privacy & Security)"
             except OSError as exc:
-                return [], f"读取 Safari 历史失败：{exc}"
+                return [], f"Failed to read Safari history: {exc}"
 
             conn = sqlite3.connect(f"file:{tmp_db}?mode=ro", uri=True)
             try:
@@ -331,7 +331,7 @@ class BrowserToolsMixin:
             shutil.rmtree(workdir, ignore_errors=True)
 
     def _tool_browser_history(self, args):
-        """只读检索 Safari 本地历史记录（支持关键词、正则、最近 N 天与自动打开首条）。"""
+        """Read-only search of local Safari history (keyword, regex, last N days, optional open_first)."""
         query = (args.get("query") or "").strip()
         regex_str = (args.get("regex") or "").strip()
         open_first = bool(args.get("open_first", False))
@@ -342,7 +342,7 @@ class BrowserToolsMixin:
             try:
                 compiled = re.compile(regex_str, re.I)
             except re.error as exc:
-                return {"error": f"正则表达式语法错误：{exc}"}
+                return {"error": f"Invalid regular expression: {exc}"}
 
         try:
             limit = max(1, min(100, int(args.get("limit") or 20)))
@@ -355,7 +355,7 @@ class BrowserToolsMixin:
                 d = max(0, int(days))
                 since_ts = _dt.datetime.now().timestamp() - d * 86400
             except (TypeError, ValueError):
-                return {"error": "days 必须是非负整数"}
+                return {"error": "days must be a non-negative integer"}
 
         db_path = getattr(self, "safari_history_db", _SAFARI_HISTORY_DB)
         rows, err = self._query_safari_history(db_path=db_path, since_ts=since_ts)
@@ -405,7 +405,7 @@ class BrowserToolsMixin:
             "opened_url": opened_url,
         }
         if opened_url:
-            res["action"] = f"已从 Safari 历史打开：{deduped[0]['title']}（{opened_url}）"
+            res["action"] = f"Opened from Safari history: {deduped[0]['title']} ({opened_url})"
             self._audit("browser_history", args, {"ok": True, "opened_url": opened_url}, True)
         return res
 
@@ -428,7 +428,7 @@ class BrowserToolsMixin:
 
     @staticmethod
     def _match_bookmarks(bookmarks, query):
-        """先精确匹配书签名，再按名称或 URL 做大小写不敏感模糊匹配。"""
+        """Match bookmark names exactly first, then case-insensitive substring on name or URL."""
         q = (query or "").strip().casefold()
         if not q:
             return []
@@ -460,10 +460,10 @@ class BrowserToolsMixin:
                 if not name or is_current_page_ref(name):
                     name = (info.get("title") or url)[:60]
             if not name or not url:
-                return {"error": "name 和 url 都不能为空（也可将 url 设为 'current' 直接收藏当前浏览器标签页）"}
+                return {"error": "Both name and url are required (or set url='current' to bookmark the active browser tab)"}
             target, _, _ = self._resolve_site_url(url)
             if not target:
-                return {"error": f"无法识别或搜到网站：{url}"}
+                return {"error": f"Could not recognize or find website: {url}"}
             now = _dt.datetime.now().isoformat(timespec="seconds")
             bookmarks = self._load_bookmarks()
             for b in bookmarks:
@@ -471,56 +471,56 @@ class BrowserToolsMixin:
                     b["url"] = target
                     b["updated_at"] = now
                     self._save_bookmarks(bookmarks)
-                    result = {"ok": True, "action": f"已更新收藏：{name} → {target}", "name": name, "url": target}
+                    result = {"ok": True, "action": f"Updated bookmark: {name} → {target}", "name": name, "url": target}
                     self._audit("bookmarks", args, result, True)
                     return result
             bookmarks.append({"name": name, "url": target, "added_at": now})
             self._save_bookmarks(bookmarks)
-            result = {"ok": True, "action": f"已收藏：{name} → {target}", "name": name, "url": target}
+            result = {"ok": True, "action": f"Saved bookmark: {name} → {target}", "name": name, "url": target}
             self._audit("bookmarks", args, result, True)
             return result
 
         if action == "open":
             name = (args.get("name") or args.get("query") or "").strip()
             if not name:
-                return {"error": "收藏名称不能为空"}
+                return {"error": "Bookmark name cannot be empty"}
             bookmarks = self._load_bookmarks()
             matched = self._match_bookmarks(bookmarks, name)
             if not matched:
-                return {"error": f"收藏里没有匹配「{name}」的书签（可先用 bookmarks(action='list') 查看）"}
+                return {"error": f"No bookmark matching '{name}' (call bookmarks(action='list') to inspect)"}
             if len(matched) > 1:
-                cands = [f"{b['name']}（{b['url']}）" for b in matched[:6]]
+                cands = [f"{b['name']} ({b['url']})" for b in matched[:6]]
                 return {
-                    "error": f"找到 {len(matched)} 个相似书签，请指明名称：" + "；".join(cands),
+                    "error": f"Found {len(matched)} matching bookmarks; please specify exact name: " + "; ".join(cands),
                     "candidates": matched[:6],
                 }
             found = matched[0]
             return self._open_and_audit(
                 found["url"], "bookmarks", args,
-                f"已打开收藏 {found['name']} → {found['url']}",
+                f"Opened bookmark {found['name']} → {found['url']}",
             )
 
         if action == "delete":
             name = (args.get("name") or args.get("query") or "").strip()
             if not name:
-                return {"error": "要删除的书签名称不能为空"}
+                return {"error": "Bookmark name to delete cannot be empty"}
             bookmarks = self._load_bookmarks()
             matched = self._match_bookmarks(bookmarks, name)
             if not matched:
-                return {"error": f"收藏里没有匹配「{name}」的书签"}
+                return {"error": f"No bookmark matching '{name}'"}
             if len(matched) > 1:
                 cands = [b["name"] for b in matched[:6]]
                 return {
-                    "error": f"找到 {len(matched)} 个相似书签，请提供更精确的名称：{', '.join(cands)}",
+                    "error": f"Found {len(matched)} matching bookmarks; please specify a more exact name: {', '.join(cands)}",
                     "candidates": matched[:6],
                 }
             target = matched[0]
-            if not self._ask([f"删除本地书签：{target['name']}（{target['url']}）"]):
-                return {"error": "用户取消", "cancelled": True}
+            if not self._ask([f"Delete local bookmark: {target['name']} ({target['url']})"]):
+                return {"error": "Cancelled by user", "cancelled": True}
             remaining = [b for b in bookmarks if b is not target]
             self._save_bookmarks(remaining)
-            result = {"ok": True, "action": f"已删除书签：{target['name']}"}
+            result = {"ok": True, "action": f"Deleted bookmark: {target['name']}"}
             self._audit("bookmarks", args, result, True)
             return result
 
-        return {"error": f"不支持的书签操作：{action}（可选 list / add / open / delete）"}
+        return {"error": f"Unsupported bookmarks action: {action} (valid: list / add / open / delete)"}

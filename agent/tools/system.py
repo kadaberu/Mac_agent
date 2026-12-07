@@ -82,7 +82,7 @@ function run(argv) {
 
   if (action === "frontmost") {
     const p = findGuiProcess(se, "");
-    if (!p) return JSON.stringify({ error: "无法获取当前前台应用" });
+    if (!p) return JSON.stringify({ error: "Could not determine the frontmost app" });
     const name = safeStr(p.name());
     let bid = "", winTitle = "";
     try { bid = safeStr(p.bundleIdentifier()); } catch (e) {}
@@ -103,7 +103,7 @@ function run(argv) {
       if (proc) {
         proc.frontmost = true;
       } else {
-        return JSON.stringify({ error: "切换应用失败（可能未安装或未运行）：" + target });
+        return JSON.stringify({ error: "Failed to switch to app (may not be installed or running): " + target });
       }
     }
     return JSON.stringify({ ok: true, name: resolved });
@@ -112,13 +112,13 @@ function run(argv) {
   if (action === "hide" || action === "show") {
     const target = safeStr(args.name).trim();
     const proc = findGuiProcess(se, target);
-    if (!proc) return JSON.stringify({ error: "应用当前未运行：" + target });
+    if (!proc) return JSON.stringify({ error: "App is not currently running: " + target });
     const resolved = safeStr(proc.name());
     proc.visible = (action === "show");
     return JSON.stringify({ ok: true, name: resolved, hidden: action === "hide" });
   }
 
-  return JSON.stringify({ error: "不支持的应用操作：" + action });
+  return JSON.stringify({ error: "Unsupported app action: " + action });
 }
 """
 
@@ -143,7 +143,7 @@ function run(argv) {
   const screen = getVisibleScreen();
   const proc = findGuiProcess(se, safeStr(args.app).trim());
   if (!proc) {
-    return JSON.stringify({ error: args.app ? ("找不到运行中的应用：" + args.app) : "无法获取当前前台应用" });
+    return JSON.stringify({ error: args.app ? ("Running app not found: " + args.app) : "Could not determine the frontmost app" });
   }
   const appName = safeStr(proc.name());
   if (args.layout !== "info") {
@@ -151,10 +151,10 @@ function run(argv) {
   }
   let wins = [];
   try { wins = proc.windows(); } catch (e) {
-    return JSON.stringify({ error: "无法读取窗口（可能需要辅助功能权限）：" + e.message });
+    return JSON.stringify({ error: "Could not read windows (Accessibility permission may be required): " + e.message });
   }
   if (!wins || wins.length === 0) {
-    return JSON.stringify({ error: appName + " 当前没有可排布的窗口" });
+    return JSON.stringify({ error: appName + " has no resizable window open" });
   }
   const win = wins[0];
   let winTitle = "";
@@ -204,7 +204,7 @@ def _compute_window_rect(layout, vis_x, vis_y, vis_w, vis_h):
     """Pure-Python screen rectangle calculation from normalized layout fractions."""
     norm = _normalize_layout(layout)
     if norm not in _LAYOUT_FRACTIONS:
-        raise ValueError(f"不支持的窗口排布：{layout}")
+        raise ValueError(f"Unsupported window layout: {layout}")
     rx, ry, rw, rh = _LAYOUT_FRACTIONS[norm]
     return {
         "layout": norm,
@@ -223,7 +223,7 @@ class SystemToolsMixin:
         try:
             with open(MEMORY_FILE, "r", encoding="utf-8") as fh:
                 content = fh.read().strip()
-            return content if len(content) <= 3000 else content[:3000] + "\n（记忆过长，已截断）"
+            return content if len(content) <= 3000 else content[:3000] + "\n(memory truncated)"
         except FileNotFoundError:
             return ""
         except Exception:
@@ -236,7 +236,7 @@ class SystemToolsMixin:
                 proc = subprocess.run(["pbpaste"], timeout=10, capture_output=True, text=True)
                 content = proc.stdout or ""
             except Exception as exc:
-                return {"error": f"读取剪贴板失败：{exc}"}
+                return {"error": f"Failed to read clipboard: {exc}"}
             return {
                 "content": content[:MAX_READ_CHARS],
                 "truncated": len(content) > MAX_READ_CHARS,
@@ -244,30 +244,30 @@ class SystemToolsMixin:
         if action == "write":
             text = args.get("text", "")
             if not isinstance(text, str):
-                return {"error": "text 必须是文本"}
+                return {"error": "text must be a string"}
             try:
                 subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=10, check=True)
             except Exception as exc:
-                return {"error": f"写入剪贴板失败：{exc}"}
-            result = {"ok": True, "action": "已写入剪贴板"}
+                return {"error": f"Failed to write clipboard: {exc}"}
+            result = {"ok": True, "action": "Copied text to clipboard"}
             self._audit("clipboard", args, result, True)
             return result
-        return {"error": f"不支持的剪贴板操作：{action}（可选 read / write）"}
+        return {"error": f"Unsupported clipboard action: {action} (expected read / write)"}
 
     def _tool_remember(self, args):
         text = (args.get("content") or "").strip()
         if not text:
-            return {"error": "内容不能为空"}
+            return {"error": "Memory content cannot be empty"}
         if len(text) > 2000:
-            return {"error": "记忆内容过长（最多 2000 字符）"}
+            return {"error": "Memory entry too long (max 2000 chars)"}
         try:
             os.makedirs(os.path.dirname(MEMORY_FILE), exist_ok=True)
             with open(MEMORY_FILE, "a", encoding="utf-8") as fh:
                 fh.write(f"- {_dt.datetime.now().strftime('%Y-%m-%d %H:%M')}: {text}\n")
         except Exception as exc:
-            return {"error": f"写入记忆失败：{exc}"}
+            return {"error": f"Failed to save memory: {exc}"}
         self.memory = self._load_memory()
-        result = {"ok": True, "action": "已记入长期记忆"}
+        result = {"ok": True, "action": "Saved to long-term memory"}
         self._audit("remember", args, result, True)
         return result
 
@@ -281,7 +281,7 @@ class SystemToolsMixin:
 
     @staticmethod
     def _find_app(name):
-        """在 /Applications、~/Applications、/System/Applications 里找 .app。"""
+        """Search /Applications, ~/Applications, and /System/Applications for matching .app bundles."""
         name = name.rstrip("/")
         if name.lower().endswith(".app"):
             name = name[:-4]
@@ -312,9 +312,9 @@ class SystemToolsMixin:
     def _open_app_impl(self, args):
         name = self._resolve_app_alias(args.get("name") or "")
         if not name:
-            return {"error": "应用名不能为空"}
+            return {"error": "Application name cannot be empty"}
         if has_ascii_control_chars(name):
-            return {"error": "应用名包含非法控制字符，已拒绝执行"}
+            return {"error": "Application name contains invalid control characters"}
 
         raw_paths = []
         if args.get("path"):
@@ -333,7 +333,7 @@ class SystemToolsMixin:
             if target is None:
                 target = name
             if not os.path.isdir(target):
-                return {"error": f"应用不存在：{name}"}
+                return {"error": f"Application not found: {name}"}
         try:
             if target is None:
                 cmd = ["open", "-a", name] + resolved_files
@@ -344,15 +344,15 @@ class SystemToolsMixin:
                             "ok": True,
                             "app": name,
                             "paths": disp_files,
-                            "action": f"已用 {name} 打开 {', '.join(disp_files[:3])}",
+                            "action": f"Opened {', '.join(disp_files[:3])} in {name}",
                         }
                     else:
-                        result = {"ok": True, "action": f"已打开 {name}"}
+                        result = {"ok": True, "action": f"Opened {name}"}
                     self._audit("app_control", args, result, True)
                     return result
             candidates = [target] if target else self._find_app(name)
             if not candidates:
-                return {"error": f"找不到应用：{name}"}
+                return {"error": f"Application not found: {name}"}
             last_err = ""
             for candidate in candidates:
                 cmd = (["open", "-a", candidate] + resolved_files) if resolved_files else ["open", candidate]
@@ -366,26 +366,26 @@ class SystemToolsMixin:
                             "ok": True,
                             "app": app_label,
                             "paths": disp_files,
-                            "action": f"已用 {app_label} 打开 {', '.join(disp_files[:3])}",
+                            "action": f"Opened {', '.join(disp_files[:3])} in {app_label}",
                         }
                     else:
-                        result = {"ok": True, "action": f"已打开 {app_label}"}
+                        result = {"ok": True, "action": f"Opened {app_label}"}
                     self._audit("app_control", args, result, True)
                     return result
                 last_err = (proc.stderr or "").strip()[:200]
-            return {"error": f"打开 {os.path.basename(candidates[0])} 失败：{last_err}"}
+            return {"error": f"Failed to open {os.path.basename(candidates[0])}: {last_err}"}
         except Exception as exc:
-            return {"error": f"打开应用失败：{exc}"}
+            return {"error": f"Failed to open application: {exc}"}
 
     def _close_app_impl(self, args):
         name = self._resolve_app_alias(args.get("name") or "")
         if not name:
-            return {"error": "应用名不能为空"}
+            return {"error": "Application name cannot be empty"}
         if has_ascii_control_chars(name):
-            return {"error": "应用名包含非法控制字符，已拒绝执行"}
+            return {"error": "Application name contains invalid control characters"}
         check = name[:-4].lower() if name.lower().endswith(".app") else name.lower()
         if check in BLOCKED_APPS:
-            return {"error": f"出于安全考虑，不关闭系统关键应用：{name}"}
+            return {"error": f"Blocked for safety: refusing to quit critical system app {name}"}
         escaped_name = escape_applescript_string(name)
         script = (
             f'tell application "{escaped_name}"\n'
@@ -404,7 +404,7 @@ class SystemToolsMixin:
                 timeout=15, capture_output=True, text=True,
             )
             if quit_proc.returncode == 0 and "closed" in (quit_proc.stdout or ""):
-                result = {"ok": True, "action": f"已关闭 {name}"}
+                result = {"ok": True, "action": f"Closed {name}"}
                 self._audit("app_control", args, result, True)
                 return result
         except Exception:
@@ -412,14 +412,14 @@ class SystemToolsMixin:
         try:
             proc = subprocess.run(["killall", name], timeout=10, capture_output=True, text=True)
         except Exception as exc:
-            return {"error": f"关闭失败：{exc}"}
+            return {"error": f"Failed to close application: {exc}"}
         if proc.returncode == 0:
-            result = {"ok": True, "action": f"已关闭 {name}"}
+            result = {"ok": True, "action": f"Closed {name}"}
             self._audit("app_control", args, result, True)
             return result
         if quit_proc is not None and "app_not_running" in (quit_proc.stderr or ""):
-            return {"error": f"{name} 没有在运行"}
-        return {"error": f"关闭失败：{name}（应用可能没在运行，或需要先允许终端控制应用）"}
+            return {"error": f"{name} is not running"}
+        return {"error": f"Failed to close {name} (app may not be running, or Terminal lacks Automation permission)"}
 
     def _tool_app_control(self, args):
         action = (args.get("action") or "list").strip().lower()
@@ -434,21 +434,21 @@ class SystemToolsMixin:
             norm_action = "activate" if action in ("activate", "focus", "switch") else action
             raw_name = (args.get("name") or "").strip()
             if not raw_name:
-                return {"error": "应用名 name 不能为空"}
+                return {"error": "Application name is required"}
             name = self._resolve_app_alias(raw_name)
             if has_ascii_control_chars(name):
-                return {"error": "应用名包含非法控制字符，已拒绝执行"}
+                return {"error": "Application name contains invalid control characters"}
             check = name[:-4].lower() if name.lower().endswith(".app") else name.lower()
             if norm_action == "hide" and check in (BLOCKED_APPS - {"finder"}):
-                return {"error": f"出于安全考虑，不隐藏系统关键进程：{name}"}
+                return {"error": f"Blocked for safety: refusing to hide critical system process {name}"}
             data, err = self._run_mac_jxa("System Events", _JXA_MANAGE_APPS, {"action": norm_action, "name": name})
             if err:
                 return {"error": err}
-            verb = {"activate": "已切换到前台", "hide": "已隐藏", "show": "已显示"}[norm_action]
-            data["action"] = f"{verb}：{data.get('name') or name}"
+            verb = {"activate": "Activated", "hide": "Hidden", "show": "Shown"}[norm_action]
+            data["action"] = f"{verb}: {data.get('name') or name}"
             self._audit("app_control", args, data, True)
             return data
-        return {"error": f"不支持的应用操作：{action}（可选 open / close / list / frontmost / activate / hide / show）"}
+        return {"error": f"Unsupported app action: {action} (expected open / close / list / frontmost / activate / hide / show)"}
 
     # ---- Window Layout Arrangement ----
 
@@ -457,12 +457,12 @@ class SystemToolsMixin:
         layout = _normalize_layout(raw_layout)
         if not layout:
             supported = ", ".join(sorted(_LAYOUT_FRACTIONS))
-            return {"error": f"不支持的窗口排布：{raw_layout or '(空)'}（可选：{supported} / info）"}
+            return {"error": f"Unsupported window layout: {raw_layout or '(empty)'} (options: {supported} / info)"}
 
         raw_app = (args.get("app") or args.get("name") or "").strip()
         app_name = self._resolve_app_alias(raw_app) if raw_app else ""
         if app_name and has_ascii_control_chars(app_name):
-            return {"error": "应用名包含非法控制字符，已拒绝执行"}
+            return {"error": "Application name contains invalid control characters"}
 
         payload = {"layout": layout, "app": app_name}
         if layout != "info":
@@ -472,6 +472,6 @@ class SystemToolsMixin:
         if err:
             return {"error": err}
         if layout != "info":
-            data["action"] = f"已将 {data.get('app') or app_name or '当前窗口'} 排布为 {layout}"
+            data["action"] = f"Arranged {data.get('app') or app_name or 'frontmost window'} to {layout}"
             self._audit("window_layout", args, data, True)
         return data

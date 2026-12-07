@@ -68,9 +68,9 @@ def _natural_sort_key(text):
 
 class DocumentToolsMixin:
     def _extract_soffice_txt(self, path, timeout=120):
-        """用 LibreOffice 把 .doc / .ppt 等格式转成 txt 并读取文字。"""
+        """Convert .doc / .ppt etc. to plain text via LibreOffice (soffice)."""
         if not shutil.which("soffice"):
-            raise ValueError("未安装 LibreOffice（soffice）")
+            raise ValueError("LibreOffice (soffice) is not installed")
         workdir = tempfile.mkdtemp(prefix="mac-agent-lo-")
         profile = os.path.join(workdir, "profile")
         cmd = [
@@ -86,20 +86,20 @@ class DocumentToolsMixin:
             out = os.path.join(workdir, os.path.splitext(os.path.basename(path))[0] + ".txt")
             if not os.path.exists(out):
                 tail = (proc.stderr or proc.stdout or "")[-300:]
-                raise ValueError(f"无法提取文字：{tail}")
+                raise ValueError(f"Failed to extract text: {tail}")
             with open(out, "r", encoding="utf-8", errors="replace") as fh:
                 return fh.read(MAX_READ_CHARS + 1)
         except subprocess.TimeoutExpired:
-            raise TimeoutError("文字提取超时（该文件可能过于复杂）")
+            raise TimeoutError("Text extraction timed out (file may be too complex)")
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
     @staticmethod
     def _extract_textutil_txt(path, timeout=60):
-        """用 macOS 自带 textutil 提取 .doc / .rtf / .html 纯文本（零第三方依赖）。"""
+        """Extract plain text from .doc / .rtf / .html via macOS built-in textutil (zero third-party deps)."""
         textutil = shutil.which("textutil")
         if not textutil:
-            raise ValueError("系统缺少 textutil")
+            raise ValueError("Missing system textutil utility")
         proc = subprocess.run(
             [textutil, "-convert", "txt", "-stdout", path],
             timeout=timeout,
@@ -108,16 +108,16 @@ class DocumentToolsMixin:
         )
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or "")[-300:]
-            raise ValueError(f"textutil 读取失败：{tail}")
+            raise ValueError(f"textutil extraction failed: {tail}")
         return proc.stdout or ""
 
     @staticmethod
     def _extract_pdf_text(path, pages=""):
-        """用内置 pypdf 提取 PDF 文字，返回 (text, total_pages)。"""
+        """Extract PDF text using bundled pypdf; returns (text, total_pages)."""
         try:
             from pypdf import PdfReader
         except ImportError:
-            raise ValueError("缺少 pypdf（vendor 目录未随项目一起部署）")
+            raise ValueError("Missing pypdf (vendor directory was not deployed with the project)")
         reader = PdfReader(path)
         total = len(reader.pages)
         idxs = _parse_page_spec(pages, total)
@@ -133,7 +133,7 @@ class DocumentToolsMixin:
 
     @staticmethod
     def _extract_docx_text(path):
-        """原生解析 .docx（zip + XML），不依赖 LibreOffice。"""
+        """Parse .docx natively (zip + XML) without LibreOffice."""
         ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
         with zipfile.ZipFile(path) as zf:
             xml_data = zf.read("word/document.xml")
@@ -147,7 +147,7 @@ class DocumentToolsMixin:
 
     @staticmethod
     def _extract_pptx_text(path, slides_spec=""):
-        """原生解析 .pptx（zip + XML），按页提取幻灯片正文与备注，零外部依赖。"""
+        """Parse .pptx natively (zip + XML), extracting per-slide body text and speaker notes."""
         a_ns = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
         with zipfile.ZipFile(path) as zf:
             names = zf.namelist()
@@ -177,13 +177,13 @@ class DocumentToolsMixin:
                         if ln and ln != str(num):
                             nlines.append(ln)
                     if nlines:
-                        lines.append("[备注] " + " ".join(nlines))
+                        lines.append("[Notes] " + " ".join(nlines))
                 if lines:
                     sections.append(f"=== Slide {num} ===\n" + "\n".join(lines))
         return "\n\n".join(sections), total
 
     def _extract_ppt_text(self, path):
-        """原生解析旧版 .ppt：优先用 macOS QuickLook 预览文本（含符号修复），失败再试 LibreOffice。"""
+        """Parse legacy .ppt natively via macOS QuickLook (with Symbol font fix), falling back to LibreOffice."""
         workdir = tempfile.mkdtemp(prefix="mac-agent-ppt-")
         try:
             preview_html = run_quicklook_preview(path, workdir, timeout=90)
@@ -196,7 +196,7 @@ class DocumentToolsMixin:
 
     @staticmethod
     def _extract_xlsx_text(path, sheet="", max_rows=200):
-        """原生解析 .xlsx（zip + XML），输出清晰的表格文本，零外部依赖。"""
+        """Parse .xlsx natively (zip + XML) into clean pipe-delimited table text."""
         main_ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
         rel_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
         pkg_rel_ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -209,7 +209,7 @@ class DocumentToolsMixin:
                 for si in sroot.findall(main_ns + "si"):
                     shared.append("".join(t.text or "" for t in si.iter(main_ns + "t")))
 
-            # 解析工作表名称与路径映射
+            # Resolve worksheet names to XML paths
             sheet_entries = []
             if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
                 rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
@@ -246,7 +246,7 @@ class DocumentToolsMixin:
                     if not matched:
                         matched = [s for s in sheet_entries if req.casefold() in s[0].casefold()]
                     if not matched:
-                        raise ValueError(f"找不到工作表：{req}（可用：{', '.join(sheet_names)}）")
+                        raise ValueError(f"Worksheet not found: {req} (available: {', '.join(sheet_names)})")
                     selected = matched
 
             blocks = []
@@ -290,7 +290,7 @@ class DocumentToolsMixin:
                         rows_out.append(" | ".join(cells))
                         row_count += 1
                         if row_count >= max_rows:
-                            rows_out.append(f"...（已达到 {max_rows} 行上限）")
+                            rows_out.append(f"... (reached {max_rows}-row limit)")
                             break
                 if rows_out:
                     blocks.append(f"=== Sheet: {sname} ===\n" + "\n".join(rows_out))
@@ -301,14 +301,14 @@ class DocumentToolsMixin:
         doc_exts = {"pdf"} if kind == "pdf" else {"docx", "doc"}
         real = self._resolve(path, must_exist=True, exts=doc_exts)
         if not os.path.isfile(real):
-            return {"error": f"不是文件：{path}"}
+            return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
         if kind == "pdf" and ext != "pdf":
-            return {"error": "read_pdf 只支持 .pdf 文件"}
+            return {"error": "read_pdf only supports .pdf files"}
         if kind == "word" and ext not in ("docx", "doc"):
-            return {"error": "read_word 只支持 .docx / .doc 文件"}
+            return {"error": "read_word only supports .docx / .doc files"}
         if os.path.getsize(real) > MAX_CONVERT_BYTES:
-            return {"error": f"文件超过 {MAX_CONVERT_BYTES // (1024 * 1024)} MB 限制"}
+            return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
 
         pages = str(args.get("pages") or "").strip()
         force_ocr = args.get("ocr")
@@ -326,7 +326,7 @@ class DocumentToolsMixin:
                     ocr_used = True
                 else:
                     content, total_pages = self._extract_pdf_text(real, pages=pages)
-                    # 扫描件/图片型 PDF 无文字层 → 自动触发 macOS Vision 离线 OCR
+                    # Scanned/image-only PDF without embedded text -> automatically run macOS Vision offline OCR
                     if not (content or "").strip() and force_ocr is not False:
                         try:
                             ocr_res = native_vision_ocr(real, page_spec=pages)
@@ -335,7 +335,7 @@ class DocumentToolsMixin:
                             ocr_used = True
                         except Exception as ocr_exc:
                             return {
-                                "error": f"PDF 没有内嵌文字层，且离线 OCR 失败：{ocr_exc}",
+                                "error": f"PDF has no embedded text layer and offline OCR failed: {ocr_exc}",
                             }
             elif ext == "docx":
                 content = self._extract_docx_text(real)
@@ -345,11 +345,11 @@ class DocumentToolsMixin:
                 except Exception:
                     content = self._extract_soffice_txt(real)
         except Exception as exc:
-            return {"error": f"读取失败：{exc}"}
+            return {"error": f"Failed to read document: {exc}"}
 
         content = content or ""
         if not content.strip():
-            return {"error": "没有提取到文字（文件可能为空白）"}
+            return {"error": "No text extracted (the file may be blank)"}
         truncated = len(content) > MAX_READ_CHARS
         result = {
             "path": self._display(real),
@@ -366,14 +366,14 @@ class DocumentToolsMixin:
         return result
 
     def _tool_read_document(self, args):
-        """统一文档阅读入口：按扩展名自动分发至 PDF / Word / RTF / PPT / Excel 解析器。"""
+        """Unified document reader: auto-dispatches by extension to PDF / Word / RTF / PPT / Excel parsers."""
         path = (args.get("path") or "").strip()
         if not path:
-            return {"error": "文档路径 path 不能为空"}
+            return {"error": "Document path cannot be empty"}
         doc_exts = {"pdf", "docx", "doc", "rtf", "pptx", "ppt", "xlsx"}
         real = self._resolve(path, must_exist=True, exts=doc_exts)
         if not os.path.isfile(real):
-            return {"error": f"不是文件：{path}"}
+            return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
         forwarded = dict(args, path=real)
         if ext == "pdf":
@@ -388,7 +388,7 @@ class DocumentToolsMixin:
             return self._tool_read_slides(forwarded)
         if ext == "xlsx":
             return self._tool_read_excel(forwarded)
-        return {"error": f"不支持的文档格式：.{ext}（支持 pdf / docx / doc / rtf / pptx / ppt / xlsx；纯文本请用 read_file）"}
+        return {"error": f"Unsupported document format: .{ext} (supported: pdf / docx / doc / rtf / pptx / ppt / xlsx; use read_file for plain text)"}
 
     def _tool_read_pdf(self, args):
         return self._read_document(args, "pdf")
@@ -400,12 +400,12 @@ class DocumentToolsMixin:
         path = args.get("path", "")
         real = self._resolve(path, must_exist=True, exts={"pptx", "ppt"})
         if not os.path.isfile(real):
-            return {"error": f"不是文件：{path}"}
+            return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
         if ext not in ("pptx", "ppt"):
-            return {"error": "read_slides 只支持 .pptx / .ppt 文件"}
+            return {"error": "read_slides only supports .pptx / .ppt files"}
         if os.path.getsize(real) > MAX_CONVERT_BYTES:
-            return {"error": f"文件超过 {MAX_CONVERT_BYTES // (1024 * 1024)} MB 限制"}
+            return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
         slides_spec = str(args.get("slides") or "").strip()
         total_slides = None
         try:
@@ -414,9 +414,9 @@ class DocumentToolsMixin:
             else:
                 content = self._extract_ppt_text(real)
         except Exception as exc:
-            return {"error": f"读取课件失败：{exc}"}
+            return {"error": f"Failed to read presentation: {exc}"}
         if not (content or "").strip():
-            return {"error": "没有提取到文字（课件可能全为图片；可先转为 PDF 再用 OCR 读取）"}
+            return {"error": "No text extracted (slides may be image-only; convert to PDF first and read with OCR)"}
         res = {
             "path": self._display(real),
             "content": content[:MAX_READ_CHARS],
@@ -424,18 +424,19 @@ class DocumentToolsMixin:
         }
         if total_slides is not None:
             res["total_slides"] = total_slides
+        self._turn_saw_untrusted = True
         return res
 
     def _tool_read_excel(self, args):
         path = args.get("path", "")
         real = self._resolve(path, must_exist=True, exts={"xlsx"})
         if not os.path.isfile(real):
-            return {"error": f"不是文件：{path}"}
+            return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
         if ext != "xlsx":
-            return {"error": "read_excel 目前支持 .xlsx 文件"}
+            return {"error": "read_excel currently supports .xlsx files"}
         if os.path.getsize(real) > MAX_CONVERT_BYTES:
-            return {"error": f"文件超过 {MAX_CONVERT_BYTES // (1024 * 1024)} MB 限制"}
+            return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
         sheet = args.get("sheet") or ""
         try:
             max_rows = max(1, min(1000, int(args.get("max_rows") or 200)))
@@ -444,9 +445,10 @@ class DocumentToolsMixin:
         try:
             content, sheet_names = self._extract_xlsx_text(real, sheet=sheet, max_rows=max_rows)
         except Exception as exc:
-            return {"error": f"读取表格失败：{exc}"}
+            return {"error": f"Failed to read spreadsheet: {exc}"}
         if not content.strip():
-            return {"error": "工作表为空，没有提取到数据", "sheets": sheet_names}
+            return {"error": "Worksheet is empty; no data extracted", "sheets": sheet_names}
+        self._turn_saw_untrusted = True
         return {
             "path": self._display(real),
             "sheets": sheet_names,
@@ -458,18 +460,18 @@ class DocumentToolsMixin:
         path = args.get("path", "")
         real = self._resolve(path, must_exist=True, exts=IMAGE_EXTS | {"pdf"})
         if not os.path.isfile(real):
-            return {"error": f"不是文件：{path}"}
+            return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
         if ext not in IMAGE_EXTS and ext != "pdf":
-            return {"error": f"不支持的文件格式：.{ext}（支持 png/jpg/heic/tiff/bmp/webp/pdf）"}
+            return {"error": f"Unsupported file format: .{ext} (supported: png/jpg/heic/tiff/bmp/webp/pdf)"}
         pages = str(args.get("pages") or "").strip()
         try:
             ocr_res = native_vision_ocr(real, page_spec=pages)
         except Exception as exc:
-            return {"error": f"离线 OCR 失败：{exc}"}
+            return {"error": f"Offline OCR failed: {exc}"}
         content = (ocr_res.get("text") or "").strip()
         if not content:
-            return {"error": "未在图片/页面中识别到文字"}
+            return {"error": "No text recognized in the image/pages"}
         res = {
             "ok": True,
             "path": self._display(real),
@@ -480,10 +482,11 @@ class DocumentToolsMixin:
         if "total_pages" in ocr_res:
             res["total_pages"] = ocr_res["total_pages"]
             res["ocr_pages"] = ocr_res.get("ocr_pages")
+        self._turn_saw_untrusted = True
         return res
 
     def _extract_rtf_text(self, path):
-        """用 macOS 自带 textutil 提取 RTF 纯文本；失败则退回 LibreOffice。"""
+        """Extract RTF plain text via macOS textutil, falling back to LibreOffice."""
         try:
             return self._extract_textutil_txt(path)
         except Exception:
@@ -493,19 +496,20 @@ class DocumentToolsMixin:
         path = args.get("path", "")
         real = self._resolve(path, must_exist=True, exts={"rtf"})
         if not os.path.isfile(real):
-            return {"error": f"不是文件：{path}"}
+            return {"error": f"Not a file: {path}"}
         if os.path.splitext(real)[1].lstrip(".").lower() != "rtf":
-            return {"error": "read_rtf 只支持 .rtf 文件"}
+            return {"error": "read_rtf only supports .rtf files"}
         if os.path.getsize(real) > MAX_CONVERT_BYTES:
-            return {"error": f"文件超过 {MAX_CONVERT_BYTES // (1024 * 1024)} MB 限制"}
+            return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
         try:
             content = self._extract_rtf_text(real)
         except Exception as exc:
-            return {"error": f"读取失败：{exc}"}
+            return {"error": f"Failed to read RTF: {exc}"}
         content = content or ""
         if not content.strip():
-            return {"error": "没有提取到文字"}
+            return {"error": "No text extracted"}
         truncated = len(content) > MAX_READ_CHARS
+        self._turn_saw_untrusted = True
         return {
             "path": self._display(real),
             "content": content[:MAX_READ_CHARS],
@@ -514,7 +518,7 @@ class DocumentToolsMixin:
 
     def _convert_with_soffice(self, src, dst, dst_ext):
         if not shutil.which("soffice"):
-            raise RuntimeError("未安装 LibreOffice（soffice）")
+            raise RuntimeError("LibreOffice (soffice) is not installed")
         workdir = tempfile.mkdtemp(prefix="mac-agent-lo-")
         try:
             profile = os.path.join(workdir, "profile")
@@ -530,7 +534,7 @@ class DocumentToolsMixin:
             out = os.path.join(workdir, os.path.splitext(os.path.basename(src))[0] + "." + dst_ext)
             if not os.path.exists(out):
                 tail = (proc.stderr or proc.stdout or "")[-300:]
-                raise RuntimeError(f"LibreOffice 转换失败：{tail}")
+                raise RuntimeError(f"LibreOffice conversion failed: {tail}")
             os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
             shutil.move(out, dst)
             return {"ok": True, "engine": "libreoffice"}
@@ -541,28 +545,28 @@ class DocumentToolsMixin:
         src = self._resolve(args.get("src", ""), must_exist=True)
         dst = self._resolve(args.get("dst", ""), write=True)
         if not os.path.isfile(src):
-            return {"error": "源文件不存在"}
+            return {"error": "Source file does not exist"}
         src_ext = os.path.splitext(src)[1].lstrip(".").lower()
         if src_ext not in CONVERT_EXTS:
-            return {"error": f"不支持的源格式：.{src_ext}（支持 {' / '.join(CONVERT_EXTS)}）"}
+            return {"error": f"Unsupported source format: .{src_ext} (supported: {' / '.join(CONVERT_EXTS)})"}
         if os.path.isdir(dst):
-            return {"error": "dst 需要包含目标文件名和扩展名（例如 桌面/报告.pdf），不能只填目录"}
+            return {"error": "dst must include the target filename and extension (e.g., ~/Desktop/report.pdf), not just a directory"}
         dst_ext = os.path.splitext(dst)[1].lstrip(".").lower()
         if dst_ext not in CONVERT_EXTS:
-            return {"error": f"不支持的目标格式：.{dst_ext}（支持 {' / '.join(CONVERT_EXTS)}）"}
+            return {"error": f"Unsupported target format: .{dst_ext} (supported: {' / '.join(CONVERT_EXTS)})"}
         if src_ext == dst_ext:
-            return {"error": "源和目标格式相同"}
+            return {"error": "Source and target formats are identical"}
         if os.path.getsize(src) > MAX_CONVERT_BYTES:
-            return {"error": f"文件超过 {MAX_CONVERT_BYTES // (1024 * 1024)} MB 限制"}
+            return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
         rel_src = self._display(src)
         rel_dst = self._display(dst)
-        if not self._ask([f"转换 {rel_src} → {rel_dst}"]):
-            return {"error": "用户取消", "cancelled": True}
+        if not self._ask([f"Convert {rel_src} → {rel_dst}"]):
+            return {"error": "Cancelled by user", "cancelled": True}
 
         meta = None
         last_err = None
         try:
-            # 1) 文档/PPT/HTML → PDF：优先走 macOS 原生 QuickLook/textutil + WebKit/PDFKit（零 LibreOffice 依赖）
+            # 1) Document/PPT/HTML -> PDF: prefer macOS native QuickLook/textutil + WebKit/PDFKit (no LibreOffice needed)
             if dst_ext == "pdf" and src_ext in _NATIVE_PDF_SRC_EXTS:
                 try:
                     meta = native_convert_to_pdf(src, dst)
@@ -572,7 +576,7 @@ class DocumentToolsMixin:
                         meta = self._convert_with_soffice(src, dst, dst_ext)
                     else:
                         raise
-            # 2) Markdown → HTML / TXT / Word / RTF：原生渲染（零外部依赖）
+            # 2) Markdown -> HTML / TXT / Word / RTF: native rendering (zero external deps)
             elif src_ext in ("md", "markdown") and dst_ext == "html":
                 with open(src, "r", encoding="utf-8", errors="replace") as fh:
                     md_text = fh.read()
@@ -598,7 +602,7 @@ class DocumentToolsMixin:
                     meta = native_textutil_convert(tmp_html, dst, dst_ext)
                 finally:
                     shutil.rmtree(md_tmp, ignore_errors=True)
-            # 3) docx / doc / rtf / txt / html 互转：走 macOS 原生 textutil
+            # 3) docx / doc / rtf / txt / html inter-conversion via macOS native textutil
             elif src_ext in _TEXTUTIL_EXTS and dst_ext in _TEXTUTIL_EXTS:
                 try:
                     meta = native_textutil_convert(src, dst, dst_ext)
@@ -608,7 +612,7 @@ class DocumentToolsMixin:
                         meta = self._convert_with_soffice(src, dst, dst_ext)
                     else:
                         raise
-            # 3) PDF → TXT：用内置 pypdf（扫描件自动 Vision OCR）
+            # 4) PDF -> TXT via bundled pypdf (auto Vision OCR for scanned PDFs)
             elif src_ext == "pdf" and dst_ext == "txt":
                 text, _ = self._extract_pdf_text(src)
                 if not text.strip():
@@ -617,7 +621,7 @@ class DocumentToolsMixin:
                 with open(dst, "w", encoding="utf-8") as fh:
                     fh.write(text)
                 meta = {"ok": True, "engine": "pypdf"}
-            # 4) PPT / PPTX → TXT：原生提取正文
+            # 5) PPT / PPTX -> TXT via native extraction
             elif src_ext in ("ppt", "pptx") and dst_ext == "txt":
                 if src_ext == "pptx":
                     text, _ = self._extract_pptx_text(src)
@@ -627,18 +631,18 @@ class DocumentToolsMixin:
                 with open(dst, "w", encoding="utf-8") as fh:
                     fh.write(text)
                 meta = {"ok": True, "engine": "native_slides"}
-            # 5) 其他罕见组合（如 pdf → docx）：尝试 LibreOffice
+            # 6) Other combinations (e.g., pdf -> docx): try LibreOffice
             else:
                 meta = self._convert_with_soffice(src, dst, dst_ext)
         except subprocess.TimeoutExpired:
-            return {"error": "转换超时（文件可能过大）"}
+            return {"error": "Conversion timed out (file may be too large)"}
         except Exception as exc:
             detail = str(exc) or str(last_err or "")
-            return {"error": f"转换失败：{detail}"}
+            return {"error": f"Conversion failed: {detail}"}
 
         result = {
             "ok": True,
-            "action": f"已转换 {rel_src} → {rel_dst}",
+            "action": f"Converted {rel_src} → {rel_dst}",
             "engine": (meta or {}).get("engine", "native"),
         }
         if isinstance(meta, dict) and meta.get("pages"):
@@ -647,18 +651,18 @@ class DocumentToolsMixin:
         return result
 
     def _tool_pdf_tools(self, args):
-        """零依赖 PDF 工具箱：info / merge / split(extract) / images_to_pdf。"""
+        """Zero-dependency PDF toolkit: info / merge / split(extract) / images_to_pdf."""
         action = (args.get("action") or "").strip().lower()
         if action in ("extract", "slice"):
             action = "split"
         if action not in ("info", "merge", "split", "images_to_pdf"):
-            return {"error": "action 仅支持 info / merge / split / images_to_pdf"}
+            return {"error": "action must be one of: info / merge / split / images_to_pdf"}
 
         if action == "info":
             raw_path = args.get("path") or args.get("src") or ((args.get("inputs") or [""])[0])
             real = self._resolve(raw_path, must_exist=True, exts={"pdf"})
             if not os.path.isfile(real) or not real.lower().endswith(".pdf"):
-                return {"error": f"不是有效的 PDF 文件：{raw_path}"}
+                return {"error": f"Not a valid PDF file: {raw_path}"}
             from pypdf import PdfReader
             reader = PdfReader(real)
             pages = len(reader.pages)
@@ -679,13 +683,13 @@ class DocumentToolsMixin:
 
         output = self._resolve(args.get("output") or args.get("dst") or "", write=True)
         if os.path.isdir(output) or not output.lower().endswith(".pdf"):
-            return {"error": "output 必须是具体的 .pdf 文件路径（例如 桌面/合并.pdf）"}
+            return {"error": "output must be a specific .pdf file path (e.g., ~/Desktop/merged.pdf)"}
 
         if action == "merge":
             raw_inputs = args.get("inputs") or args.get("files") or []
             if isinstance(raw_inputs, str):
                 raw_inputs = [raw_inputs]
-            # 若调用方对图片列表误用 action='merge'（如「把两张图合并成一个 PDF」），自动无缝转交 images_to_pdf
+            # If the caller passes images with action='merge' ("combine two images into a PDF"), route transparently to images_to_pdf.
             if raw_inputs and all(
                 os.path.splitext(str(it))[1].lstrip(".").lower() in IMAGE_EXTS
                 for it in raw_inputs
@@ -693,18 +697,18 @@ class DocumentToolsMixin:
                 action = "images_to_pdf"
             else:
                 if not isinstance(raw_inputs, list) or len(raw_inputs) < 2:
-                    return {"error": "merge 需要 inputs 列表且至少包含 2 个 PDF 文件"}
+                    return {"error": "merge requires an inputs list with at least 2 PDF files"}
                 pdfs = []
                 for item in raw_inputs:
                     r = self._resolve(item, must_exist=True, exts={"pdf"})
                     ext_i = os.path.splitext(r)[1].lstrip(".").lower()
                     if not os.path.isfile(r) or ext_i != "pdf":
                         if ext_i in IMAGE_EXTS:
-                            return {"error": f"「{item}」是图片而非 PDF；若要将图片合成为 PDF，请使用 action='images_to_pdf'"}
-                        return {"error": f"不是有效的 PDF 文件：{item}"}
+                            return {"error": f"'{item}' is an image, not a PDF; use action='images_to_pdf' to combine images into a PDF"}
+                        return {"error": f"Not a valid PDF file: {item}"}
                     pdfs.append(r)
-                if not self._ask([f"合并 {len(pdfs)} 个 PDF → {self._display(output)}"]):
-                    return {"error": "用户取消", "cancelled": True}
+                if not self._ask([f"Merge {len(pdfs)} PDFs → {self._display(output)}"]):
+                    return {"error": "Cancelled by user", "cancelled": True}
                 from pypdf import PdfReader, PdfWriter
                 writer = PdfWriter()
                 total_pages = 0
@@ -719,7 +723,7 @@ class DocumentToolsMixin:
                 result = {
                     "ok": True,
                     "pages": total_pages,
-                    "action": f"已合并 {len(pdfs)} 个 PDF（共 {total_pages} 页）→ {self._display(output)}",
+                    "action": f"Merged {len(pdfs)} PDFs ({total_pages} pages total) → {self._display(output)}",
                 }
                 self._audit("pdf_tools", args, result, True)
                 return result
@@ -728,18 +732,18 @@ class DocumentToolsMixin:
             raw_src = args.get("src") or args.get("path") or ((args.get("inputs") or [""])[0])
             src = self._resolve(raw_src, must_exist=True, exts={"pdf"})
             if not os.path.isfile(src) or not src.lower().endswith(".pdf"):
-                return {"error": f"不是有效的 PDF 文件：{raw_src}"}
+                return {"error": f"Not a valid PDF file: {raw_src}"}
             page_spec = str(args.get("pages") or "").strip()
             if not page_spec:
-                return {"error": "split 需要指定 pages 页码范围，例如 '1-5' 或 '1,3,5-8'"}
+                return {"error": "split requires a pages range, e.g. '1-5' or '1,3,5-8'"}
             from pypdf import PdfReader, PdfWriter
             reader = PdfReader(src)
             total = len(reader.pages)
             idxs = _parse_page_spec(page_spec, total)
             if not idxs:
-                return {"error": f"页码范围无效：{page_spec}（源文件共 {total} 页）"}
-            if not self._ask([f"从 {self._display(src)} 提取第 {page_spec} 页（共 {len(idxs)} 页）→ {self._display(output)}"]):
-                return {"error": "用户取消", "cancelled": True}
+                return {"error": f"Invalid page range: {page_spec} (source PDF has {total} pages)"}
+            if not self._ask([f"Extract pages {page_spec} ({len(idxs)} pages) from {self._display(src)} → {self._display(output)}"]):
+                return {"error": "Cancelled by user", "cancelled": True}
             writer = PdfWriter()
             for i in idxs:
                 writer.add_page(reader.pages[i])
@@ -749,7 +753,7 @@ class DocumentToolsMixin:
             result = {
                 "ok": True,
                 "pages": len(idxs),
-                "action": f"已提取 {len(idxs)} 页 → {self._display(output)}",
+                "action": f"Extracted {len(idxs)} pages → {self._display(output)}",
             }
             self._audit("pdf_tools", args, result, True)
             return result
@@ -761,7 +765,7 @@ class DocumentToolsMixin:
         if not raw_inputs and args.get("src"):
             raw_inputs = [args["src"]]
         if not raw_inputs:
-            return {"error": "images_to_pdf 需要提供图片路径列表或图片文件夹"}
+            return {"error": "images_to_pdf requires a list of image paths or a folder containing images"}
         images = []
         for item in raw_inputs:
             r = self._resolve(item, must_exist=True)
@@ -777,20 +781,20 @@ class DocumentToolsMixin:
             elif os.path.isfile(r):
                 ext = os.path.splitext(r)[1].lstrip(".").lower()
                 if ext not in IMAGE_EXTS:
-                    return {"error": f"不是支持的图片格式：{item}"}
+                    return {"error": f"Unsupported image format: {item}"}
                 images.append(r)
         if not images:
-            return {"error": "没有找到可合成的图片文件"}
-        if not self._ask([f"将 {len(images)} 张图片合成为 PDF → {self._display(output)}"]):
-            return {"error": "用户取消", "cancelled": True}
+            return {"error": "No image files found to combine"}
+        if not self._ask([f"Combine {len(images)} images into PDF → {self._display(output)}"]):
+            return {"error": "Cancelled by user", "cancelled": True}
         try:
             meta = native_images_to_pdf(images, output)
         except Exception as exc:
-            return {"error": f"合成 PDF 失败：{exc}"}
+            return {"error": f"Failed to create PDF from images: {exc}"}
         result = {
             "ok": True,
             "pages": meta.get("pages", len(images)),
-            "action": f"已将 {len(images)} 张图片合成为 PDF → {self._display(output)}",
+            "action": f"Combined {len(images)} images into PDF → {self._display(output)}",
         }
         self._audit("pdf_tools", args, result, True)
         return result
@@ -799,7 +803,7 @@ class DocumentToolsMixin:
         src = self._resolve(args.get("src", ""), must_exist=True)
         dst = self._resolve(args.get("dst", ""), write=True)
         if not os.path.isfile(src):
-            return {"error": "源文件不存在"}
+            return {"error": "Source file does not exist"}
         size = args.get("size") if args.get("size") is not None else args.get("resize")
         quality = args.get("quality")
         out_ext = (args.get("format") or os.path.splitext(dst)[1]).lstrip(".").lower()
@@ -826,13 +830,13 @@ class DocumentToolsMixin:
             if quality is not None:
                 cmd += ["-s", "formatOptions", str(int(quality))]
         except (ValueError, AttributeError):
-            return {"error": "size 格式不对（例如 50% 或 1024）"}
-        if not self._ask([f"处理图片 {self._display(src)} → {self._display(dst)}"]):
-            return {"error": "用户取消", "cancelled": True}
+            return {"error": "Invalid size format (use e.g. '50%' or '1024')"}
+        if not self._ask([f"Process image {self._display(src)} → {self._display(dst)}"]):
+            return {"error": "Cancelled by user", "cancelled": True}
         os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
         proc = subprocess.run(cmd + [src, "--out", dst], timeout=120, capture_output=True, text=True)
         if proc.returncode != 0 or not os.path.exists(dst):
-            return {"error": f"图片处理失败：{(proc.stderr or '').strip()[:300]}"}
-        result = {"ok": True, "action": f"已生成 {self._display(dst)}"}
+            return {"error": f"Image processing failed: {(proc.stderr or '').strip()[:300]}"}
+        result = {"ok": True, "action": f"Generated {self._display(dst)}"}
         self._audit("process_image", args, result, True)
         return result

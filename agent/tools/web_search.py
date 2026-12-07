@@ -18,14 +18,14 @@ from .macos_native import native_render_webpage
 
 _MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024  # 200 MB
 
-# 各检索引擎依赖的页面结构标记常量（便于集中维护与结构变化告警）
-_BING_RESULT_MARKER = '<li class="b_algo"'       # Bing SERP 有机结果项容器 (cn.bing.com / www.bing.com)
-_BRAVE_RESULT_MARKER = 'data-type="web"'         # Brave Search 网页结果块标记 (search.brave.com)
-_DDG_RESULT_MARKER = 'class="result__a"'         # DuckDuckGo HTML 端结果标题链接标记 (html.duckduckgo.com/html/)
+# Page-structure markers per search engine (centralized for maintenance & drift detection)
+_BING_RESULT_MARKER = '<li class="b_algo"'       # Bing organic result container (cn.bing.com / www.bing.com)
+_BRAVE_RESULT_MARKER = 'data-type="web"'         # Brave Search web result block (search.brave.com)
+_DDG_RESULT_MARKER = 'class="result__a"'         # DuckDuckGo HTML result link marker (html.duckduckgo.com/html/)
 
 
 class WebSearchMixin(HttpClientMixin):
-    # 检索官网时降权的百科/问答/视频/资讯聚合域名（除非用户要找的就是它们本身）
+    # Aggregator / encyclopedia / Q&A / media domains down-ranked when resolving official sites
     _AGGREGATOR_HOSTS = (
         "baike.baidu.com",
         "zhidao.baidu.com",
@@ -70,7 +70,7 @@ class WebSearchMixin(HttpClientMixin):
 
     @classmethod
     def _score_site_candidate(cls, item, query_clean, rank, host_counts):
-        """对搜索候选智能打分：强尊重引擎首条权威度与域名频次共识，降权百科/问答/SEO 仿站。"""
+        """Score official-site candidates using top-rank authority and host consensus while demoting aggregators."""
         url = item.get("url") or ""
         title = (item.get("title") or "").strip()
         parsed = urllib.parse.urlparse(url)
@@ -147,7 +147,7 @@ class WebSearchMixin(HttpClientMixin):
         return best, ordered[:4]
 
     def _resolve_site_url(self, raw):
-        """三级模糊网站解析：直连/书签 → 内存缓存 → 联网检索并按官网权威共识排序。"""
+        """Three-tier site resolver: direct URL/bookmarks -> TTL cache -> web search ranked by official-site consensus."""
         raw = (raw or "").strip()
         if not raw:
             return None, "", []
@@ -217,17 +217,17 @@ class WebSearchMixin(HttpClientMixin):
     def _tool_open_url(self, args):
         url = (args.get("url") or "").strip()
         if self._has_explicit_scheme(url) and not re.match(r"^https?://", url, re.I):
-            return {"error": f"安全策略仅允许 http/https 协议，已拒绝：{url}"}
+            return {"error": f"Security policy allows http/https URLs only; rejected: {url}"}
         target, title, cands = self._resolve_site_url(url)
         if not target:
-            return {"error": f"无法识别或搜到网站：{url}（请检查名称或提供完整网址）"}
+            return {"error": f"Could not recognize or find website: {url} (check the name or provide a full URL)"}
         if not self._is_http_url(target):
-            return {"error": f"安全策略仅允许打开 http/https 网址：{target}"}
+            return {"error": f"Security policy allows opening http/https URLs only: {target}"}
         blocked = self._guard_exfiltration(target, "open_url")
         if blocked:
             return blocked
-        label = f"{title}（{target}）" if (title and title != url and title != target) else target
-        res = self._open_and_audit(target, "open_url", args, f"已在浏览器打开 {label}")
+        label = f"{title} ({target})" if (title and title != url and title != target) else target
+        res = self._open_and_audit(target, "open_url", args, f"Opened in browser: {label}")
         if res.get("ok"):
             res["url"] = target
             if cands:
@@ -235,7 +235,7 @@ class WebSearchMixin(HttpClientMixin):
                 res["candidates"] = [{"title": c["title"], "url": c["url"]} for c in cands[:3]]
         return res
 
-    # ---------- 真实网页检索引擎（Brave / Bing / DuckDuckGo，解包真实 URL） ----------
+    # ---------- Web Search Engines (Brave / Bing / DuckDuckGo with real-URL unwrapping) ----------
 
     @staticmethod
     def _unwrap_bing_url(url):
@@ -279,7 +279,7 @@ class WebSearchMixin(HttpClientMixin):
 
     @staticmethod
     def _bing_results_relevant(results, query):
-        """校验 Bing 返回结果是否与查询词相关，过滤 Bing 对无 Cookie 请求的静默截词投毒结果。"""
+        """Verify Bing results relate to the query, filtering silent cookie-less query-truncation junk."""
         if not results:
             return False
         q_clean = re.sub(r"\bsite:\S+", " ", query or "", flags=re.I)
@@ -461,7 +461,7 @@ class WebSearchMixin(HttpClientMixin):
         return results
 
     def _race_search(self, engines):
-        """并发竞速前两个检索引擎：先返回非空结果即采纳，均失败再顺序回退剩余引擎。"""
+        """Race the top two search engines concurrently; take first non-empty result, then fall back sequentially."""
         if not engines:
             return "", []
         primary = engines[:2]
@@ -508,7 +508,7 @@ class WebSearchMixin(HttpClientMixin):
         return fetch_instant_answer(query, self._fetch_html)
 
     def _run_search_engines(self, site, effective_query, raw_query, freshness):
-        """执行单次搜索引擎查询（带内存 TTL 缓存与双引擎并发竞速：Brave + Bing + DuckDuckGo）。"""
+        """Run a web search query with TTL caching and concurrent multi-engine racing (Brave + Bing + DDG)."""
         cache_key = (site, effective_query.casefold(), freshness)
         cached = self._cache_get("_search_cache", cache_key, WEB_CACHE_TTL)
         if cached is not None:
@@ -523,7 +523,7 @@ class WebSearchMixin(HttpClientMixin):
                     {
                         "title": v["title"],
                         "url": v["url"],
-                        "snippet": f"播放量：{v.get('view_count') or '未知'}",
+                        "snippet": f"Views: {v.get('view_count') or 'unknown'}",
                     }
                     for v in videos
                 ]
@@ -542,7 +542,7 @@ class WebSearchMixin(HttpClientMixin):
                     {
                         "title": v["title"],
                         "url": v["url"],
-                        "snippet": f"播放量：{v.get('view_count') or '未知'}",
+                        "snippet": f"Views: {v.get('view_count') or 'unknown'}",
                     }
                     for v in videos
                 ]
@@ -587,14 +587,14 @@ class WebSearchMixin(HttpClientMixin):
         except (TypeError, ValueError):
             fetch_top = 0
         if not query:
-            return {"error": "搜索关键词不能为空"}
+            return {"error": "Search query cannot be empty"}
 
         compiled_rx = None
         if regex_str:
             try:
                 compiled_rx = re.compile(regex_str, re.I)
             except re.error as exc:
-                return {"error": f"正则表达式语法错误：{exc}"}
+                return {"error": f"Invalid regular expression: {exc}"}
 
         if not compiled_rx and not site_filter_raw and re.match(r"^(?:https?://|www\.)\S+$", query, re.I):
             direct_url = query if re.match(r"^https?://", query, re.I) else "https://" + query
@@ -602,18 +602,18 @@ class WebSearchMixin(HttpClientMixin):
             if open_first or open_browser:
                 ok, err = self._open_url_in_browser(direct_url)
                 if not ok:
-                    return {"error": f"打开网址失败：{err}"}
+                    return {"error": f"Failed to open URL: {err}"}
                 opened = True
             direct_res = {
                 "ok": True,
                 "site": "direct",
                 "query": query,
                 "engine": "direct_url",
-                "results": [{"title": direct_url, "url": direct_url, "snippet": "完整网址直达"}],
+                "results": [{"title": direct_url, "url": direct_url, "snippet": "Direct URL"}],
                 "count": 1,
                 "opened_in_browser": opened,
                 "opened_url": direct_url if opened else "",
-                "action": f"已直达完整网址：{direct_url}" if opened else f"已识别完整网址：{direct_url}",
+                "action": f"Opened direct URL: {direct_url}" if opened else f"Recognized direct URL: {direct_url}",
             }
             self._audit("search_web", args, {"ok": True, "count": 1, "opened": opened, "direct": True}, True)
             return direct_res
@@ -634,7 +634,7 @@ class WebSearchMixin(HttpClientMixin):
         self._clear_structure_drift(query)
         self._clear_structure_drift(effective_query)
 
-        # 实时直出数据（天气/汇率/股价/指数/黄金/加密货币/世界时间）与网页搜索并发执行，零额外延迟
+        # Fetch structured instant data (weather/FX/stocks/indices/gold/crypto/world time) in parallel with web search.
         if not is_media_site and not effective_site_filter and compiled_rx is None:
             with ThreadPoolExecutor(max_workers=2) as ex:
                 ia_fut = ex.submit(self._try_instant_answer, query)
@@ -647,13 +647,15 @@ class WebSearchMixin(HttpClientMixin):
         else:
             engine_used, results = self._run_search_engines(site, effective_query, query, effective_freshness)
 
-        is_clarification_hint = bool(instant_answer and instant_answer.startswith(("实时天气提示：", "天気確認：")))
+        is_clarification_hint = bool(
+            instant_answer and instant_answer.startswith(("Weather clarification:", "实时天气提示：", "天気確認："))
+        )
         if is_clarification_hint:
-            # 用户未指定城市时不要塞一堆天气网站主页干扰模型，直接让模型简洁追问城市
+            # Do not distract the model with generic weather site homepages when city is missing; ask concisely for the city.
             results = []
             engine_used = "instant_data"
 
-        # 渐进式自动放宽：若过严的 freshness 或 site_filter 导致 0 结果，自动逐级放宽重试
+        # Progressive relaxation: if strict freshness or site_filter yielded 0 results, relax and retry.
         if not is_clarification_hint and not results and effective_freshness:
             relaxed.append("dropped_freshness")
             effective_freshness = ""
@@ -684,7 +686,7 @@ class WebSearchMixin(HttpClientMixin):
 
         page_excerpts = []
         if fetch_top > 0 and results and not instant_answer:
-            # 多候选尝试：若首条结果（如反爬页）抓不到有效正文，自动顺延取下一条
+            # Probe extra candidates so if the top page blocks scraping, we smoothly use the next readable result.
             probe_targets = results[: min(len(results), fetch_top + 2)]
             with ThreadPoolExecutor(max_workers=len(probe_targets)) as ex:
                 for exc_item in ex.map(self._fetch_excerpt, probe_targets):
@@ -697,8 +699,8 @@ class WebSearchMixin(HttpClientMixin):
         degradation_notice = ""
         if not results and drift_notes and not is_clarification_hint:
             degradation_notice = (
-                "已收到搜索页面 HTML 但解析出 0 条结果，站点结构疑似变化或触发反爬校验"
-                f"（{'; '.join(drift_notes[:4])}）"
+                "Received search HTML but parsed 0 results; search engine markup may have changed or triggered anti-bot checks "
+                f"({'; '.join(drift_notes[:4])})"
             )
 
         opened_url = ""
@@ -715,29 +717,29 @@ class WebSearchMixin(HttpClientMixin):
             if ok:
                 opened_url = search_url
             elif not results and not instant_answer:
-                err_res = {"error": f"联网检索失败且无法打开浏览器：{err}"}
+                err_res = {"error": f"Web search failed and browser fallback failed: {err}"}
                 if degradation_notice:
                     err_res["degraded"] = True
                     err_res["degradation_notice"] = degradation_notice
                 return err_res
 
         if compiled_rx is not None and not results:
-            action = f"已检索「{effective_query}」（共 {unfiltered_count} 条），但没有结果匹配正则 {regex_str!r}"
+            action = f"Searched '{effective_query}' ({unfiltered_count} raw result(s)), but none matched regex {regex_str!r}"
         elif is_clarification_hint:
-            action = "缺少城市名称，未获取天气数据；请只询问用户想查哪个城市的天气，禁止编造天气"
+            action = "Missing city name; no weather data fetched. Ask the user which city they want to check; do not fabricate weather."
         elif instant_answer:
-            action = f"已获取「{effective_query}」实时数据" + (f"及 {len(results)} 条参考结果" if results else "")
+            action = f"Fetched live data for '{effective_query}'" + (f" plus {len(results)} web reference(s)" if results else "")
         else:
             action = (
-                f"已检索「{effective_query}」，找到 {len(results)} 条结果"
-                + ("（已自动放宽过滤条件重试）" if relaxed else "")
-                + (f"（正则 {regex_str!r} 过滤自 {unfiltered_count} 条）" if compiled_rx is not None else "")
-                + (f"，并已并发读取前 {len(page_excerpts)} 篇正文" if page_excerpts else "")
-                + (f"，并已打开 {opened_url}" if opened else "")
-                if results else f"已在浏览器打开 {site} 搜索页：{effective_query}"
+                f"Searched '{effective_query}': found {len(results)} result(s)"
+                + (" (automatically relaxed filters)" if relaxed else "")
+                + (f" (filtered from {unfiltered_count} via regex {regex_str!r})" if compiled_rx is not None else "")
+                + (f", read top {len(page_excerpts)} excerpt(s)" if page_excerpts else "")
+                + (f", opened {opened_url}" if opened else "")
+                if results else f"Opened {site} search page in browser: {effective_query}"
             )
             if not results and degradation_notice:
-                action += f"（{degradation_notice}）"
+                action += f" ({degradation_notice})"
         result = {"ok": True}
         if instant_answer:
             result["instant_answer"] = instant_answer
@@ -770,31 +772,31 @@ class WebSearchMixin(HttpClientMixin):
         self._audit("search_web", args, {"ok": True, "count": len(results), "opened": opened}, True)
         return result
 
-    # ---------- 网页内容抓取（含 WebKit 无头 JS 兜底、链接提取与正则提取） ----------
+    # ---------- Web Page Fetching (with WebKit Headless JS Fallback, Link & Regex Extraction) ----------
 
     def _tool_fetch_web(self, args):
         raw = (args.get("url") or "").strip()
         if not raw:
-            return {"error": "url 不能为空（可填 'current' 直接抓取当前浏览器标签页）"}
+            return {"error": "url cannot be empty (or pass 'current' to read the active browser tab)"}
         if is_current_page_ref(raw) and hasattr(self, "_get_current_tab"):
             info, err = self._get_current_tab(args.get("browser") or "")
             if err:
                 return {"error": err}
             raw = info["url"]
         if self._has_explicit_scheme(raw) and not re.match(r"^https?://", raw, re.I):
-            return {"error": f"安全策略仅允许 http/https 协议，已拒绝：{raw}"}
+            return {"error": f"Security policy allows http/https URLs only; rejected: {raw}"}
         regex_str = (args.get("regex") or "").strip()
         extract_links = bool(args.get("extract_links", False))
-        render_js = args.get("render_js")  # True=强制, False=禁用, None=自动兜底
+        render_js = args.get("render_js")  # True=force, False=disable, None=auto fallback
         compiled_rx = None
         if regex_str:
             try:
                 compiled_rx = re.compile(regex_str, re.I)
             except re.error as exc:
-                return {"error": f"正则表达式语法错误：{exc}"}
+                return {"error": f"Invalid regular expression: {exc}"}
         normalized, _, _ = self._resolve_site_url(raw)
         if not normalized:
-            return {"error": f"无法识别或搜到网站：{raw}（例如 https://www.python.org、少数派 或 github.com/openai/codex）"}
+            return {"error": f"Could not recognize or find website: {raw} (e.g. https://www.python.org or github.com/openai/codex)"}
         target = self._normalize_media_url(normalized)
         ok_url, url_err = self._validate_public_http_url(target)
         if not ok_url:
@@ -811,7 +813,7 @@ class WebSearchMixin(HttpClientMixin):
                 content = self._fetch_video_or_channel(target, yt)
                 render_engine = "yt-dlp"
                 if not content.strip():
-                    return {"error": "没能从该页面提取到内容（站点反爬或页面结构变化）"}
+                    return {"error": "Could not extract content from this media page (rate-limited or markup changed)"}
             else:
                 content = ""
                 if render_js is not True:
@@ -833,7 +835,7 @@ class WebSearchMixin(HttpClientMixin):
                         wk_text = (wk.get("text") or "").strip()
                         wk_title = (wk.get("title") or "").strip()
                         if wk_text:
-                            content = f"标题：{wk_title}\n\n{wk_text}" if wk_title else wk_text
+                            content = f"Title: {wk_title}\n\n{wk_text}" if wk_title else wk_text
                             rendered_links = wk.get("links") or []
                             render_engine = "webkit"
                             if wk.get("url"):
@@ -841,14 +843,14 @@ class WebSearchMixin(HttpClientMixin):
                     except Exception:
                         if not content.strip():
                             if not raw_html_text:
-                                return {"error": f"抓取失败：{target}（静态抓取与 WebKit 渲染均未拿到内容）"}
-                            return {"error": "页面没有提取到文字（JS 渲染兜底也未成功）"}
+                                return {"error": f"Failed to fetch webpage: {target} (both static curl and WebKit rendering returned no content)"}
+                            return {"error": "No readable text extracted from page (JS fallback also failed)"}
                 if not content.strip() and compiled_rx is None:
-                    return {"error": f"抓取失败或页面无文字：{target}"}
+                    return {"error": f"Failed to fetch webpage or page has no readable text: {target}"}
         except subprocess.TimeoutExpired:
-            return {"error": "抓取超时（页面过大或网络慢）"}
+            return {"error": "Web fetch timed out (page too large or slow network)"}
         except Exception as exc:
-            return {"error": f"抓取失败：{exc}"}
+            return {"error": f"Web fetch failed: {exc}"}
 
         links = None
         if extract_links:
@@ -908,7 +910,7 @@ class WebSearchMixin(HttpClientMixin):
         self._turn_saw_untrusted = True
         return out
 
-    # ---------- 安全文件下载 ----------
+    # ---------- Safe File Download ----------
 
     @staticmethod
     def _infer_download_name(url):
@@ -920,7 +922,7 @@ class WebSearchMixin(HttpClientMixin):
         return base
 
     def _tool_download_file(self, args):
-        """安全下载网络文件到 root 或主目录（默认 ~/Downloads），带确认与 200MB 上限。"""
+        """Safely download a remote file into root or home (default ~/Downloads) with confirmation and 200 MB cap."""
         raw_url = (args.get("url") or "").strip()
         if is_current_page_ref(raw_url) and hasattr(self, "_get_current_tab"):
             info, err = self._get_current_tab()
@@ -928,12 +930,12 @@ class WebSearchMixin(HttpClientMixin):
                 return {"error": err}
             raw_url = info["url"]
         if not raw_url:
-            return {"error": "url 不能为空"}
+            return {"error": "url cannot be empty"}
         if self._has_explicit_scheme(raw_url) and not re.match(r"^https?://", raw_url, re.I):
-            return {"error": f"仅支持 http/https 下载链接：{raw_url}"}
+            return {"error": f"Only http/https download URLs are allowed: {raw_url}"}
         url = self._normalize_url(raw_url) or raw_url
         if not re.match(r"^https?://", url, re.I):
-            return {"error": f"仅支持 http/https 下载链接：{raw_url}"}
+            return {"error": f"Only http/https download URLs are allowed: {raw_url}"}
         ok_url, url_err = self._validate_public_http_url(url)
         if not ok_url:
             return {"error": url_err}
@@ -948,8 +950,8 @@ class WebSearchMixin(HttpClientMixin):
                 dst = self._resolve(os.path.join(dst, inferred), write=True)
 
         rel_dst = self._display(dst)
-        if not self._ask([f"下载文件 {url} → {rel_dst}"]):
-            return {"error": "用户取消", "cancelled": True}
+        if not self._ask([f"Download {url} → {rel_dst}"]):
+            return {"error": "Cancelled by user", "cancelled": True}
 
         os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
         tmp_dst = dst + f".part.{os.getpid()}"
@@ -971,14 +973,14 @@ class WebSearchMixin(HttpClientMixin):
                 try:
                     proc = subprocess.run(cmd, timeout=190, capture_output=True, text=True)
                 except subprocess.TimeoutExpired:
-                    last_err = "下载超时（180 秒）"
+                    last_err = "Download timed out (180s)"
                     continue
                 if proc.returncode == 0 and os.path.isfile(tmp_dst) and os.path.getsize(tmp_dst) > 0:
                     ok = True
                     break
                 last_err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:240]
             if not ok:
-                return {"error": f"下载失败：{last_err}"}
+                return {"error": f"Download failed: {last_err}"}
             os.replace(tmp_dst, dst)
         finally:
             if os.path.exists(tmp_dst):
@@ -993,7 +995,7 @@ class WebSearchMixin(HttpClientMixin):
             "url": url,
             "path": rel_dst,
             "size_bytes": size,
-            "action": f"已下载 {rel_dst}（{size} 字节）",
+            "action": f"Downloaded {rel_dst} ({size} bytes)",
         }
         self._audit("download_file", args, result, True)
         return result

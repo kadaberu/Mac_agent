@@ -496,7 +496,7 @@ class TestSecurityAuditHardening(unittest.TestCase):
             c2 = self.a.execute_tool("copy_file", {"src": "src_dir", "dst": "dst_dir"})
         self.assertTrue(c1["ok"])
         self.assertIn("error", c2)
-        self.assertIn("已存在", c2["error"])
+        self.assertIn("already exists", c2["error"])
         with patch.object(self.a, "_ask", return_value=True):
             u_cp = self.a._undo_last(confirm=True)
         self.assertTrue(u_cp["ok"])
@@ -610,6 +610,60 @@ class TestSecurityAuditHardening(unittest.TestCase):
         r_pdf = self.a.execute_tool("read_file", {"path": "sample.pdf"})
         self.assertIn("read_document", r_pdf["error"])
         self.assertNotIn("read_pdf", r_pdf["error"])
+
+    def test_p2_english_kernel_and_english_instant_data(self):
+        import re as _re
+        from agent.schemas import TOOLS
+        from agent.tools.instant_data import fetch_instant_answer
+
+        cjk = _re.compile(r"[\u4e00-\u9fff]")
+
+        # 1) System prompts & all tool schemas are pure English (no CJK leakage)
+        self.assertIsNone(cjk.search(self.a._system_prompt()), "System prompt should be pure English")
+        self.assertIsNone(cjk.search(self.a._chat_system_prompt()), "Chat system prompt should be pure English")
+        self.assertIsNone(cjk.search(json.dumps(TOOLS, ensure_ascii=False)), "Tool schemas should be pure English")
+
+        # 2) English instant_data queries emit clean English (zero CJK) for time, weather, FX, gold, crypto, stock
+        def fake_en_fetch(url, **kw):
+            if "wttr.in/" in url:
+                return json.dumps({
+                    "current_condition": [{"temp_C": "16", "FeelsLikeC": "15", "humidity": "60", "windspeedKmph": "10", "weatherDesc": [{"value": "Partly cloudy"}]}],
+                    "weather": [{"mintempC": "11", "maxtempC": "19"}],
+                })
+            if "open.er-api.com/v6/latest/USD" in url:
+                return json.dumps({"rates": {"EUR": 0.92, "JPY": 152.0}})
+            if "gold-api.com/price/XAU" in url:
+                return json.dumps({"price": 3110.34768})
+            if "coingecko.com" in url:
+                return json.dumps({"bitcoin": {"usd": 95000, "usd_24h_change": 2.5}})
+            if "qt.gtimg.cn/q=usAAPL" in url:
+                f = [""] * 40
+                f[1], f[2], f[3], f[4], f[5] = "苹果", "AAPL", "245.50", "240.00", "241.00"
+                f[30], f[31], f[32], f[33], f[34] = "2026-12-08 16:00:00", "5.50", "2.29", "246.00", "240.50"
+                return 'v_usAAPL="' + "~".join(f) + '";'
+            return None
+
+        for q, expected in (
+            ("what time is it in London", "Current time (London"),
+            ("London weather today", "Live weather (London"),
+            ("convert 100 USD to EUR", "Live FX conversion: 100 USD"),
+            ("gold price today", "Live precious metal quote: Spot Gold (XAU)"),
+            ("bitcoin price now", "Live crypto quote: BTC"),
+            ("AAPL stock price", "Live market quote: AAPL"),
+        ):
+            ans = fetch_instant_answer(q, fake_en_fetch)
+            self.assertIsNotNone(ans, f"Missing instant answer for: {q}")
+            self.assertIn(expected, ans)
+            self.assertIsNone(cjk.search(ans), f"CJK leaked into English instant answer for {q!r}: {ans}")
+
+        # 3) English cityless weather clarification suppresses search portals cleanly
+        fake_portals = [{"title": "Portal", "url": "https://weather.example.com", "snippet": "..."}]
+        with patch.object(self.a, "_run_search_engines", return_value=("bing", fake_portals)):
+            w_en = self.a.execute_tool("search_web", {"query": "what is the weather today?"})
+        self.assertTrue(w_en["ok"])
+        self.assertTrue(w_en.get("instant_answer", "").startswith("Weather clarification:"))
+        self.assertEqual(w_en["results"], [])
+        self.assertEqual(w_en["engine"], "instant_data")
 
 
 if __name__ == "__main__":

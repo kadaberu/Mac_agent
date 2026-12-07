@@ -160,16 +160,16 @@ class ToolDispatcherMixin(
         }
         fn = handlers.get(canon)
         if fn is None:
-            return {"error": f"未知工具：{name}"}
+            return {"error": f"Unknown tool: {name}"}
         try:
             return fn(merged)
         except (ValueError, FileNotFoundError, PermissionError, OSError) as exc:
             return {"error": str(exc)}
         except Exception as exc:
-            return {"error": f"工具执行异常：{exc}"}
+            return {"error": f"Tool execution error: {exc}"}
 
     def _execute_tools(self, parsed):
-        """执行工具：保留因果顺序的连续批并发——仅对相邻只读调用并发，遇串行/写操作先屏障同步再顺序执行。"""
+        """Execute contiguous parallel-safe read batches concurrently while serializing writes and UI actions in causal order."""
         results = [None] * len(parsed)
 
         def _flush_batch(batch):
@@ -190,7 +190,7 @@ class ToolDispatcherMixin(
 
         batch = []
         for i, (name, args) in enumerate(parsed):
-            # 若本批次已有本地读文件，后续同批 fetch_web 必须屏障串行以触发防外传检查
+            # If this batch already read local files, force subsequent fetch_web calls into a serial barrier for exfiltration checks.
             has_local_read_in_batch = any(
                 self._canonical_tool_name(bn) == "read_file" for _, bn, _ in batch
             )

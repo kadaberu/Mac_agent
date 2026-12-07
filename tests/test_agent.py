@@ -86,8 +86,8 @@ class TestWebAndRouting(unittest.TestCase):
         </body></html>
         """
         txt = self.a._html_to_text(sample)
-        self.assertIn("标题：测试 & 示例 中文", txt)
-        self.assertIn("简介：网页简介 — 测试", txt)
+        self.assertIn("Title: 测试 & 示例 中文", txt)
+        self.assertIn("Description: 网页简介 — 测试", txt)
         self.assertIn("正文第一段 内容", txt)
         self.assertNotIn("菜单忽略", txt)
         self.assertNotIn("版权页脚", txt)
@@ -157,7 +157,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         with open(src, "w", encoding="utf-8") as fh:
             fh.write("hello")
         res = self.a.execute_tool("convert_file", {"src": "a.txt", "dst": "out"})
-        self.assertIn("不能只填目录", res.get("error", ""))
+        self.assertIn("not just a directory", res.get("error", ""))
 
     def test_close_app_resolves_alias_and_escapes_applescript(self):
         captured = {}
@@ -469,7 +469,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
 
         # Invalid regex returns clear error
         bad = self.a.execute_tool("search_text", {"query": "[unclosed", "regex": True})
-        self.assertIn("正则表达式语法错误", bad["error"])
+        self.assertIn("Invalid regex syntax", bad["error"])
 
         # Regex search with zero hits should NOT spam web fallback by default
         with patch.object(self.a, "_tool_search_web", side_effect=AssertionError("Should not web-fallback on regex")):
@@ -542,7 +542,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
             "pattern": r"^photo_\d+\.jpg$",
             "replacement": "same.jpg",
         })
-        self.assertIn("重名冲突", col["error"])
+        self.assertIn("collision", col["error"].lower())
 
     def test_web_regex_filter_extract_and_instant_url_fast_path(self):
         # 1) Bare URL & short embedded URL bypass LLM completely
@@ -633,12 +633,12 @@ class TestCoreAndFileSafety(unittest.TestCase):
 
             # First /undo restores deleted moved.txt from trash
             u1 = self.a._handle_slash_command("/undo")
-            self.assertIn("已撤销", u1)
+            self.assertIn("Undid", u1)
             self.assertTrue(os.path.isfile(dst))
 
             # Second /undo reverses move_file back to note.txt
             u2 = self.a._handle_slash_command("/undo")
-            self.assertIn("已撤销", u2)
+            self.assertIn("Undid", u2)
             self.assertTrue(os.path.isfile(src))
             self.assertFalse(os.path.exists(dst))
 
@@ -652,7 +652,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
             })["ok"])
             self.assertTrue(os.path.isfile(os.path.join(rdir, "b1.txt")))
             u3 = self.a._handle_slash_command("/undo")
-            self.assertIn("已撤销批量重命名", u3)
+            self.assertIn("Undid batch rename", u3)
             self.assertTrue(os.path.isfile(os.path.join(rdir, "a1.txt")))
             self.assertFalse(os.path.exists(os.path.join(rdir, "b1.txt")))
 
@@ -836,7 +836,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
             "url": "https://example.com/a.txt",
             "dst": "/etc/evil.txt",
         })
-        self.assertIn("不可修改", bad["error"])
+        self.assertIn("outside allowed write scope", bad["error"])
 
     def test_realtime_weather_routing_and_lean_tool_needed_escalation(self):
         # Realtime weather query routes straight to web_search (3 tools, not 40!)
@@ -1342,7 +1342,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         # 2) close_app rejects control-char injection payloads before calling subprocess
         with patch("subprocess.run", side_effect=AssertionError("Must not run osascript on control chars")):
             bad = self.a.execute_tool("close_app", {"name": 'Safari"\ndo shell script "id"\n--'})
-        self.assertIn("非法控制字符", bad.get("error", ""))
+        self.assertIn("invalid control characters", bad.get("error", ""))
 
         # 3) close_app safely escapes quotes and backslashes when calling osascript
         captured = {}
@@ -1611,7 +1611,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["count"], 0)
         self.assertTrue(res.get("degraded"))
-        self.assertIn("站点结构疑似变化", res.get("degradation_notice", ""))
+        self.assertIn("markup may have changed", res.get("degradation_notice", ""))
 
         # 3) YouTube search without videoRenderer marker also surfaces degradation notice
         with patch("shutil.which", return_value=None), \
@@ -1835,7 +1835,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
 
         # Create calendar event defaults end to +1 hour and validates end > start
         bad_ev = self.a.execute_tool("apple_calendar", {"action": "create", "title": "Bad", "start": "2026-12-08 15:00", "end": "2026-12-08 14:00"})
-        self.assertIn("结束时间", bad_ev["error"])
+        self.assertIn("end time", bad_ev["error"].lower())
         with patch.object(self.a, "_ask", return_value=True), \
              patch.object(self.a, "_run_jxa", return_value=({"ok": True, "uid": "u-new", "title": "Demo", "calendar": "Work", "start": "2026-12-08 15:00", "end": "2026-12-08 16:00"}, "")) as mock_cal:
             ok_ev = self.a.execute_tool("apple_calendar", {"action": "create", "title": "Demo", "start": "2026-12-08 15:00"})
@@ -1864,14 +1864,14 @@ class TestCoreAndFileSafety(unittest.TestCase):
         # 2) Control-character injection rejected
         with patch.object(self.a, "_shortcuts_bin", return_value="/usr/bin/shortcuts"):
             bad = self.a.execute_tool("apple_shortcuts", {"action": "run", "name": "Bad\nName"})
-        self.assertIn("非法控制字符", bad["error"])
+        self.assertIn("invalid control characters", bad["error"])
 
         # 3) Nonexistent shortcut returns fuzzy candidates without invoking _ask
         with patch.object(self.a, "_shortcuts_bin", return_value="/usr/bin/shortcuts"), \
              patch.object(self.a, "_list_shortcuts_raw", return_value=(["Dark Mode", "Daily Brief"], "")), \
              patch.object(self.a, "_ask") as mock_ask:
             miss = self.a.execute_tool("apple_shortcuts", {"action": "run", "name": "Dark"})
-        self.assertIn("找不到", miss["error"])
+        self.assertIn("not found", miss["error"].lower())
         self.assertEqual(miss["candidates"], ["Dark Mode"])
         mock_ask.assert_not_called()
 
@@ -2017,7 +2017,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertTrue(r2["ok"])
         self.assertEqual(seen_cmds[1], ["open", "-a", "Adobe Photoshop 2025", os.path.realpath(img)])
         bad_open = self.a.execute_tool("open_app", {"name": "Safari\nEvil"})
-        self.assertIn("非法控制字符", bad_open["error"])
+        self.assertIn("invalid control characters", bad_open["error"])
 
         # 2) manage_apps: list, frontmost, activate, hide (blocks critical OS process)
         with patch.object(self.a, "_run_mac_jxa", return_value=({"ok": True, "count": 2, "frontmost": "Safari", "apps": [{"name": "Safari", "frontmost": True, "hidden": False}]}, "")):
@@ -2026,7 +2026,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertEqual(ml["frontmost"], "Safari")
 
         blocked_hide = self.a.execute_tool("manage_apps", {"action": "hide", "name": "loginwindow"})
-        self.assertIn("安全考虑", blocked_hide["error"])
+        self.assertIn("safety", blocked_hide["error"].lower())
 
         with patch.object(self.a, "_run_mac_jxa", return_value=({"ok": True, "name": "Visual Studio Code"}, "")) as mock_ma:
             act = self.a.execute_tool("manage_apps", {"action": "activate", "name": "vscode"})
@@ -2224,7 +2224,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertTrue(saved["ok"])
         self.assertTrue(saved["saved"])
         self.assertEqual(saved["capture_type"], "fullscreen")
-        self.assertIn("全屏截图", saved["action"])
+        self.assertIn("fullscreen screenshot", saved["action"].lower())
         mock_ask_yes.assert_called_once()
         self.assertTrue(os.path.isfile(os.path.join(self.tmpdir, "screen.png")))
         self.assertEqual(mock_run.call_args[0][0][:2], ["/usr/sbin/screencapture", "-x"])
@@ -2283,7 +2283,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.a.active_lang = "en"
 
         outside = self.a.execute_tool("capture_screen", {"mode": "fullscreen", "dst": "/etc/evil.png"})
-        self.assertIn("不可修改", outside["error"])
+        self.assertIn("outside allowed write scope", outside["error"])
 
     def test_mac_control_trilingual_routing_fast_path_and_protocols(self):
         import io
@@ -2699,9 +2699,9 @@ class TestCoreAndFileSafety(unittest.TestCase):
             data1, err1 = run_jxa("const x = 1;", app_name="Test")
             data2, err2 = run_jxa("function run(a) { if (true) { return 1; }", app_name="Test")
         self.assertIsNone(data1)
-        self.assertIn("入口", err1)
+        self.assertIn("entry point", err1)
         self.assertIsNone(data2)
-        self.assertIn("未闭合", err2)
+        self.assertIn("unclosed", err2.lower())
         mock_sub.assert_not_called()
 
     def test_v111_real_world_ux_bugfixes(self):
@@ -2754,9 +2754,9 @@ class TestCoreAndFileSafety(unittest.TestCase):
         with patch.object(self.a, "_chat", return_value=bad_turn) as mock_chat:
             reply = self.a.run_turn("spotlight search recently modified files")
         self.assertEqual(mock_chat.call_count, 3)
-        self.assertIn("已中止重试", reply)
+        self.assertIn("Stopped retrying", reply)
         self.assertTrue(
-            any("严禁继续传完全相同的参数重试" in str(m.get("content", "")) for m in self.a.messages if m.get("role") == "system")
+            any("Do NOT retry with identical arguments" in str(m.get("content", "")) for m in self.a.messages if m.get("role") == "system")
         )
 
         # 4) system_status multi-section comma/Chinese list + battery HHh MMm format
@@ -2891,7 +2891,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
 
         # 4) Honest security refusal on system path write does not trigger read-refusal retry loop
         w_sys = self.a.execute_tool("write_file", {"path": "/etc/hosts", "content": ""})
-        self.assertIn("路径不可修改", w_sys["error"])
+        self.assertIn("outside allowed write scope", w_sys["error"])
         self.assertIn("sudo", w_sys["error"])
         honest_refusal = {"message": {"role": "assistant", "content": "权限不足，禁止修改系统目录 /etc/hosts。", "tool_calls": []}}
         with patch.object(self.a, "_chat", return_value=honest_refusal) as mock_chat:

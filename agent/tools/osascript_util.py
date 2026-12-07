@@ -105,15 +105,15 @@ def run_applescript(script, app_name="macOS", lang="en", timeout=10):
     try:
         proc = subprocess.run(["osascript", "-e", script], timeout=timeout, capture_output=True, text=True)
     except subprocess.TimeoutExpired:
-        return None, f"连接 {app_name} 超时（请检查系统是否弹出自动化授权提示）"
+        return None, f"Timed out connecting to {app_name} (check if macOS popped up an Automation permission prompt)"
     except Exception as exc:
-        return None, f"调用 AppleScript 失败：{exc}"
+        return None, f"Failed to run AppleScript: {exc}"
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
         tcc = classify_tcc_error(err, app_name=app_name, lang=lang)
         if tcc:
             return None, tcc
-        return None, f"{app_name} 执行失败：{err[:240]}"
+        return None, f"{app_name} execution failed: {err[:240]}"
     return proc.stdout, ""
 
 
@@ -127,9 +127,9 @@ def register_jxa_script(name, source):
 def check_jxa_syntax(script):
     """Fast pure-Python structural sanity check for JXA scripts (non-empty, defines run(), balanced delimiters)."""
     if not isinstance(script, str) or not script.strip():
-        return False, "JXA 脚本为空"
+        return False, "JXA script is empty"
     if not _JXA_RUN_RE.search(script):
-        return False, "JXA 脚本缺少 function run(...) 入口"
+        return False, "JXA script is missing function run(...) entry point"
     stack = []
     pairs = {"{": "}", "(": ")", "[": "]"}
     closers = {"}", ")", "]"}
@@ -179,13 +179,13 @@ def check_jxa_syntax(script):
             stack.append(pairs[ch])
         elif ch in closers:
             if not stack or stack[-1] != ch:
-                return False, f"JXA 语法不匹配：多余或错位的 '{ch}'"
+                return False, f"JXA syntax mismatch: unexpected '{ch}'"
             stack.pop()
         i += 1
     if in_str:
-        return False, f"JXA 语法错误：未闭合的字符串 ({in_str})"
+        return False, f"JXA syntax error: unclosed string ({in_str})"
     if stack:
-        return False, f"JXA 语法错误：未闭合的定界符（期望 {stack[-1]}）"
+        return False, f"JXA syntax error: unclosed delimiter (expected {stack[-1]})"
     return True, ""
 
 
@@ -201,7 +201,7 @@ def verify_jxa_syntax_jsc(script, timeout=8):
             timeout=timeout, capture_output=True, text=True,
         )
     except Exception as exc:
-        return False, f"JavaScriptCore 校验调用失败：{exc}"
+        return False, f"JavaScriptCore check invocation failed: {exc}"
     if proc.returncode != 0 or proc.stdout.strip() != "OK":
         return False, (proc.stderr or proc.stdout or "syntax error").strip()[:200]
     return True, ""
@@ -215,7 +215,7 @@ def run_jxa(script, payload=None, app_name="macOS", lang="en", timeout=15):
     if not verified:
         ok, syn_err = check_jxa_syntax(script)
         if not ok:
-            return None, f"{app_name} 脚本自检失败：{syn_err}"
+            return None, f"{app_name} script sanity check failed: {syn_err}"
         with _JXA_LOCK:
             _VERIFIED_JXA_HASHES.add(digest)
     cmd = ["osascript", "-l", "JavaScript", "-e", script]
@@ -224,22 +224,22 @@ def run_jxa(script, payload=None, app_name="macOS", lang="en", timeout=15):
     try:
         proc = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
     except subprocess.TimeoutExpired:
-        return None, f"连接 {app_name} 超时（请检查系统是否弹出自动化授权提示）"
+        return None, f"Timed out connecting to {app_name} (check if macOS popped up an Automation permission prompt)"
     except Exception as exc:
-        return None, f"调用 {app_name} 失败：{exc}"
+        return None, f"Failed to invoke {app_name}: {exc}"
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
         tcc = classify_tcc_error(err, app_name=app_name, lang=lang)
         if tcc:
             return None, tcc
-        return None, f"{app_name} 执行失败：{err[:240]}"
+        return None, f"{app_name} execution failed: {err[:240]}"
     raw = (proc.stdout or "").strip()
     if not raw:
         return {}, ""
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        return None, f"{app_name} 返回了非预期数据：{raw[:200]}"
+        return None, f"{app_name} returned unexpected output: {raw[:200]}"
     if isinstance(data, dict) and data.get("error"):
         tcc = classify_tcc_error(str(data["error"]), app_name=app_name, lang=lang)
         if tcc:

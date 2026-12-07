@@ -124,10 +124,10 @@ class FastPathMixin:
             if norm_url:
                 res = self.execute_tool("open_url", {"url": norm_url})
                 if res.get("ok"):
-                    return t("fast_opened", lang, target=norm_url) if lang != "zh" else (res.get("action") or t("fast_opened", "zh", target=norm_url))
+                    return t("fast_opened", lang, target=norm_url)
                 return res.get("error")
 
-        # 0.5) 含完整 http(s):// 或 www. 网址的简短纯打开句
+        # 0.5) Short pure-open sentence containing a full http(s):// or www. URL
         if len(text) <= 300 and not self._FAST_URL_NO_FAST_RE.search(text):
             emb = self._FAST_EMBEDDED_URL_RE.search(text)
             if emb and re.search(r"打开|访问|进入|直达|跳转|開いて|開く|\b(?:open|visit|go\s+to|launch)\b", text, re.I):
@@ -136,7 +136,7 @@ class FastPathMixin:
                 if norm_url:
                     res = self.execute_tool("open_url", {"url": norm_url})
                     if res.get("ok"):
-                        return t("fast_opened", lang, target=norm_url) if lang != "zh" else (res.get("action") or t("fast_opened", "zh", target=norm_url))
+                        return t("fast_opened", lang, target=norm_url)
                     return res.get("error")
 
         if len(text) > 80:
@@ -188,23 +188,19 @@ class FastPathMixin:
                     ):
                         res = self.execute_tool("open_url", {"url": norm_url})
                         if res.get("ok"):
-                            return t("fast_opened", lang, target=norm_url) if lang != "zh" else (res.get("action") or t("fast_opened", "zh", target=norm_url))
+                            return t("fast_opened", lang, target=norm_url)
                         return res.get("error")
                 if not explicit_web and (alias_key in APP_ALIASES or self._find_app(target)):
                     res = self.execute_tool("app_control", {"action": "open", "name": target})
                     if res.get("ok"):
                         app_label = self._resolve_app_alias(target)
-                        return t("fast_opened", lang, target=app_label) if lang != "zh" else (res.get("action") or t("fast_opened", "zh", target=app_label))
+                        return t("fast_opened", lang, target=app_label)
                     return res.get("error")
                 if not target.lower().endswith(".app") and len(target) >= 2:
                     res = self.execute_tool("open_url", {"url": target})
                     if res.get("ok"):
                         url = res.get("url", target)
-                        msg = (
-                            t("fast_opened", lang, target=url)
-                            if lang != "zh"
-                            else (res.get("action") or t("fast_opened", "zh", target=url))
-                        )
+                        msg = t("fast_opened", lang, target=url)
                         cands = res.get("candidates") or []
                         others = [c for c in cands if c.get("url") != url][:2]
                         if others:
@@ -224,7 +220,7 @@ class FastPathMixin:
                 res = self.execute_tool("app_control", {"action": "close", "name": target})
                 if res.get("ok"):
                     app_label = self._resolve_app_alias(target)
-                    return t("fast_closed", lang, target=app_label) if lang != "zh" else (res.get("action") or t("fast_closed", "zh", target=app_label))
+                    return t("fast_closed", lang, target=app_label)
                 return res.get("error")
 
         if self._FAST_BOOKMARKS_RE.match(text):
@@ -269,9 +265,7 @@ class FastPathMixin:
             res = self.execute_tool("bookmarks", {"action": "add", "url": "current"})
             if "error" in res:
                 return res["error"]
-            if lang != "zh":
-                return t("fast_bookmarked", lang, name=res.get("name", ""), url=res.get("url", ""))
-            return res.get("action") or "已收藏当前网页。"
+            return t("fast_bookmarked", lang, name=res.get("name", ""), url=res.get("url", ""))
 
         if self._FAST_FINDER_SEL_RE.match(text):
             res = self.execute_tool("finder", {"action": "selection"})

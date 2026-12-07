@@ -133,7 +133,7 @@ class GuardMixin:
     def _tool_load_tools(cls, args):
         raw = (args.get("pack") or "").strip()
         if not raw:
-            return {"error": f"请提供工具包名称，可选：{', '.join(TOOL_PACKS)}"}
+            return {"error": f"Tool pack name is required. Available: {', '.join(TOOL_PACKS)}"}
         parts = [p.strip() for p in re.split(r"[,，\s/|]+", raw) if p.strip()]
         packs = []
         loaded = []
@@ -149,12 +149,12 @@ class GuardMixin:
             else:
                 unknown.append(part)
         if not packs:
-            return {"error": f"未知工具包：{raw}。可选：{', '.join(TOOL_PACKS)}"}
+            return {"error": f"Unknown tool pack: {raw}. Available: {', '.join(TOOL_PACKS)}"}
         res = {
             "ok": True,
             "pack": packs[0] if len(packs) == 1 else packs,
             "loaded_tools": loaded,
-            "action": f"已加载 {', '.join(packs)} 工具包（{', '.join(loaded)}），现在可以直接调用这些工具。",
+            "action": f"Loaded tool pack(s) {', '.join(packs)} ({', '.join(loaded)}). You can call them now.",
         }
         if unknown:
             res["ignored"] = unknown
@@ -162,16 +162,16 @@ class GuardMixin:
 
     @classmethod
     def _recover_unloaded_tools(cls, tools, requested_names):
-        """当模型调用了未挂载的工具时，仅按需加载对应领域包（绝不一次性塞入全部 40+ 工具）。"""
+        """Load only the matching domain pack(s) when the model invokes an unmounted tool."""
         real_missing = [n for n in requested_names if n in _TOOL_BY_NAME]
         unknown = [n for n in requested_names if n and n not in _TOOL_BY_NAME]
         if not real_missing:
             base = cls._merge_tool_names(tools, CORE_TOOL_NAMES)
             avail = ", ".join(t["function"]["name"] for t in base)
             hint = (
-                f"工具 {', '.join(unknown) or '(空)'} 不存在。"
-                f"当前可用工具：{avail}；如需其他领域工具，请先调用 load_tools(pack)"
-                f"（可选：{', '.join(TOOL_PACKS)}）。"
+                f"Tool(s) {', '.join(unknown) or '(empty)'} do not exist. "
+                f"Currently mounted tools: {avail}. Call load_tools(pack) for other domains "
+                f"({', '.join(TOOL_PACKS)})."
             )
             return base, hint
         to_add = list(real_missing)
@@ -182,8 +182,8 @@ class GuardMixin:
                 to_add.extend(members)
         to_add.append("load_tools")
         updated = cls._merge_tool_names(tools, to_add)
-        pack_label = f"（工具包：{', '.join(matched_packs)}）" if matched_packs else ""
-        hint = f"已按需加载所需工具：{', '.join(real_missing)}{pack_label}，请重新调用工具完成任务。"
+        pack_label = f" (pack: {', '.join(matched_packs)})" if matched_packs else ""
+        hint = f"Loaded requested tool(s): {', '.join(real_missing)}{pack_label}. Please call the tool again to continue."
         return updated, hint
 
     @staticmethod

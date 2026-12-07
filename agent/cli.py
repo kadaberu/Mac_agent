@@ -5,7 +5,7 @@ import getpass
 import os
 
 try:
-    import readline  # 让 input() 支持方向键、行编辑与历史记录持久化
+    import readline  # Enable arrow-key navigation, line editing, and persistent history in input()
 except ImportError:
     readline = None
 
@@ -28,7 +28,7 @@ class CLIMixin:
         return self.lang_pref if self.lang_pref != "auto" else self.active_lang
 
     def _handle_slash_command(self, text):
-        """处理 REPL 内置斜杠命令；返回回复字符串，非斜杠命令返回 None。"""
+        """Handle built-in REPL slash commands; return a reply string, or None if not a slash command."""
         if not text.startswith("/"):
             return None
         parts = text.split(None, 1)
@@ -117,7 +117,7 @@ class CLIMixin:
         return t("unknown_cmd", lang, cmd=cmd)
 
     def _handle_profile_command(self, arg):
-        """管理多套模型配置（/profile list|add|use|remove），API Key 加密存 macOS 钥匙串。"""
+        """Manage model profiles (/profile list|add|use|remove); API keys are stored encrypted in macOS Keychain."""
         tokens = arg.split() if arg else []
         sub = tokens[0].lower() if tokens else "list"
 

@@ -116,7 +116,7 @@ class OllamaMixin:
     # ---------- 1. Local Ollama Protocol ----------
 
     def _chat_ollama(self, messages, tools=TOOLS, stream_cb=None):
-        """调用本地 Ollama /api/chat（支持流式输出与 keep_alive 模型常驻）。"""
+        """Call local Ollama /api/chat with optional streaming and keep_alive residency."""
         use_stream = stream_cb is not None
         base_url = self._current_base_url()
         payload = {
@@ -592,7 +592,7 @@ class OllamaMixin:
 
     @staticmethod
     def _start_ollama():
-        """Ollama 未运行时自动启动（优先用 Ollama.app，其次用 ollama serve）。"""
+        """Auto-start Ollama when not running (prefer Ollama.app, fall back to `ollama serve`)."""
         try:
             if os.path.isdir("/Applications/Ollama.app"):
                 subprocess.Popen(["open", "-a", "Ollama"], start_new_session=True)

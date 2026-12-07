@@ -33,7 +33,7 @@ _PRIORITY_MAP = {
     "low": 9, "低": 9,
 }
 
-# 小模型查“今天有哪些提醒/日程”时常把“今天/today”误传成标题过滤 query，此处统一忽略纯时间/泛指词
+# Small models often pass "today"/"今天" as a title filter when asked for today's reminders/events; ignore pure time/generic words.
 _PURE_TIME_QUERY_RE = re.compile(
     r"^(?:今天|今日|明天|明日|后天|昨天|昨日|本周|这周|下周|本月|近期|最近(?:\d+天)?|"
     r"全部|所有|全部日程|所有日程|全部提醒|所有提醒|"
@@ -122,7 +122,7 @@ function run(argv) {
     let rx = null;
     if (useRegex) {
       try { rx = new RegExp(query, "i"); } catch (e) {
-        return JSON.stringify({ error: "无效正则表达式：" + e.message });
+        return JSON.stringify({ error: "Invalid regular expression: " + e.message });
       }
     }
     const limit = Math.max(1, Math.min(50, args.limit || 20));
@@ -171,7 +171,7 @@ function run(argv) {
             folder: fname,
             modified: fmtDate(modDate),
             locked: locked,
-            snippet: locked ? "(已锁定备忘录)" : makeSnippet(bodyText, useRegex ? "" : query),
+            snippet: locked ? "(locked note)" : makeSnippet(bodyText, useRegex ? "" : query),
             _ts: modTs,
           });
         } else {
@@ -202,7 +202,7 @@ function run(argv) {
             it.snippet = makeSnippet(noteRef.plaintext(), "");
           } catch (e) {}
         } else {
-          it.snippet = "(已锁定备忘录)";
+          it.snippet = "(locked note)";
         }
       }
     }
@@ -259,11 +259,11 @@ function run(argv) {
     if (!picked) {
       if (partials.length > 1) {
         return JSON.stringify({
-          error: "匹配到多条备忘录，请指定更准确的标题或 note_id",
+          error: "Multiple notes matched; please specify a more exact title or note_id",
           candidates: partials.slice(0, 10).map((p) => ({ id: p.id, title: p.title, folder: p.folder })),
         });
       }
-      return JSON.stringify({ error: "找不到匹配的备忘录：" + (targetTitle || targetId) });
+      return JSON.stringify({ error: "No matching note found: " + (targetTitle || targetId) });
     }
 
     const noteObj = picked.f.notes[picked.idx];
@@ -305,14 +305,14 @@ function run(argv) {
         }
       }
       if (!targetFolder) {
-        return JSON.stringify({ error: "找不到备忘录文件夹：" + folderReq, available_folders: avail });
+        return JSON.stringify({ error: "Notes folder not found: " + folderReq, available_folders: avail });
       }
     } else {
       try { targetFolder = app.defaultAccount().defaultFolder(); } catch (e) {}
       if (!targetFolder && folders.length > 0) targetFolder = folders[0];
     }
     if (!targetFolder) {
-      return JSON.stringify({ error: "未找到可用的备忘录文件夹" });
+      return JSON.stringify({ error: "No usable Notes folder found" });
     }
     const note = app.Note({ body: args.html_body });
     targetFolder.notes.push(note);
@@ -323,7 +323,7 @@ function run(argv) {
     return JSON.stringify({ ok: true, id: createdId, title: args.title, folder: folderName });
   }
 
-  return JSON.stringify({ error: "不支持的备忘录操作：" + action });
+  return JSON.stringify({ error: "Unsupported Notes action: " + action });
 }
 """
 
@@ -444,14 +444,14 @@ function run(argv) {
         }
       }
       if (!targetList) {
-        return JSON.stringify({ error: "找不到提醒事项列表：" + listReq, available_lists: avail });
+        return JSON.stringify({ error: "Reminders list not found: " + listReq, available_lists: avail });
       }
     } else {
       try { targetList = app.defaultList(); } catch (e) {}
       if (!targetList && lists.length > 0) targetList = lists[0];
     }
     if (!targetList) {
-      return JSON.stringify({ error: "未找到可用的提醒事项列表" });
+      return JSON.stringify({ error: "No usable Reminders list found" });
     }
 
     const props = { name: args.title };
@@ -509,10 +509,10 @@ function run(argv) {
         }
       }
     }
-    return JSON.stringify({ error: "未找到指定提醒事项：" + targetId });
+    return JSON.stringify({ error: "Reminder not found: " + targetId });
   }
 
-  return JSON.stringify({ error: "不支持的提醒事项操作：" + action });
+  return JSON.stringify({ error: "Unsupported Reminders action: " + action });
 }
 """
 
@@ -628,7 +628,7 @@ function run(argv) {
       if (canWrite) writableNames.push(cname);
       if (calReq) {
         if (cname.toLowerCase() === calReq.toLowerCase()) {
-          if (!canWrite) return JSON.stringify({ error: "日历「" + cname + "」为只读，无法新建日程", writable_calendars: writableNames });
+          if (!canWrite) return JSON.stringify({ error: "Calendar '" + cname + "' is read-only and cannot create events", writable_calendars: writableNames });
           targetCal = cals[i];
           break;
         }
@@ -660,7 +660,7 @@ function run(argv) {
     }
     if (!targetCal) {
       return JSON.stringify({
-        error: calReq ? ("找不到可写日历：" + calReq) : "未找到可写日历",
+        error: calReq ? ("Writable calendar not found: " + calReq) : "No writable calendar found",
         writable_calendars: writableNames,
       });
     }
@@ -689,7 +689,7 @@ function run(argv) {
     });
   }
 
-  return JSON.stringify({ error: "不支持的日历操作：" + action });
+  return JSON.stringify({ error: "Unsupported Calendar action: " + action });
 }
 """
 
@@ -718,7 +718,7 @@ class AppleProductivityMixin:
             return self._tool_finder_selection(args)
         if action in ("reveal", "locate", "show"):
             return self._tool_reveal_in_finder(args)
-        return {"error": f"不支持的访达操作：{action}（可选 selection / reveal）"}
+        return {"error": f"Unsupported Finder action: {action} (valid: selection / reveal)"}
 
     def _tool_finder_selection(self, args):
         data, err = self._run_jxa("Finder", _JXA_FINDER_SELECTION, timeout=10)
@@ -761,17 +761,17 @@ class AppleProductivityMixin:
     def _tool_reveal_in_finder(self, args):
         raw_path = (args.get("path") or "").strip()
         if not raw_path:
-            return {"error": "path 不能为空"}
+            return {"error": "path cannot be empty"}
         real = self._resolve(raw_path, must_exist=True)
         try:
             proc = subprocess.run(["open", "-R", real], timeout=10, capture_output=True, text=True)
         except Exception as exc:
-            return {"error": f"在访达中定位失败：{exc}"}
+            return {"error": f"Failed to reveal in Finder: {exc}"}
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()[:200]
-            return {"error": f"在访达中定位失败：{err or real}"}
+            return {"error": f"Failed to reveal in Finder: {err or real}"}
         disp = self._display(real)
-        result = {"ok": True, "path": real, "display_path": disp, "action": f"已在访达中定位：{disp}"}
+        result = {"ok": True, "path": real, "display_path": disp, "action": f"Revealed in Finder: {disp}"}
         self._audit("reveal_in_finder", args, result, True)
         return result
 
@@ -794,7 +794,7 @@ class AppleProductivityMixin:
             note_id = (args.get("note_id") or "").strip()
             title = (args.get("title") or args.get("query") or "").strip()
             if not note_id and not title:
-                return {"error": "请提供要读取的备忘录 title 或 note_id"}
+                return {"error": "Please provide note title or note_id to read"}
             data, err = self._run_jxa(
                 "Notes", _JXA_NOTES,
                 payload={"action": "read", "note_id": note_id, "title": title},
@@ -812,7 +812,7 @@ class AppleProductivityMixin:
             body = args.get("body") if isinstance(args.get("body"), str) else ""
             folder = (args.get("folder") or "").strip()
             if not title and not body.strip():
-                return {"error": "新建备忘录时 title 和 body 不能同时为空"}
+                return {"error": "Both title and body cannot be empty when creating a note"}
             if not title:
                 title = body.strip().splitlines()[0][:60]
             lang = getattr(self, "active_lang", "en")
@@ -822,7 +822,7 @@ class AppleProductivityMixin:
             if preview:
                 steps.append(t("ask_note_preview", lang, preview=preview))
             if not self._ask(steps):
-                res = {"error": "用户取消", "cancelled": True}
+                res = {"error": "Cancelled by user", "cancelled": True}
                 self._audit("apple_notes", args, res, False)
                 return res
             html_body = _format_notes_html(title, body)
@@ -834,11 +834,11 @@ class AppleProductivityMixin:
             if err:
                 return {"error": err}
             if data.get("ok"):
-                data["action"] = f"已新建备忘录「{data.get('title') or title}」（{data.get('folder') or '默认文件夹'}）"
+                data["action"] = f"Created note '{data.get('title') or title}' ({data.get('folder') or 'default folder'})"
                 self._audit("apple_notes", args, data, True)
             return data
 
-        return {"error": f"不支持的备忘录操作：{action}（可选 list / search / read / create）"}
+        return {"error": f"Unsupported Notes action: {action} (valid: list / search / read / create)"}
 
     # ---- 3) Apple Reminders ----
 
@@ -877,7 +877,7 @@ class AppleProductivityMixin:
         if action == "create":
             title = (args.get("title") or "").strip()
             if not title:
-                return {"error": "提醒事项 title 不能为空"}
+                return {"error": "Reminder title cannot be empty"}
             list_name = (args.get("list_name") or "").strip()
             notes = (args.get("notes") or "").strip()
             due_raw = (args.get("due") or "").strip()
@@ -905,7 +905,7 @@ class AppleProductivityMixin:
             if notes:
                 steps.append(t("ask_rem_notes", lang, notes=notes[:120]))
             if not self._ask(steps):
-                res = {"error": "用户取消", "cancelled": True}
+                res = {"error": "Cancelled by user", "cancelled": True}
                 self._audit("apple_reminders", args, res, False)
                 return res
 
@@ -926,7 +926,7 @@ class AppleProductivityMixin:
             if err:
                 return {"error": err}
             if data.get("ok"):
-                data["action"] = f"已新建提醒事项「{title}」（{data.get('list') or '默认列表'}）"
+                data["action"] = f"Created reminder '{title}' ({data.get('list') or 'default list'})"
                 self._audit("apple_reminders", args, data, True)
             return data
 
@@ -935,9 +935,9 @@ class AppleProductivityMixin:
             title = (args.get("title") or args.get("query") or "").strip()
             list_name = (args.get("list_name") or "").strip()
             if not rem_id and not title:
-                return {"error": "请提供要标记完成的提醒事项 title 或 reminder_id"}
+                return {"error": "Please provide reminder title or reminder_id to complete"}
 
-            # 先查出精确目标，确保确认弹窗展示真实条目，且不误操作多条同名待办
+            # Look up exact target first so confirmation displays the real item and avoids ambiguous duplicates.
             lookup, err = self._run_jxa(
                 "Reminders", _JXA_REMINDERS,
                 payload={"action": "find_incomplete", "list_name": list_name, "query": "" if rem_id else title, "limit": 50},
@@ -957,19 +957,19 @@ class AppleProductivityMixin:
                 if len(exact) == 1:
                     picked = exact[0]
                 elif len(exact) > 1:
-                    return {"error": "匹配到多条同名提醒事项，请指定 list_name 或 reminder_id", "candidates": exact[:10]}
+                    return {"error": "Multiple reminders matched the same title; specify list_name or reminder_id", "candidates": exact[:10]}
                 elif len(cands) == 1:
                     picked = cands[0]
                 elif len(cands) > 1:
-                    return {"error": "匹配到多条未完成提醒事项，请提供更准确的标题或 reminder_id", "candidates": cands[:10]}
+                    return {"error": "Multiple incomplete reminders matched; provide a more exact title or reminder_id", "candidates": cands[:10]}
 
             if not picked:
-                return {"error": f"找不到未完成的提醒事项：{title or rem_id}"}
+                return {"error": f"Incomplete reminder not found: {title or rem_id}"}
 
             lang = getattr(self, "active_lang", "en")
             due_part = f" ({picked['due']})" if picked.get("due") else ""
             if not self._ask([t("ask_rem_complete", lang, list_name=picked.get("list", ""), title=picked.get("title", ""), due_part=due_part)]):
-                res = {"error": "用户取消", "cancelled": True}
+                res = {"error": "Cancelled by user", "cancelled": True}
                 self._audit("apple_reminders", args, res, False)
                 return res
 
@@ -981,11 +981,11 @@ class AppleProductivityMixin:
             if err:
                 return {"error": err}
             if data.get("ok"):
-                data["action"] = f"已完成提醒事项「{data.get('title') or picked.get('title')}」"
+                data["action"] = f"Completed reminder '{data.get('title') or picked.get('title')}'"
                 self._audit("apple_reminders", args, data, True)
             return data
 
-        return {"error": f"不支持的提醒事项操作：{action}（可选 lists / list / create / complete）"}
+        return {"error": f"Unsupported Reminders action: {action} (valid: lists / list / create / complete)"}
 
     # ---- 4) Apple Calendar ----
 
@@ -1056,9 +1056,9 @@ class AppleProductivityMixin:
             title = (args.get("title") or "").strip()
             start_raw = (args.get("start") or "").strip()
             if not title:
-                return {"error": "日程 title 不能为空"}
+                return {"error": "Event title cannot be empty"}
             if not start_raw:
-                return {"error": "日程 start 开始时间不能为空"}
+                return {"error": "Event start time cannot be empty"}
 
             now = _dt.datetime.now()
             s_parsed = _parse_datetime_spec(start_raw, now=now, default_hour=9, default_minute=0)
@@ -1074,7 +1074,7 @@ class AppleProductivityMixin:
             else:
                 end_dt = start_dt + _dt.timedelta(hours=1)
             if end_dt <= start_dt:
-                return {"error": "日程结束时间必须晚于开始时间"}
+                return {"error": "Event end time must be after start time"}
 
             cal_name = (args.get("calendar") or "").strip()
             location = (args.get("location") or "").strip()
@@ -1093,7 +1093,7 @@ class AppleProductivityMixin:
             if notes:
                 steps.append(t("ask_rem_notes", lang, notes=notes[:120]))
             if not self._ask(steps):
-                res = {"error": "用户取消", "cancelled": True}
+                res = {"error": "Cancelled by user", "cancelled": True}
                 self._audit("apple_calendar", args, res, False)
                 return res
 
@@ -1114,11 +1114,11 @@ class AppleProductivityMixin:
             if err:
                 return {"error": err}
             if data.get("ok"):
-                data["action"] = f"已创建日程「{title}」（{data.get('calendar') or '默认日历'}，{span}）"
+                data["action"] = f"Created event '{title}' ({data.get('calendar') or 'default calendar'}, {span})"
                 self._audit("apple_calendar", args, data, True)
             return data
 
-        return {"error": f"不支持的日历操作：{action}（可选 calendars / events / create）"}
+        return {"error": f"Unsupported Calendar action: {action} (valid: calendars / events / create)"}
 
     # ---- 5) Apple Shortcuts ----
 
@@ -1129,21 +1129,21 @@ class AppleProductivityMixin:
     def _list_shortcuts_raw(self, folder=""):
         exe = self._shortcuts_bin()
         if not exe:
-            return None, "当前系统不支持 Apple 快捷指令 CLI（需要 macOS 12+ 自带的 /usr/bin/shortcuts）"
+            return None, "Apple Shortcuts CLI is unavailable on this system (requires /usr/bin/shortcuts on macOS 12+)"
         cmd = [exe, "list"]
         if folder:
             if has_ascii_control_chars(folder):
-                return None, "文件夹名称包含非法控制字符"
+                return None, "Folder name contains invalid control characters"
             cmd.extend(["--folder-name", folder])
         try:
             proc = subprocess.run(cmd, timeout=15, capture_output=True, text=True)
         except subprocess.TimeoutExpired:
-            return None, "获取快捷指令列表超时"
+            return None, "Timed out listing Apple Shortcuts"
         except Exception as exc:
-            return None, f"调用 shortcuts 失败：{exc}"
+            return None, f"Failed to invoke shortcuts CLI: {exc}"
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()[:200]
-            return None, f"读取快捷指令列表失败：{err}"
+            return None, f"Failed to list shortcuts: {err}"
         names = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
         return names, ""
 
@@ -1151,15 +1151,15 @@ class AppleProductivityMixin:
         action = (args.get("action") or "list").strip().lower()
         exe = self._shortcuts_bin()
         if not exe:
-            return {"error": "当前系统不支持 Apple 快捷指令 CLI（需要 macOS 12+ 自带的 /usr/bin/shortcuts）"}
+            return {"error": "Apple Shortcuts CLI is unavailable on this system (requires /usr/bin/shortcuts on macOS 12+)"}
 
         if action == "folders":
             try:
                 proc = subprocess.run([exe, "list", "--folders"], timeout=15, capture_output=True, text=True)
             except Exception as exc:
-                return {"error": f"读取快捷指令文件夹失败：{exc}"}
+                return {"error": f"Failed to list shortcut folders: {exc}"}
             if proc.returncode != 0:
-                return {"error": f"读取快捷指令文件夹失败：{(proc.stderr or proc.stdout or '').strip()[:200]}"}
+                return {"error": f"Failed to list shortcut folders: {(proc.stderr or proc.stdout or '').strip()[:200]}"}
             folders = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
             return {"ok": True, "count": len(folders), "folders": folders}
 
@@ -1176,11 +1176,11 @@ class AppleProductivityMixin:
         if action == "run":
             raw_name = (args.get("name") or "").strip()
             if not raw_name:
-                return {"error": "请提供要运行的快捷指令名称 name"}
+                return {"error": "Please provide the shortcut name to run"}
             if has_ascii_control_chars(raw_name):
-                return {"error": "快捷指令名称包含非法控制字符，已拒绝执行"}
+                return {"error": "Shortcut name contains invalid control characters; execution rejected"}
 
-            # 校验快捷指令是否存在（支持大小写不敏感精确匹配，避免运行不存在的名称）
+            # Verify the shortcut exists (case-insensitive exact match) before running
             all_names, err = self._list_shortcuts_raw()
             if err:
                 return {"error": err}
@@ -1191,7 +1191,7 @@ class AppleProductivityMixin:
                     break
             if exact is None:
                 cands = [n for n in all_names if raw_name.casefold() in n.casefold()][:10]
-                out = {"error": f"找不到名为「{raw_name}」的快捷指令"}
+                out = {"error": f"Shortcut not found: '{raw_name}'"}
                 if cands:
                     out["candidates"] = cands
                 return out
@@ -1211,7 +1211,7 @@ class AppleProductivityMixin:
             if resolved_files:
                 steps.append(t("ask_sc_input_files", lang, n=len(resolved_files), files=", ".join(self._display(f) for f in resolved_files[:5])))
             if not self._ask(steps):
-                res = {"error": "用户取消", "cancelled": True}
+                res = {"error": "Cancelled by user", "cancelled": True}
                 self._audit("apple_shortcuts", args, res, False)
                 return res
 
@@ -1228,13 +1228,13 @@ class AppleProductivityMixin:
                     cmd.extend(["-i", rf])
                 fd_out, tmp_out = tempfile.mkstemp(prefix="mac-agent-sc-out-", suffix=".txt")
                 os.close(fd_out)
-                os.unlink(tmp_out)  # shortcuts run 会按需创建输出文件
+                os.unlink(tmp_out)  # shortcuts run creates the output file on demand
                 cmd.extend(["-o", tmp_out, "--output-type", "public.plain-text"])
 
                 proc = subprocess.run(cmd, timeout=60, capture_output=True, text=True)
                 if proc.returncode != 0:
                     err_msg = (proc.stderr or proc.stdout or "").strip()[:240]
-                    res = {"error": f"运行快捷指令「{exact}」失败：{err_msg}"}
+                    res = {"error": f"Failed to run shortcut '{exact}': {err_msg}"}
                     self._audit("apple_shortcuts", args, res, True)
                     return res
 
@@ -1253,12 +1253,12 @@ class AppleProductivityMixin:
                     "name": exact,
                     "output": output_text[:MAX_READ_CHARS].strip(),
                     "truncated": truncated,
-                    "action": f"已运行快捷指令「{exact}」",
+                    "action": f"Ran shortcut '{exact}'",
                 }
                 self._audit("apple_shortcuts", args, res, True)
                 return res
             except subprocess.TimeoutExpired:
-                return {"error": f"运行快捷指令「{exact}」超时（超过 60 秒）"}
+                return {"error": f"Shortcut '{exact}' timed out (exceeded 60s)"}
             finally:
                 for tmp in (tmp_in, tmp_out):
                     if tmp and os.path.exists(tmp):
@@ -1267,4 +1267,4 @@ class AppleProductivityMixin:
                         except OSError:
                             pass
 
-        return {"error": f"不支持的快捷指令操作：{action}（可选 list / folders / run）"}
+        return {"error": f"Unsupported Shortcuts action: {action} (valid: list / folders / run)"}

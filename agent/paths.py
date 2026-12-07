@@ -18,7 +18,7 @@ class PathMixin:
 
     def _resolve(self, path, must_exist=False, write=False, exts=None):
         if not isinstance(path, str) or not path.strip():
-            raise ValueError("路径不能为空")
+            raise ValueError("Path cannot be empty")
         raw = os.path.expanduser(path.strip())
         parts = raw.split(os.sep, 1)
         if parts[0] in USER_FOLDER_NAMES:
@@ -29,19 +29,19 @@ class PathMixin:
         real = os.path.realpath(raw)
         if write and not self._allowed(real):
             raise ValueError(
-                f"路径不可修改（安全策略仅允许修改工作目录或主目录 ~/ 内文件，不支持管理员/sudo 提权，请直接如实拒绝且不要让用户输入 yes 确认）：{raw}"
+                f"Path is outside allowed write scope (only working dir and ~ are writable; sudo/admin elevation is not supported — refuse directly without asking for 'yes'): {raw}"
             )
         if must_exist and not os.path.exists(real):
             real, cands = self._loose_match(raw, real, exts)
             if not os.path.exists(real):
-                msg = f"路径不存在：{raw}"
+                msg = f"Path does not exist: {raw}"
                 if cands:
-                    msg += f"。相近文件：{', '.join(cands[:5])}（请补全扩展名）"
+                    msg += f". Similar files: {', '.join(cands[:5])} (please specify the extension)"
                 raise FileNotFoundError(msg)
         return real
 
     def _loose_match(self, raw, real, exts=None):
-        """文件名没带扩展名时，在同目录找同名/前缀匹配的文件。"""
+        """When a filename omits its extension, look for an exact-stem or prefix match in the same directory."""
         parent, name = os.path.split(real)
         if not name or "." in name:
             return real, []
@@ -83,7 +83,7 @@ class PathMixin:
         return any(real == base or real.startswith(base + os.sep) for base in self.allowed_roots)
 
     def _display(self, real):
-        """展示用路径：root 内显示相对路径，主目录内显示 ~/，其余显示绝对路径。"""
+        """Format a display path: relative inside root, ~/ inside home, absolute otherwise."""
         rel = os.path.relpath(real, self.root)
         if not rel.startswith(".."):
             return rel
@@ -145,10 +145,10 @@ class PathMixin:
         return trash_path
 
     def _undo_last(self, confirm=True):
-        """按审计日志撤销最近一次可回滚的文件操作（write / move / copy / delete / regex_replace）。"""
+        """Undo the most recent reversible file operation from audit.log (write/move/copy/delete/regex_replace)."""
         audit_path = self._audit_log_path()
         if not os.path.isfile(audit_path):
-            return {"error": "暂无可撤销的操作记录"}
+            return {"error": "No undoable operation history yet"}
         records = []
         with open(audit_path, "r", encoding="utf-8", errors="replace") as fh:
             for idx, line in enumerate(fh):
@@ -182,7 +182,7 @@ class PathMixin:
             break
 
         if not target_rec:
-            return {"error": "没有可撤销的移动、删除或批量重命名记录"}
+            return {"error": "No reversible file operation found to undo"}
 
         undo = target_rec["undo"]
         kind = undo.get("type")
@@ -191,35 +191,35 @@ class PathMixin:
             cur_path = undo.get("to") if kind == "move" else undo.get("trash")
             orig_path = undo.get("from") if kind == "move" else undo.get("original")
             if not cur_path or not orig_path:
-                return {"error": "审计记录不完整，无法撤销"}
+                return {"error": "Incomplete audit record; cannot undo"}
             if not os.path.exists(cur_path):
-                return {"error": f"当前位置找不到文件，无法恢复：{self._display(cur_path)}"}
+                return {"error": f"Current file not found; cannot restore: {self._display(cur_path)}"}
             if os.path.exists(orig_path):
-                return {"error": f"原路径已存在文件，已中止避免覆盖：{self._display(orig_path)}"}
-            if confirm and not self._ask([f"撤销 {target_rec.get('tool')}：恢复 {self._display(cur_path)} → {self._display(orig_path)}"]):
-                return {"error": "用户取消", "cancelled": True}
+                return {"error": f"Original path already exists; aborted to avoid overwrite: {self._display(orig_path)}"}
+            if confirm and not self._ask([f"Undo {target_rec.get('tool')}: restore {self._display(cur_path)} -> {self._display(orig_path)}"]):
+                return {"error": "Cancelled by user", "cancelled": True}
             os.makedirs(os.path.dirname(orig_path) or self.root, exist_ok=True)
             shutil.move(cur_path, orig_path)
-            res = {"ok": True, "action": f"已撤销并恢复到 {self._display(orig_path)}"}
+            res = {"ok": True, "action": f"Undid {target_rec.get('tool')} and restored {self._display(orig_path)}"}
             self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
             return res
 
         if kind == "batch_rename":
             pairs = undo.get("pairs") or []
             if not pairs:
-                return {"error": "批量重命名记录为空"}
+                return {"error": "Batch rename undo record is empty"}
             dst_set = {dst for _, dst in pairs}
             for orig_p, cur_p in pairs:
                 if not os.path.exists(cur_p):
-                    return {"error": f"文件不存在，无法完整回滚：{self._display(cur_p)}"}
+                    return {"error": f"File missing; cannot roll back completely: {self._display(cur_p)}"}
                 if os.path.exists(orig_p) and orig_p not in dst_set:
-                    return {"error": f"原路径已有冲突文件，已中止：{self._display(orig_p)}"}
-            steps = [f"撤销批量重命名（恢复 {len(pairs)} 项）："] + [
-                f"  {os.path.basename(cur_p)} → {os.path.basename(orig_p)}"
+                    return {"error": f"Conflict at original path; aborted: {self._display(orig_p)}"}
+            steps = [f"Undo batch rename (restore {len(pairs)} item(s)):"] + [
+                f"  {os.path.basename(cur_p)} -> {os.path.basename(orig_p)}"
                 for orig_p, cur_p in pairs[:20]
             ]
             if confirm and not self._ask(steps):
-                return {"error": "用户取消", "cancelled": True}
+                return {"error": "Cancelled by user", "cancelled": True}
             stamp = _dt.datetime.now().strftime("%Y%m%d%H%M%S%f")
             tmp_moves = []
             final_moves = []
@@ -232,7 +232,6 @@ class PathMixin:
                     os.rename(tmp_p, orig_p)
                     final_moves.append((orig_p, cur_p))
             except OSError as exc:
-                # 事务回滚：中途任一步失败时将已重命名项恢复到撤销前状态，避免目录半成品
                 for orig_p, cur_p in reversed(final_moves):
                     try:
                         if os.path.exists(orig_p) and not os.path.exists(cur_p):
@@ -245,8 +244,8 @@ class PathMixin:
                             os.rename(tmp_p, cur_p)
                     except OSError:
                         pass
-                return {"error": f"批量重命名撤销失败（已回滚全部变更）：{exc}"}
-            res = {"ok": True, "action": f"已撤销批量重命名，恢复 {len(pairs)} 项"}
+                return {"error": f"Batch rename undo failed (rolled back all changes): {exc}"}
+            res = {"ok": True, "action": f"Undid batch rename and restored {len(pairs)} item(s)"}
             self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
             return res
 
@@ -255,52 +254,52 @@ class PathMixin:
             existed = bool(undo.get("existed"))
             backup = undo.get("backup")
             if not path:
-                return {"error": "审计记录不完整，无法撤销"}
+                return {"error": "Incomplete audit record; cannot undo"}
             if existed:
                 if not backup or not os.path.isfile(backup):
-                    return {"error": f"找不到备份文件，无法恢复：{self._display(path)}"}
-                if confirm and not self._ask([f"撤销 write_file：恢复 {self._display(path)} 到覆盖前内容"]):
-                    return {"error": "用户取消", "cancelled": True}
+                    return {"error": f"Backup file not found; cannot restore: {self._display(path)}"}
+                if confirm and not self._ask([f"Undo write_file: restore {self._display(path)} from backup"]):
+                    return {"error": "Cancelled by user", "cancelled": True}
                 os.makedirs(os.path.dirname(path) or self.root, exist_ok=True)
                 shutil.copy2(backup, path)
-                res = {"ok": True, "action": f"已撤销 write_file 并恢复 {self._display(path)}"}
+                res = {"ok": True, "action": f"Undid write_file and restored {self._display(path)}"}
             else:
                 if not os.path.exists(path):
-                    return {"error": f"文件已不存在，无需撤销：{self._display(path)}"}
-                if confirm and not self._ask([f"撤销 write_file：将新建文件 {self._display(path)} 移入废纸篓"]):
-                    return {"error": "用户取消", "cancelled": True}
+                    return {"error": f"File no longer exists: {self._display(path)}"}
+                if confirm and not self._ask([f"Undo write_file: move created file {self._display(path)} to Trash"]):
+                    return {"error": "Cancelled by user", "cancelled": True}
                 self._move_to_trash(path)
-                res = {"ok": True, "action": f"已撤销新建文件并移入废纸篓：{self._display(path)}"}
+                res = {"ok": True, "action": f"Undid new file creation and moved to Trash: {self._display(path)}"}
             self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
             return res
 
         if kind == "regex_content":
             backups = undo.get("backups") or []
             if not backups:
-                return {"error": "缺少备份记录，无法撤销正则内容替换"}
+                return {"error": "Missing backup records; cannot undo content replacement"}
             for item in backups:
                 if not os.path.isfile(item.get("backup") or ""):
-                    return {"error": f"找不到备份文件，无法完整恢复：{self._display(item.get('path') or '')}"}
-            steps = [f"撤销正则内容替换（恢复 {len(backups)} 个文件）："] + [
+                    return {"error": f"Backup file not found; cannot restore: {self._display(item.get('path') or '')}"}
+            steps = [f"Undo regex content replacement (restore {len(backups)} file(s)):"] + [
                 f"  {self._display(it['path'])}" for it in backups[:20]
             ]
             if confirm and not self._ask(steps):
-                return {"error": "用户取消", "cancelled": True}
+                return {"error": "Cancelled by user", "cancelled": True}
             for item in backups:
                 shutil.copy2(item["backup"], item["path"])
-            res = {"ok": True, "action": f"已撤销正则内容替换，恢复 {len(backups)} 个文件"}
+            res = {"ok": True, "action": f"Undid regex content replacement and restored {len(backups)} file(s)"}
             self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
             return res
 
         if kind == "copy":
             dst = undo.get("dst")
             if not dst or not os.path.exists(dst):
-                return {"error": f"复制目标不存在，无法撤销：{self._display(dst or '')}"}
-            if confirm and not self._ask([f"撤销 copy_file：将副本 {self._display(dst)} 移入废纸篓"]):
-                return {"error": "用户取消", "cancelled": True}
+                return {"error": f"Copied target does not exist: {self._display(dst or '')}"}
+            if confirm and not self._ask([f"Undo copy_file: move copy {self._display(dst)} to Trash"]):
+                return {"error": "Cancelled by user", "cancelled": True}
             self._move_to_trash(dst)
-            res = {"ok": True, "action": f"已撤销复制并将副本移入废纸篓：{self._display(dst)}"}
+            res = {"ok": True, "action": f"Undid copy_file and moved copy to Trash: {self._display(dst)}"}
             self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
             return res
 
-        return {"error": f"不支持撤销该操作类型：{kind}"}
+        return {"error": f"Unsupported undo operation type: {kind}"}

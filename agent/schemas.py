@@ -6,11 +6,11 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "scan_folder",
-            "description": "扫描本地任意目录，返回其中所有文件和子目录的清单（相对 root 的路径、大小、是否可读文本）。",
+            "description": "Scan any local directory and return its files and subdirectories (relative paths, sizes, text readability).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "任意本地目录路径（相对 root 或绝对路径），默认当前目录 '.'"},
+                    "path": {"type": "string", "description": "Local directory path (relative to working dir or absolute); defaults to '.'"},
                 },
                 "required": [],
             },
@@ -20,11 +20,11 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "读取纯文本或代码文件内容（单个文件最大 512KB，最多返回前 30000 字符；读 PDF/Word/PPT/Excel/RTF 请用 read_document）。",
+            "description": "Read a plain text or source code file (up to 512 KB, returns up to 30,000 chars). Sensitive credential/key files require confirmation. Use read_document for PDF/Word/PPT/Excel/RTF.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "任意本地文件路径（相对 root 或绝对路径）"},
+                    "path": {"type": "string", "description": "Local file path (relative to working dir or absolute)"},
                 },
                 "required": ["path"],
             },
@@ -34,12 +34,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "在 root 或主目录内创建新文件或覆盖写入文本文件。执行前会请求用户确认。",
+            "description": "Create or overwrite a text file inside the working dir or home directory (~). Requires confirmation; overwritten files are backed up for /undo.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "目标路径（必须在 root 或主目录内）"},
-                    "content": {"type": "string", "description": "写入的完整文本内容"},
+                    "path": {"type": "string", "description": "Target file path (confined to working dir or ~)"},
+                    "content": {"type": "string", "description": "Full text content to write"},
                 },
                 "required": ["path", "content"],
             },
@@ -49,12 +49,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "move_file",
-            "description": "移动或重命名文件/目录（必须在 root 或主目录内）。执行前会请求用户确认。",
+            "description": "Move or rename a file or directory within the working dir or home directory (~). Requires confirmation and supports /undo.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "src": {"type": "string", "description": "源路径"},
-                    "dst": {"type": "string", "description": "目标路径或目标目录"},
+                    "src": {"type": "string", "description": "Source path"},
+                    "dst": {"type": "string", "description": "Destination path or directory"},
                 },
                 "required": ["src", "dst"],
             },
@@ -64,12 +64,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "copy_file",
-            "description": "复制文件/目录到 root 或主目录内另一个位置。执行前会请求用户确认。",
+            "description": "Copy a file or directory to a new destination inside the working dir or home directory (~) without overwriting existing targets. Requires confirmation and supports /undo.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "src": {"type": "string", "description": "源路径（可读全盘）"},
-                    "dst": {"type": "string", "description": "目标路径或目标目录（限 root 或主目录）"},
+                    "src": {"type": "string", "description": "Source path (readable anywhere on disk)"},
+                    "dst": {"type": "string", "description": "Destination path or parent directory (confined to working dir or ~)"},
                 },
                 "required": ["src", "dst"],
             },
@@ -79,11 +79,11 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "delete_file",
-            "description": "删除文件或目录，只会移入废纸篓（可恢复），不会永久删除。执行前会请求用户确认。",
+            "description": "Move a file or directory to macOS Trash (~/.Trash, reversible via /undo; never permanently deleted). Requires confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "要删除的路径（限 root 或主目录）"},
+                    "path": {"type": "string", "description": "Path to move to Trash (confined to working dir or ~)"},
                 },
                 "required": ["path"],
             },
@@ -93,17 +93,17 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "search_text",
-            "description": "在本地目录按文件名和全文内容搜索脚本/文件，支持正则表达式（regex=true）和返回命中行号（show_lines=true）；未找到时支持自动联网回退。",
+            "description": "Search filenames and file contents in a directory or single file; supports Python regex (regex=true), line numbers (show_lines=true), and optional web fallback when not found locally.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "要搜索的关键词或正则表达式"},
-                    "path": {"type": "string", "description": "搜索目录（默认 '.'）"},
-                    "regex": {"type": "boolean", "description": "是否按正则表达式匹配（默认 false）"},
-                    "case_sensitive": {"type": "boolean", "description": "是否区分大小写（默认 false）"},
-                    "show_lines": {"type": "boolean", "description": "是否返回命中行号与正文片段（默认 false）"},
-                    "web_fallback": {"type": "boolean", "description": "非正则模式下本地未找到时是否自动联网搜索（默认 true）"},
-                    "open_first": {"type": "boolean", "description": "联网回退时是否自动打开首条结果（默认 false）"},
+                    "query": {"type": "string", "description": "Search keyword or regular expression"},
+                    "path": {"type": "string", "description": "Directory or single file path (defaults to '.')"},
+                    "regex": {"type": "boolean", "description": "Treat query as a regex (default false)"},
+                    "case_sensitive": {"type": "boolean", "description": "Case-sensitive matching (default false)"},
+                    "show_lines": {"type": "boolean", "description": "Return matching line numbers and snippets (default false)"},
+                    "web_fallback": {"type": "boolean", "description": "Fall back to web search if nothing matches locally in non-regex mode (default true)"},
+                    "open_first": {"type": "boolean", "description": "Open the top web fallback result in browser (default false)"},
                 },
                 "required": ["query"],
             },
@@ -113,17 +113,17 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "spotlight_search",
-            "description": "使用 macOS 原生 Spotlight（mdfind）毫秒级检索电脑中的文件，支持关键词、扩展名、目录范围、最近修改天数与可选正则二次过滤。",
+            "description": "Fast macOS Spotlight (mdfind) file search by keyword, extension, folder scope, modified days, and optional Python regex post-filter.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "文件名或全文内容关键词（可留空，仅按 ext/days 筛最近文件）"},
-                    "scope": {"type": "string", "description": "可选目录范围（如 桌面、下载、文档；默认主目录 ~）"},
-                    "ext": {"type": "string", "description": "可选扩展名过滤（如 pdf、pptx、docx）"},
-                    "days": {"type": "integer", "description": "可选：只找最近 N 天内修改过的文件"},
-                    "name_only": {"type": "boolean", "description": "是否仅按文件名匹配（默认 false）"},
-                    "regex": {"type": "string", "description": "可选：对命中路径/文件名再做 Python 正则过滤"},
-                    "limit": {"type": "integer", "description": "最多返回条数（默认 30）"},
+                    "query": {"type": "string", "description": "Filename or text content keyword (optional when ext/days/regex is given)"},
+                    "scope": {"type": "string", "description": "Optional directory scope (e.g. Desktop, Downloads, Documents; defaults to ~)"},
+                    "ext": {"type": "string", "description": "Optional file extension filter (e.g. pdf, pptx, docx)"},
+                    "days": {"type": "integer", "description": "Optional: files modified within the last N days"},
+                    "name_only": {"type": "boolean", "description": "Match filenames only (default false)"},
+                    "regex": {"type": "string", "description": "Optional Python regex filter on matched filenames"},
+                    "limit": {"type": "integer", "description": "Max results to return (default 30)"},
                 },
                 "required": [],
             },
@@ -133,17 +133,17 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "regex_replace",
-            "description": "安全的正则表达式批量替换工具：mode='content' 替换文件/目录中匹配的文本内容（支持 \\1 反向引用），mode='rename' 批量正则重命名目录内文件。支持 dry_run 预览并请求确认。",
+            "description": "Safe batch regex replace: mode='content' replaces matching text while preserving file encoding (UTF-8/GBK/Shift-JIS) with /undo backups; mode='rename' batch-renames files in a directory with collision checks and /undo. Supports dry_run preview and requires confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "目标文件或目录（限 root 或主目录）"},
-                    "pattern": {"type": "string", "description": "正则表达式"},
-                    "replacement": {"type": "string", "description": "替换文本（支持 \\1 等分组引用）"},
-                    "mode": {"type": "string", "description": "'content'（改内容，默认）或 'rename'（批量重命名）"},
-                    "case_sensitive": {"type": "boolean", "description": "是否区分大小写（默认 true）"},
-                    "dry_run": {"type": "boolean", "description": "仅预览不修改（默认 false）"},
-                    "file_glob": {"type": "string", "description": "可选：过滤文件名通配符（如 '*.py'）"},
+                    "path": {"type": "string", "description": "Target file or directory (confined to working dir or ~)"},
+                    "pattern": {"type": "string", "description": "Regular expression pattern"},
+                    "replacement": {"type": "string", "description": "Replacement text (supports backreferences like \\1)"},
+                    "mode": {"type": "string", "description": "'content' (default) or 'rename'"},
+                    "case_sensitive": {"type": "boolean", "description": "Case-sensitive matching (default true)"},
+                    "dry_run": {"type": "boolean", "description": "Preview changes without modifying disk (default false)"},
+                    "file_glob": {"type": "string", "description": "Optional filename glob filter (e.g. '*.py')"},
                 },
                 "required": ["path", "pattern", "replacement"],
             },
@@ -153,14 +153,14 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "create_archive",
-            "description": "把多个文件/文件夹打包成一个 zip 压缩包。执行前会请求用户确认。",
+            "description": "Compress one or more files/directories into a .zip archive. Requires confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "sources": {"type": "array", "items": {"type": "string"}, "description": "要打包的文件或目录路径列表"},
-                    "dst": {"type": "string", "description": "输出 zip 文件路径（限 root 或主目录）"},
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "List of file or folder paths to archive"},
+                    "output": {"type": "string", "description": "Output .zip path (confined to working dir or ~)"},
                 },
-                "required": ["sources", "dst"],
+                "required": ["files", "output"],
             },
         },
     },
@@ -168,12 +168,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "extract_archive",
-            "description": "解压 zip 压缩包到指定目录（自动防止路径穿越）。执行前会请求用户确认。",
+            "description": "Extract a .zip archive into a target directory with zip-slip protection. Requires confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "src": {"type": "string", "description": "源 zip 文件路径"},
-                    "dst": {"type": "string", "description": "解压目标目录（限 root 或主目录）"},
+                    "src": {"type": "string", "description": "Source .zip path"},
+                    "dst": {"type": "string", "description": "Destination directory (confined to working dir or ~)"},
                 },
                 "required": ["src", "dst"],
             },
@@ -183,12 +183,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "backup_folder",
-            "description": "把整个文件夹复制备份到目标目录（自动加时间戳，跳过隐藏文件和符号链接）。执行前会请求用户确认。",
+            "description": "Create a timestamped backup copy of a folder (skipping hidden files and symlinks). Requires confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "src": {"type": "string", "description": "要备份的源目录"},
-                    "dst": {"type": "string", "description": "备份存放目录（限 root 或主目录）"},
+                    "src": {"type": "string", "description": "Source directory to back up"},
+                    "dst": {"type": "string", "description": "Destination backup directory (confined to working dir or ~)"},
                 },
                 "required": ["src", "dst"],
             },
@@ -199,16 +199,16 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_document",
-            "description": "统一读取各类富文档：自动按扩展名解析 PDF（扫描件自动启用 macOS Apple Vision 离线中/英/日 OCR）、Word（.docx/.doc）、RTF、PowerPoint 课件（.pptx/.ppt，自动修复旧版数学符号）与 Excel（.xlsx）。",
+            "description": "Unified document reader: automatically dispatches PDF (with automatic offline Apple Vision OCR for scanned PDFs), Word (.docx/.doc), RTF, PowerPoint (.pptx/.ppt with legacy math glyph repair), and Excel (.xlsx).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "本地文档路径（.pdf / .docx / .doc / .rtf / .pptx / .ppt / .xlsx）"},
-                    "pages": {"type": "string", "description": "可选：PDF 页码或 PPT 幻灯片范围，如 '1-5' 或 '1,3,5-8'"},
-                    "slides": {"type": "string", "description": "可选：.pptx 幻灯片范围（同 pages）"},
-                    "sheet": {"type": "string", "description": "可选：Excel 工作表名称"},
-                    "max_rows": {"type": "integer", "description": "可选：Excel 每张表最多返回行数（默认 200）"},
-                    "ocr": {"type": "boolean", "description": "可选（仅 PDF）：true 强制离线 OCR，false 禁用自动 OCR 回退"},
+                    "path": {"type": "string", "description": "Local document path (.pdf / .docx / .doc / .rtf / .pptx / .ppt / .xlsx)"},
+                    "pages": {"type": "string", "description": "Optional PDF page or PPT slide range, e.g. '1-5' or '1,3,5-8'"},
+                    "slides": {"type": "string", "description": "Optional .pptx slide range (alias for pages)"},
+                    "sheet": {"type": "string", "description": "Optional Excel sheet name"},
+                    "max_rows": {"type": "integer", "description": "Optional max rows per Excel sheet (default 200)"},
+                    "ocr": {"type": "boolean", "description": "Optional (PDF only): true to force offline OCR, false to disable automatic OCR fallback"},
                 },
                 "required": ["path"],
             },
@@ -218,12 +218,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "ocr_image",
-            "description": "使用 macOS 原生 Apple Vision 框架对图片（png/jpg/heic/tiff/bmp/webp）或扫描版 PDF 执行完全离线的中/英/日文字识别（OCR）。",
+            "description": "Run offline macOS Apple Vision OCR (EN/ZH/JA) on an image (png/jpg/heic/tiff/bmp/webp) or scanned PDF.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "本地图片或 PDF 文件路径"},
-                    "pages": {"type": "string", "description": "当输入为 PDF 时可选页码范围，如 '1-3'"},
+                    "path": {"type": "string", "description": "Local image or PDF path"},
+                    "pages": {"type": "string", "description": "Optional page range when input is a PDF, e.g. '1-3'"},
                 },
                 "required": ["path"],
             },
@@ -233,15 +233,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "pdf_tools",
-            "description": "零依赖 PDF 工具箱：查看页数信息（info）、合并多个 PDF（merge）、按页拆分提取（split）、或将多张图片合成一个 PDF（images_to_pdf）。写操作前会请求确认。",
+            "description": "Zero-dependency PDF toolkit: inspect page info (info), merge PDFs (merge), extract page ranges (split), or combine images into a PDF (images_to_pdf). Write actions require confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "info / merge / split / images_to_pdf"},
-                    "path": {"type": "string", "description": "info 或 split 时的源 PDF 路径"},
-                    "files": {"type": "array", "items": {"type": "string"}, "description": "merge 时的 PDF 路径列表，或 images_to_pdf 时的图片路径列表"},
-                    "pages": {"type": "string", "description": "split 时提取的页码范围，如 '1-5,8'"},
-                    "dst": {"type": "string", "description": "输出 PDF 文件路径（限 root 或主目录）"},
+                    "path": {"type": "string", "description": "Source PDF path for info or split"},
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "Input PDF paths for merge, or image paths for images_to_pdf"},
+                    "pages": {"type": "string", "description": "Page range for split, e.g. '1-5,8'"},
+                    "dst": {"type": "string", "description": "Output .pdf path (confined to working dir or ~)"},
                 },
                 "required": ["action"],
             },
@@ -251,12 +251,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "convert_file",
-            "description": "原生文档/课件格式转换：将 PPT/PPTX/Word(docx/doc)/Markdown(md)/RTF/HTML/TXT 转为矢量 PDF，或 md/doc/docx/rtf/html/txt 互转（零 LibreOffice 依赖）。执行前会请求确认。",
+            "description": "Native document conversion without LibreOffice: convert PPT/PPTX/Word(docx/doc)/Markdown(md)/RTF/HTML/TXT to vector PDF, or between md/doc/docx/rtf/html/txt. Requires confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "src": {"type": "string", "description": "源文件路径"},
-                    "dst": {"type": "string", "description": "目标文件路径（包含目标扩展名，限 root 或主目录）"},
+                    "src": {"type": "string", "description": "Source file path"},
+                    "dst": {"type": "string", "description": "Destination file path with target extension (confined to working dir or ~)"},
                 },
                 "required": ["src", "dst"],
             },
@@ -266,14 +266,14 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "process_image",
-            "description": "用 macOS 自带 sips 处理图片：按比例或像素缩放，和/或转换格式（jpg/png/webp/tiff/bmp）。执行前会请求用户确认。",
+            "description": "Resize or convert an image using macOS sips (jpg/png/webp/tiff/bmp/gif). Requires confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "src": {"type": "string", "description": "源图片路径"},
-                    "dst": {"type": "string", "description": "输出图片路径（限 root 或主目录）"},
-                    "resize": {"type": "string", "description": "可选：缩放比例（如 '50%'）或最长边像素（如 '1024'）"},
-                    "format": {"type": "string", "description": "可选：目标格式（jpg/png/bmp/tiff/gif）"},
+                    "src": {"type": "string", "description": "Source image path"},
+                    "dst": {"type": "string", "description": "Output image path (confined to working dir or ~)"},
+                    "resize": {"type": "string", "description": "Optional scale percentage (e.g. '50%') or max pixel dimension (e.g. '1024')"},
+                    "format": {"type": "string", "description": "Optional output format (jpg/png/bmp/tiff/gif)"},
                 },
                 "required": ["src", "dst"],
             },
@@ -284,14 +284,14 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "app_control",
-            "description": "统一控制 macOS 应用全生命周期：open（打开应用，可选传 path/paths 用该软件打开指定文件/目录）、close（优雅关闭应用）、list（查看运行中软件）、frontmost（查看当前前台应用与窗口）、activate（切到前台）、hide / show（隐藏或显示）。",
+            "description": "Control macOS applications: open (optionally opening local files/folders with that app), close (graceful quit), list (running GUI apps), frontmost, activate (bring to front), hide, or show.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "open / close / list / frontmost / activate / hide / show"},
-                    "name": {"type": "string", "description": "目标应用名、简称（如 VSCode、Photoshop、Safari、微信、Preview）或 .app 路径"},
-                    "path": {"type": "string", "description": "open 时可选：要用该应用打开的单个本地文件或目录路径"},
-                    "paths": {"type": "array", "items": {"type": "string"}, "description": "open 时可选：要用该应用打开的多个本地文件路径"},
+                    "name": {"type": "string", "description": "Application name, alias (e.g. VSCode, Photoshop, Safari, WeChat, Preview), or .app path"},
+                    "path": {"type": "string", "description": "Optional single file/folder path to open with the app (action='open')"},
+                    "paths": {"type": "array", "items": {"type": "string"}, "description": "Optional list of file paths to open with the app (action='open')"},
                 },
                 "required": ["action"],
             },
@@ -301,12 +301,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "window_layout",
-            "description": "智能排布 macOS 应用窗口（自动避开顶部菜单栏与 Dock）：支持 left / right / top / bottom / maximize / center / 四角 / 三分屏，或 info（查看窗口与屏幕尺寸）。",
+            "description": "Arrange macOS app windows within the visible screen frame (avoiding menu bar and Dock): left, right, top, bottom, maximize, center, quarters, thirds, or info (read window & screen bounds).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "layout": {"type": "string", "description": "left / right / top / bottom / maximize / center / top_left / top_right / bottom_left / bottom_right / left_third / right_third / left_two_thirds / right_two_thirds / info"},
-                    "app": {"type": "string", "description": "可选目标应用名或简称（留空操作当前前台应用）"},
+                    "app": {"type": "string", "description": "Optional target app name or alias (omit for frontmost app)"},
                 },
                 "required": ["layout"],
             },
@@ -316,12 +316,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "clipboard",
-            "description": "读写 macOS 剪贴板：action='read' 读取剪贴板文本，action='write' 写入文本到剪贴板。",
+            "description": "Read or write the macOS system clipboard.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "read / write"},
-                    "text": {"type": "string", "description": "write 时要写入剪贴板的文本"},
+                    "text": {"type": "string", "description": "Text to copy to clipboard (action='write')"},
                 },
                 "required": ["action"],
             },
@@ -331,11 +331,11 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "remember",
-            "description": "把用户的重要信息/偏好记入长期记忆文件，下次启动会话仍然有效（无需确认）。",
+            "description": "Save an important user preference or fact into persistent long-term memory across sessions.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "content": {"type": "string", "description": "要记住的简短内容"},
+                    "content": {"type": "string", "description": "Short note to remember"},
                 },
                 "required": ["content"],
             },
@@ -345,18 +345,18 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "mac_system_control",
-            "description": "控制 macOS 系统状态：音量/静音（get_volume/set_volume/mute/unmute/toggle_mute）、深色/浅色模式（dark_mode）、系统通知弹窗（notify）、休眠（sleep，需确认）与定时防休眠（caffeinate/caffeinate_status/caffeinate_stop，开启需确认）。",
+            "description": "Control macOS system settings: volume/mute (get_volume/set_volume/mute/unmute/toggle_mute), appearance (dark_mode), notifications (notify), sleep (requires confirmation), and sleep prevention (caffeinate/caffeinate_status/caffeinate_stop; starting requires confirmation).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "get_volume / set_volume / mute / unmute / toggle_mute / dark_mode / notify / sleep / caffeinate / caffeinate_status / caffeinate_stop"},
-                    "volume": {"type": "integer", "description": "set_volume 目标音量（0-100）"},
-                    "mode": {"type": "string", "description": "dark_mode 模式：dark / light / toggle / status"},
-                    "title": {"type": "string", "description": "notify 通知标题"},
-                    "subtitle": {"type": "string", "description": "notify 可选副标题"},
-                    "message": {"type": "string", "description": "notify 通知正文"},
-                    "sound": {"type": "string", "description": "notify 可选系统提示音名"},
-                    "minutes": {"type": "integer", "description": "caffeinate 防休眠时长（分钟，默认 30，最大 1440）"},
+                    "volume": {"type": "integer", "description": "Target volume percentage (0-100) for set_volume"},
+                    "mode": {"type": "string", "description": "dark_mode option: dark / light / toggle / status"},
+                    "title": {"type": "string", "description": "Notification title for notify"},
+                    "subtitle": {"type": "string", "description": "Optional notification subtitle"},
+                    "message": {"type": "string", "description": "Notification body text for notify"},
+                    "sound": {"type": "string", "description": "Optional macOS alert sound name"},
+                    "minutes": {"type": "integer", "description": "Duration in minutes for caffeinate (default 30, max 1440)"},
                 },
                 "required": ["action"],
             },
@@ -366,11 +366,11 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "system_status",
-            "description": "只读查询 Mac 本机硬件与网络状态：电池电量与充电（battery）、磁盘剩余空间（disk）、内存占用（memory）、CPU 负载（cpu）、Wi-Fi 与局域网 IP（wifi），或 all 一次查看全部。",
+            "description": "Read-only macOS hardware & network status: battery, disk, memory, cpu, wifi, or all (supports comma-separated combinations like 'battery,disk,memory').",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "section": {"type": "string", "description": "all（默认） / battery / disk / memory / cpu / wifi（支持逗号组合如 'battery,disk,memory'）"},
+                    "section": {"type": "string", "description": "all (default) / battery / disk / memory / cpu / wifi (comma-separated allowed)"},
                 },
                 "required": [],
             },
@@ -380,16 +380,16 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "capture_screen",
-            "description": "调用 macOS 原生 screencapture 截全屏/交互选区/交互窗口，设 ocr=true 可直接串联本地离线 Apple Vision OCR 提取文字供分析或翻译。",
+            "description": "Capture screen using macOS screencapture (fullscreen, interactive selection, or window) with optional direct offline Apple Vision OCR (ocr=true). Saving a fullscreen capture requires confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "mode": {"type": "string", "description": "fullscreen（默认）/ selection（交互框选）/ window（交互窗口）"},
-                    "ocr": {"type": "boolean", "description": "是否直接运行离线 Apple Vision OCR 提取文字（默认 false）"},
-                    "dst": {"type": "string", "description": "可选保存路径（纯 OCR 临时截屏可留空）"},
-                    "save": {"type": "boolean", "description": "是否保留截图文件"},
-                    "delay": {"type": "integer", "description": "可选延时秒数（0-30）"},
-                    "sound": {"type": "boolean", "description": "是否播放快门音（默认 false）"},
+                    "mode": {"type": "string", "description": "fullscreen (default) / selection (interactive drag) / window (interactive click)"},
+                    "ocr": {"type": "boolean", "description": "Run offline Apple Vision OCR on the captured image (default false)"},
+                    "dst": {"type": "string", "description": "Optional save path (omit for temporary OCR-only capture)"},
+                    "save": {"type": "boolean", "description": "Keep the captured PNG file on disk"},
+                    "delay": {"type": "integer", "description": "Optional delay in seconds (0-30)"},
+                    "sound": {"type": "boolean", "description": "Play shutter sound (default false)"},
                 },
                 "required": [],
             },
@@ -400,11 +400,11 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "open_url",
-            "description": "在默认浏览器（新标签页）中打开网页。支持完整网址、域名、常见网站名，也支持任意未预设的网站名（自动联网模糊解析官网）。",
+            "description": "Open an http(s) webpage in the default browser. Accepts full URLs, domains, common site names, or arbitrary site names (resolved via web lookup).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "网址、域名或任意网站名"},
+                    "url": {"type": "string", "description": "http(s) URL, domain, or website name"},
                 },
                 "required": ["url"],
             },
@@ -414,14 +414,14 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "browser_tabs",
-            "description": "双向控制 Safari 标签页：获取当前网页（current）、列出所有标签页（list）、按序号/关键词/正则切换（switch）、关闭匹配标签页（close，需确认）或一键关闭重复标签页（close_duplicates，需确认）。",
+            "description": "Control Safari tabs: get active tab (current), list all tabs (list), switch by index/query/regex (switch), close matching tabs (close, requires confirmation), or close duplicates (close_duplicates, requires confirmation).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "current / list / switch / close / close_duplicates"},
-                    "query": {"type": "string", "description": "可选：按标题或网址关键词筛选"},
-                    "regex": {"type": "string", "description": "可选：按正则表达式筛选"},
-                    "index": {"type": "integer", "description": "可选：按 list 返回的 1 起始序号指定标签页"},
+                    "query": {"type": "string", "description": "Optional title or URL substring filter"},
+                    "regex": {"type": "string", "description": "Optional regex filter"},
+                    "index": {"type": "integer", "description": "Optional 1-based tab index from list"},
                 },
                 "required": ["action"],
             },
@@ -431,15 +431,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "browser_history",
-            "description": "只读检索 Safari 本地浏览历史记录（隐私不出本机），支持关键词、正则、最近 N 天筛选，设 open_first=true 可直接重新打开首条记录。",
+            "description": "Read-only search over local Safari history SQLite database by keyword, regex, and recency (days); set open_first=true to reopen the top match.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "可选：标题或网址关键词"},
-                    "regex": {"type": "string", "description": "可选：正则表达式筛选"},
-                    "days": {"type": "integer", "description": "可选：最近 N 天内"},
-                    "limit": {"type": "integer", "description": "最多返回条数（默认 20）"},
-                    "open_first": {"type": "boolean", "description": "是否直接重新打开首条命中历史（默认 false）"},
+                    "query": {"type": "string", "description": "Optional title or URL keyword"},
+                    "regex": {"type": "string", "description": "Optional regex filter"},
+                    "days": {"type": "integer", "description": "Optional: last N days"},
+                    "limit": {"type": "integer", "description": "Max items to return (default 20)"},
+                    "open_first": {"type": "boolean", "description": "Open the top matched URL in browser (default false)"},
                 },
                 "required": [],
             },
@@ -449,14 +449,14 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "bookmarks",
-            "description": "管理本地网站书签：list（列出/搜索）、add（新增或更新，url='current' 直接收藏 Safari 当前页）、open（打开匹配书签）、delete（删除书签，需确认）。",
+            "description": "Manage local bookmarks: list, add (url='current' bookmarks the active Safari tab), open, or delete (requires confirmation).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "list / add / open / delete"},
-                    "name": {"type": "string", "description": "书签名称（add/open/delete 时使用；收藏当前页时可留空）"},
-                    "url": {"type": "string", "description": "add 时的网址、网站名或 'current'"},
-                    "query": {"type": "string", "description": "list 时的可选关键词过滤"},
+                    "name": {"type": "string", "description": "Bookmark name (optional when bookmarking active tab)"},
+                    "url": {"type": "string", "description": "URL, site name, or 'current' for action='add'"},
+                    "query": {"type": "string", "description": "Optional filter keyword for action='list'"},
                 },
                 "required": ["action"],
             },
@@ -466,18 +466,18 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "search_web",
-            "description": "联网检索网页与实时直出数据（天气/汇率/股价/指数/金价/加密货币/世界时间），支持站内限定（site_filter）、时效过滤（freshness）、正则筛选（regex）与并发抓正文（fetch_top）。",
+            "description": "Search the web and fetch live structured instant_answer data (weather, FX, stocks/indices, gold/silver, crypto, world time). Supports site_filter, freshness, regex filtering, and concurrent fetch_top excerpts.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "搜索关键词或完整网址"},
-                    "site": {"type": "string", "description": "可选：google / bing / brave / duckduckgo / baidu / bilibili / youtube"},
-                    "site_filter": {"type": "string", "description": "仅当用户明确指定网站时填写，如 'github.com'"},
-                    "freshness": {"type": "string", "description": "仅当用户明确限定时间范围时填写：day / week / month / year"},
-                    "regex": {"type": "string", "description": "可选正则表达式，筛选结果或从网页提取精确匹配片段"},
-                    "fetch_top": {"type": "integer", "description": "可选：并发抓前 1~3 条网页正文摘要"},
-                    "open_first": {"type": "boolean", "description": "是否自动在浏览器打开第 1 条结果（默认 false）"},
-                    "open_browser": {"type": "boolean", "description": "是否打开搜索引擎结果页（默认 false）"},
+                    "query": {"type": "string", "description": "Search query or URL"},
+                    "site": {"type": "string", "description": "Optional search engine: google / bing / brave / duckduckgo / baidu / bilibili / youtube"},
+                    "site_filter": {"type": "string", "description": "Only set when user explicitly restricts to a domain, e.g. 'github.com'"},
+                    "freshness": {"type": "string", "description": "Only set when user specifies recency: day / week / month / year"},
+                    "regex": {"type": "string", "description": "Optional regex to filter results"},
+                    "fetch_top": {"type": "integer", "description": "Optional: concurrently fetch excerpts from the top 1-3 results"},
+                    "open_first": {"type": "boolean", "description": "Open the first result in browser (default false)"},
+                    "open_browser": {"type": "boolean", "description": "Open search engine page in browser (default false)"},
                 },
                 "required": ["query"],
             },
@@ -487,14 +487,14 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fetch_web",
-            "description": "抓取网页正文（静态页极速直抓，JS 动态渲染页自动走 macOS 原生 WebKit 无头兜底）；支持 url='current' 直接抓 Safari 当前页、extract_links 提取链接、regex 正则提取。",
+            "description": "Fetch public http(s) webpage text (fast curl with automatic headless WebKit JS fallback). Supports url='current' for active Safari tab, extract_links, and regex extraction.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "网址、域名，或 'current' 表示 Safari 当前网页"},
-                    "regex": {"type": "string", "description": "可选正则表达式提取匹配项"},
-                    "extract_links": {"type": "boolean", "description": "是否提取页面主要链接列表（默认 false）"},
-                    "render_js": {"type": "boolean", "description": "可选：true 强制 WebKit JS 渲染，false 禁用自动 JS 兜底"},
+                    "url": {"type": "string", "description": "Public http(s) URL, domain, or 'current' for active Safari tab"},
+                    "regex": {"type": "string", "description": "Optional regex to extract matching lines/snippets"},
+                    "extract_links": {"type": "boolean", "description": "Extract page links (default false)"},
+                    "render_js": {"type": "boolean", "description": "Optional: true forces WebKit JS rendering, false disables JS fallback"},
                 },
                 "required": ["url"],
             },
@@ -504,12 +504,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "download_file",
-            "description": "安全下载网络文件（PDF、脚本、压缩包、图片等）到 root 或主目录（默认 ~/Downloads，上限 200MB）。执行前会请求用户确认。",
+            "description": "Safely download a public http(s) file into the working dir or home directory (default ~/Downloads, 200 MB max). Requires confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "http/https 下载链接（或 'current' 使用 Safari 当前页链接）"},
-                    "dst": {"type": "string", "description": "可选保存路径或目录（默认 ~/Downloads/原文件名）"},
+                    "url": {"type": "string", "description": "Public http(s) download URL (or 'current' for active Safari tab)"},
+                    "dst": {"type": "string", "description": "Optional destination path or directory (defaults to ~/Downloads/<filename>)"},
                 },
                 "required": ["url"],
             },
@@ -519,15 +519,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "search_video",
-            "description": "搜索 YouTube 或 B站 的视频，并默认在浏览器打开第 1 个结果（可指定第几个、可按播放量/最新排序）。",
+            "description": "Search videos on YouTube or Bilibili and optionally open the chosen result in browser (supports index and sorting by views or newest).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "site": {"type": "string", "description": "youtube 或 bilibili"},
-                    "query": {"type": "string", "description": "搜索词"},
-                    "index": {"type": "integer", "description": "打开第几个结果（默认 1）"},
-                    "sort": {"type": "string", "description": "可选排序：'最新' 或 '播放量'"},
-                    "open_browser": {"type": "boolean", "description": "是否自动打开视频页（默认 true）"},
+                    "site": {"type": "string", "description": "youtube or bilibili"},
+                    "query": {"type": "string", "description": "Video search query"},
+                    "index": {"type": "integer", "description": "1-based result index to open (default 1)"},
+                    "sort": {"type": "string", "description": "Optional sort order: 'newest' or 'views'"},
+                    "open_browser": {"type": "boolean", "description": "Open the selected video page in browser (default true)"},
                 },
                 "required": ["site", "query"],
             },
@@ -537,13 +537,13 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "lookup_creator",
-            "description": "根据创作者名称查出其在 YouTube 或 B站 的真实频道句柄/UID 和主页 URL；设 open_search_page=true 可直接打开创作者搜索页。",
+            "description": "Resolve a creator's real YouTube channel handle or Bilibili UID and homepage URL; set open_search_page=true to open the creator search page.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "site": {"type": "string", "description": "youtube 或 bilibili"},
-                    "name": {"type": "string", "description": "创作者名称"},
-                    "open_search_page": {"type": "boolean", "description": "是否直接打开该站点的创作者搜索页（默认 false）"},
+                    "site": {"type": "string", "description": "youtube or bilibili"},
+                    "name": {"type": "string", "description": "Creator name"},
+                    "open_search_page": {"type": "boolean", "description": "Open the site's creator search page directly (default false)"},
                 },
                 "required": ["site", "name"],
             },
@@ -554,12 +554,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "finder",
-            "description": "macOS 访达（Finder）联动：action='selection' 读取当前选中的文件/文件夹路径及当前窗口目录（可直接串联 pdf_tools / app_control / apple_shortcuts）；action='reveal' 在访达中定位并高亮指定本地文件或目录。",
+            "description": "macOS Finder integration: action='selection' reads currently selected paths and active folder; action='reveal' highlights a local file or folder in Finder.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "selection / reveal"},
-                    "path": {"type": "string", "description": "reveal 时要定位的本地文件或目录路径"},
+                    "path": {"type": "string", "description": "Local file or folder path for action='reveal'"},
                 },
                 "required": ["action"],
             },
@@ -569,18 +569,18 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "apple_notes",
-            "description": "操作 macOS 原生「备忘录」（Apple Notes）：list（列出最近备忘录）、search（按关键词或正则搜索）、read（读取全文）、create（新建备忘录，执行前确认）。",
+            "description": "Apple Notes integration: list recent notes, search by keyword/regex, read full text, or create a note (requires confirmation).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "list / search / read / create"},
-                    "query": {"type": "string", "description": "search 关键词或正则（也用于 read 按标题查）"},
-                    "title": {"type": "string", "description": "read 或 create 时的标题"},
-                    "body": {"type": "string", "description": "create 时的正文内容"},
-                    "folder": {"type": "string", "description": "可选文件夹名称"},
-                    "note_id": {"type": "string", "description": "可选：read 时精确 note_id"},
-                    "regex": {"type": "boolean", "description": "search 时是否按正则匹配（默认 false）"},
-                    "limit": {"type": "integer", "description": "最多返回条数（默认 20，最大 50）"},
+                    "query": {"type": "string", "description": "Keyword or regex for search (or title lookup for read)"},
+                    "title": {"type": "string", "description": "Note title for read or create"},
+                    "body": {"type": "string", "description": "Note body text for create"},
+                    "folder": {"type": "string", "description": "Optional folder name"},
+                    "note_id": {"type": "string", "description": "Optional exact note_id for read"},
+                    "regex": {"type": "boolean", "description": "Treat query as regex during search (default false)"},
+                    "limit": {"type": "integer", "description": "Max notes to return (default 20, max 50)"},
                 },
                 "required": ["action"],
             },
@@ -590,22 +590,22 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "apple_reminders",
-            "description": "操作 macOS 原生「提醒事项」（Apple Reminders）：lists（查看全部列表）、list（列出/筛选待办）、create（新建提醒事项，支持中/英/日相对时间与优先级，需确认）、complete（勾选完成，需确认）。",
+            "description": "Apple Reminders integration: lists (show lists), list (query tasks), create (supports EN/ZH/JA relative due dates & priority, requires confirmation), complete (mark done, requires confirmation).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "lists / list / create / complete"},
-                    "title": {"type": "string", "description": "create 或 complete 时的待办标题"},
-                    "due": {"type": "string", "description": "可选截止时间，如 '2026-12-08 09:00'、'tomorrow at 3pm'、'明天下午3点'、'明日の午後3時'"},
-                    "list_name": {"type": "string", "description": "可选列表名"},
-                    "notes": {"type": "string", "description": "create 时的可选备注"},
-                    "priority": {"type": "string", "description": "可选优先级：high / medium / low / none"},
-                    "flagged": {"type": "boolean", "description": "create 时是否加旗标"},
-                    "query": {"type": "string", "description": "仅用于按标题/备注关键词筛选（查今天/本周等日期范围时请留空）"},
-                    "due_before": {"type": "string", "description": "list 时筛选截止时间不晚于该时间的待办"},
-                    "include_completed": {"type": "boolean", "description": "list 时是否包含已完成项（默认 false）"},
-                    "reminder_id": {"type": "string", "description": "complete 时可选精确 id"},
-                    "limit": {"type": "integer", "description": "list 最多返回条数（默认 30）"},
+                    "title": {"type": "string", "description": "Reminder title for create or complete"},
+                    "due": {"type": "string", "description": "Optional due date/time, e.g. '2026-12-08 09:00', 'tomorrow at 3pm', 'Friday 5pm'"},
+                    "list_name": {"type": "string", "description": "Optional list name"},
+                    "notes": {"type": "string", "description": "Optional notes for create"},
+                    "priority": {"type": "string", "description": "Optional priority: high / medium / low / none"},
+                    "flagged": {"type": "boolean", "description": "Flag the reminder on create"},
+                    "query": {"type": "string", "description": "Title/notes keyword filter only (leave empty for date queries like 'today')"},
+                    "due_before": {"type": "string", "description": "Filter reminders due on or before this date/time"},
+                    "include_completed": {"type": "boolean", "description": "Include completed reminders in list (default false)"},
+                    "reminder_id": {"type": "string", "description": "Optional exact reminder_id for complete"},
+                    "limit": {"type": "integer", "description": "Max reminders to return (default 30)"},
                 },
                 "required": ["action"],
             },
@@ -615,20 +615,20 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "apple_calendar",
-            "description": "操作 macOS 原生「日历」（Apple Calendar）：calendars（列出全部日历）、events（查询指定日期或未来 N 天日程，默认今明 2 天，支持展开重复日程）、create（新建日程，需确认）。",
+            "description": "Apple Calendar integration: calendars (list calendars), events (query date range with RRULE recurrence expansion, defaults to 2 days), create (requires confirmation).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "calendars / events / create"},
-                    "start": {"type": "string", "description": "开始时间/日期"},
-                    "end": {"type": "string", "description": "结束时间/日期（create 未填默认开始后 1 小时或全天）"},
-                    "days": {"type": "integer", "description": "events 查询天数（默认 2，最大 90）"},
-                    "title": {"type": "string", "description": "create 时的日程标题"},
-                    "calendar": {"type": "string", "description": "可选日历名称"},
-                    "location": {"type": "string", "description": "create 时的可选地点"},
-                    "notes": {"type": "string", "description": "create 时的可选备注"},
-                    "all_day": {"type": "boolean", "description": "create 时是否为全天日程"},
-                    "query": {"type": "string", "description": "仅用于按日程标题/地点关键词过滤（查今天/明天等时间范围时请留空，用 start/days）"},
+                    "start": {"type": "string", "description": "Start date/time"},
+                    "end": {"type": "string", "description": "End date/time (defaults to +1h or all-day on create)"},
+                    "days": {"type": "integer", "description": "Number of days to query for events (default 2, max 90)"},
+                    "title": {"type": "string", "description": "Event title for create"},
+                    "calendar": {"type": "string", "description": "Optional calendar name"},
+                    "location": {"type": "string", "description": "Optional location for create"},
+                    "notes": {"type": "string", "description": "Optional notes for create"},
+                    "all_day": {"type": "boolean", "description": "Create an all-day event"},
+                    "query": {"type": "string", "description": "Title/location keyword filter only (leave empty for date queries; use start/days)"},
                 },
                 "required": ["action"],
             },
@@ -638,16 +638,16 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "apple_shortcuts",
-            "description": "操作 macOS 原生「快捷指令」（Apple Shortcuts）：list（列出快捷指令）、folders（列出文件夹）、run（触发运行指定快捷指令，可传文本或本地文件，需确认）。",
+            "description": "macOS Shortcuts integration: list shortcuts, list folders, or run a named shortcut with optional text or local file inputs (running requires confirmation).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "list / folders / run"},
-                    "name": {"type": "string", "description": "run 时的快捷指令名称"},
-                    "query": {"type": "string", "description": "list 时的可选关键词过滤"},
-                    "folder": {"type": "string", "description": "list 时的可选文件夹名"},
-                    "input_text": {"type": "string", "description": "run 时可选文本输入"},
-                    "input_files": {"type": "array", "items": {"type": "string"}, "description": "run 时可选本地文件路径列表"},
+                    "name": {"type": "string", "description": "Shortcut name for action='run'"},
+                    "query": {"type": "string", "description": "Optional keyword filter for action='list'"},
+                    "folder": {"type": "string", "description": "Optional folder filter for action='list'"},
+                    "input_text": {"type": "string", "description": "Optional text input for action='run'"},
+                    "input_files": {"type": "array", "items": {"type": "string"}, "description": "Optional local file paths for action='run'"},
                 },
                 "required": ["action"],
             },
@@ -658,7 +658,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "load_tools",
-            "description": "按能力包动态加载工具（files=文件读写/重命名/压缩/Spotlight，documents=文档读取/OCR/PDF/转换/图片，safari=Safari标签页/历史/书签，web=联网/下载，video=视频/博主，system=应用与窗口排布/系统控制与状态/截屏OCR/剪贴板/记忆，apple=访达/备忘录/提醒事项/日历/快捷指令）。",
+            "description": "Dynamically load a domain tool pack on demand: files, documents, safari, web, video, system, or apple.",
             "parameters": {
                 "type": "object",
                 "properties": {

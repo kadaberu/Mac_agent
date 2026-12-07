@@ -75,7 +75,7 @@ class FileToolsMixin:
         path = args.get("path") or "."
         target = self._resolve(path, must_exist=True)
         if not os.path.isdir(target):
-            return {"error": f"不是目录：{path}"}
+            return {"error": f"Not a directory: {path}"}
         dirs, files = [], []
         truncated = False
         stack = [target]
@@ -124,16 +124,16 @@ class FileToolsMixin:
             result["files"] = result["files"][:50]
             result["dirs"] = result["dirs"][:50]
             result["truncated"] = True
-            result["note"] = "清单过大，已截断"
+            result["note"] = "Directory listing truncated"
         return result
 
     def _tool_read(self, args):
         path = args.get("path", "")
         real = self._resolve(path, must_exist=True, exts=TEXT_EXTS | {""})
         if not os.path.isfile(real):
-            return {"error": f"不是文件：{path}"}
+            return {"error": f"Not a file: {path}"}
         if os.path.islink(real):
-            return {"error": f"不支持符号链接文件：{path}"}
+            return {"error": f"Symlink files are not supported: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
         base_low = os.path.basename(real).lower()
         if ext not in TEXT_EXTS and base_low not in _SENSITIVE_SAFE_ENV_NAMES and not base_low.startswith(".env."):
@@ -143,19 +143,19 @@ class FileToolsMixin:
                     allow_no_ext = b"\x00" not in fh.read(8192)
             if not allow_no_ext:
                 if ext in ("pdf", "docx", "doc", "rtf", "pptx", "ppt", "xlsx"):
-                    return {"error": f"read_file 不能读取 .{ext} 文档，请改用 read_document 工具"}
+                    return {"error": f"read_file cannot read .{ext} documents; use read_document instead"}
                 if ext in ("png", "jpg", "jpeg", "heic", "tiff", "tif", "bmp", "webp"):
-                    return {"error": "read_file 不能读取图片，如需识别图中文字请改用 ocr_image 工具"}
-                return {"error": f"不支持读取 .{ext} 文件（纯文本请用 read_file，文档请用 read_document）"}
+                    return {"error": "read_file cannot read images; use ocr_image to extract text from images"}
+                return {"error": f"Unsupported file extension .{ext} (use read_file for plain text, read_document for documents)"}
         size = os.path.getsize(real)
         if size > MAX_READ_BYTES:
-            return {"error": f"文件超过 {MAX_READ_BYTES // 1024} KB 限制：{path}"}
+            return {"error": f"File exceeds {MAX_READ_BYTES // 1024} KB limit: {path}"}
         disp = self._display(real)
         is_sensitive = _is_sensitive_path(real)
         if is_sensitive:
             backend_label = f"{getattr(self, 'profile_name', 'local')} / {getattr(self, 'model', '')}".strip(" /")
-            if not self._ask([f"读取敏感凭证/密钥文件 {disp}（内容将发送至当前模型：{backend_label}）"]):
-                res = {"error": "用户取消读取敏感文件", "cancelled": True}
+            if not self._ask([f"Read sensitive credential/key file {disp} (contents will be sent to active model: {backend_label})"]):
+                res = {"error": "Cancelled reading sensitive file", "cancelled": True}
                 self._audit("read_file", {"path": disp, "sensitive": True}, res, False)
                 return res
             self._audit("read_file", {"path": disp, "sensitive": True}, {"ok": True, "sensitive": True}, True)
@@ -174,22 +174,25 @@ class FileToolsMixin:
         path = args.get("path", "")
         content = args.get("content", "")
         if not isinstance(content, str):
-            return {"error": "content 必须是文本"}
+            return {"error": "content must be a string"}
         if len(content) > MAX_WRITE_CHARS:
-            return {"error": f"内容超过 {MAX_WRITE_CHARS} 字符限制"}
+            return {"error": f"Content exceeds {MAX_WRITE_CHARS} character limit"}
         dst = self._resolve(path, write=True)
         rel = self._display(dst)
         existed = os.path.isfile(dst)
-        prompt_desc = f"覆盖写入文件 {rel}（{len(content)} 字符，旧版本将自动备份支持 /undo）" if existed else f"写入新文件 {rel}（{len(content)} 字符）"
+        prompt_desc = (
+            f"Overwrite file {rel} ({len(content)} chars; previous version backed up for /undo)"
+            if existed else f"Write new file {rel} ({len(content)} chars)"
+        )
         if not self._ask([prompt_desc]):
-            res = {"error": "用户取消", "cancelled": True}
+            res = {"error": "Cancelled by user", "cancelled": True}
             self._audit("write_file", {"path": rel}, res, False)
             return res
         backup_path = self._backup_file_for_undo(dst) if existed else None
         os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
         with open(dst, "w", encoding="utf-8") as fh:
             fh.write(content)
-        result = {"ok": True, "action": f"已写入 {rel}"}
+        result = {"ok": True, "action": f"Wrote {rel}"}
         undo_meta = (
             {"type": "write_file", "path": dst, "existed": True, "backup": backup_path}
             if existed and backup_path
@@ -204,16 +207,16 @@ class FileToolsMixin:
         if os.path.isdir(dst):
             dst = os.path.join(dst, os.path.basename(src))
         if os.path.realpath(src) == os.path.realpath(dst):
-            return {"error": "源和目标相同"}
+            return {"error": "Source and destination are identical"}
         if os.path.isdir(src) and os.path.realpath(dst).startswith(os.path.realpath(src) + os.sep):
-            return {"error": "不能将目录移动到其自身子目录中"}
+            return {"error": "Cannot move a directory into its own subdirectory"}
         rel_src = self._display(src)
         rel_dst = self._display(dst)
-        if not self._ask([f"移动 {rel_src} → {rel_dst}"]):
-            return {"error": "用户取消", "cancelled": True}
+        if not self._ask([f"Move {rel_src} -> {rel_dst}"]):
+            return {"error": "Cancelled by user", "cancelled": True}
         os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
         shutil.move(src, dst)
-        result = {"ok": True, "action": f"已移动 {rel_src} → {rel_dst}"}
+        result = {"ok": True, "action": f"Moved {rel_src} -> {rel_dst}"}
         self._audit("move_file", args, result, True, undo={"type": "move", "from": src, "to": dst})
         return result
 
@@ -223,21 +226,21 @@ class FileToolsMixin:
         if os.path.isdir(dst):
             dst = os.path.join(dst, os.path.basename(src))
         if os.path.realpath(src) == os.path.realpath(dst):
-            return {"error": "源和目标相同"}
+            return {"error": "Source and destination are identical"}
         if os.path.isdir(src) and os.path.realpath(dst).startswith(os.path.realpath(src) + os.sep):
-            return {"error": "不能将目录复制到其自身子目录中"}
+            return {"error": "Cannot copy a directory into its own subdirectory"}
         if os.path.exists(dst):
-            return {"error": f"目标已存在，为避免覆盖已中止：{self._display(dst)}（请先删除或指定新路径）"}
+            return {"error": f"Destination already exists; aborted to avoid overwrite: {self._display(dst)}"}
         rel_src = self._display(src)
         rel_dst = self._display(dst)
-        if not self._ask([f"复制 {rel_src} → {rel_dst}"]):
-            return {"error": "用户取消", "cancelled": True}
+        if not self._ask([f"Copy {rel_src} -> {rel_dst}"]):
+            return {"error": "Cancelled by user", "cancelled": True}
         os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
         if os.path.isdir(src):
             shutil.copytree(src, dst, dirs_exist_ok=False)
         else:
             shutil.copy2(src, dst)
-        result = {"ok": True, "action": f"已复制 {rel_src} → {rel_dst}"}
+        result = {"ok": True, "action": f"Copied {rel_src} -> {rel_dst}"}
         self._audit("copy_file", args, result, True, undo={"type": "copy", "dst": dst})
         return result
 
@@ -245,23 +248,17 @@ class FileToolsMixin:
         real = self._resolve(args.get("path", ""), must_exist=True, write=True)
         rel = self._display(real)
         if real in self.allowed_roots:
-            return {"error": f"不能删除目录本身：{rel}"}
-        if not self._ask([f"删除 {rel}（移入废纸篓，可恢复）"]):
-            return {"error": "用户取消", "cancelled": True}
-        os.makedirs(self.trash_dir, exist_ok=True)
-        base = os.path.basename(real)
-        trash_path = os.path.join(self.trash_dir, base)
-        if os.path.exists(trash_path):
-            stamp = _dt.datetime.now().strftime("%Y%m%d%H%M%S")
-            trash_path = os.path.join(self.trash_dir, f"{base}.{stamp}")
-        shutil.move(real, trash_path)
-        result = {"ok": True, "action": f"已删除 {rel}，移入废纸篓"}
+            return {"error": f"Cannot delete root directory itself: {rel}"}
+        if not self._ask([f"Move {rel} to Trash (reversible via /undo)"]):
+            return {"error": "Cancelled by user", "cancelled": True}
+        trash_path = self._move_to_trash(real)
+        result = {"ok": True, "action": f"Moved {rel} to Trash"}
         self._audit("delete_file", args, result, True, undo={"type": "delete", "original": real, "trash": trash_path})
         return result
 
     @staticmethod
     def _find_by_filename(root, query, exts, limit=30, regex=False, case_sensitive=False, compiled_rx=None):
-        """使用 os.scandir 高速按文件名匹配（支持子串与正则表达式）。"""
+        """Fast filename search via os.scandir (supports substring and regex)."""
         needle = query if case_sensitive else query.casefold()
         ext_set = set(exts) if exts else None
         hits = []
@@ -307,7 +304,7 @@ class FileToolsMixin:
 
     @staticmethod
     def _search_content_python_regex(path, compiled_rx, exts, show_lines=False, max_lines=60):
-        """纯 Python 正则全文检索（兼容 \\d/\\s/\\w/前瞻后顾等完整正则，不依赖 rg 或受限的 BSD grep）。"""
+        """Pure-Python regex full-text search (supports lookarounds/\\d/\\s/\\w without rg or BSD grep limits)."""
         ext_set = set(exts) if exts else None
         file_hits = []
         line_hits = []
@@ -377,7 +374,7 @@ class FileToolsMixin:
                     cmd += ["-g", f"*.{e}"]
                 cmd += ["-g", "!.*", "--", query, path]
                 proc = subprocess.run(cmd, timeout=60, capture_output=True, text=True)
-                # rg 返回 2 表示使用了 PCRE 高级语法（如前瞻/反向引用），无缝回退纯 Python re
+                # rg exit code 2 means advanced PCRE syntax (e.g. lookarounds/backrefs); fall back cleanly to Python re.
                 if proc.returncode != 2:
                     if not show_lines:
                         return [ln for ln in proc.stdout.splitlines() if ln], []
@@ -436,7 +433,7 @@ class FileToolsMixin:
     def _tool_search(self, args):
         query = (args.get("query") or "").strip()
         if not query:
-            return {"error": "query 不能为空"}
+            return {"error": "query cannot be empty"}
         path = self._resolve(args.get("path") or ".", must_exist=True)
         try:
             max_results = max(1, int(args.get("limit") or args.get("max_results") or 30))
@@ -456,9 +453,9 @@ class FileToolsMixin:
             try:
                 compiled_rx = re.compile(query, 0 if case_sensitive else re.I)
             except re.error as exc:
-                return {"error": f"正则表达式语法错误：{exc}"}
+                return {"error": f"Invalid regex syntax: {exc}"}
 
-        # 单文件搜索支持：用户或模型直接传 path="verify_apple.py" 时直接按行检索该文件
+        # Single-file search support
         if os.path.isfile(path):
             line_hits = []
             try:
@@ -477,7 +474,7 @@ class FileToolsMixin:
                         if len(line_hits) >= max_results * 2:
                             break
             except OSError as exc:
-                return {"error": f"读取文件失败：{exc}"}
+                return {"error": f"Failed to read file: {exc}"}
             disp = self._display(path)
             result = {
                 "query": query,
@@ -493,14 +490,12 @@ class FileToolsMixin:
             return result
 
         if not os.path.isdir(path):
-            return {"error": f"路径既不是文件也不是目录：{path}"}
-        # 正则模式默认不把原始正则串拿去联网搜索（除非显式传 web_fallback/fallback_web=true）
+            return {"error": f"Path is neither a file nor a directory: {path}"}
         default_fallback = not use_regex
         fb_raw = args.get("web_fallback") if "web_fallback" in args else args.get("fallback_web", default_fallback)
         fallback_web = bool(fb_raw)
         open_first = bool(args.get("open_first", False))
 
-        # 并行执行「文件名检索」与「全文内容检索」，优先展示文件名命中的脚本/文件
         try:
             with ThreadPoolExecutor(max_workers=2) as ex:
                 fut_name = ex.submit(
@@ -514,7 +509,7 @@ class FileToolsMixin:
                 name_hits = fut_name.result()
                 content_hits, line_hits = fut_content.result()
         except subprocess.TimeoutExpired:
-            return {"error": "搜索超时（目录可能过大）"}
+            return {"error": "Search timed out (directory may be too large)"}
 
         merged = list(dict.fromkeys(name_hits + content_hits))
         matches = [self._display(f) for f in merged[:max_results]]
@@ -532,7 +527,6 @@ class FileToolsMixin:
                 f"{self._display(fp)}:{lno}: {txt}"
                 for fp, lno, txt in line_hits[: max_results * 2]
             ]
-        # 本地未检索到脚本/文件时，自动联网检索相关结果（并在需要时打开首条结果）
         if not merged and fallback_web and hasattr(self, "_tool_search_web"):
             web_q = query
             if exts and "脚本" not in query and "script" not in query.lower() and not any(e in query.lower() for e in exts):
@@ -544,7 +538,7 @@ class FileToolsMixin:
             result["web_fallback"] = web_res
             if web_res.get("ok"):
                 result["ok"] = True
-                result["note"] = "本地未找到匹配文件或脚本，已自动联网检索并返回相关结果"
+                result["note"] = "Not found locally; automatically fell back to web search"
         return result
 
     @staticmethod
@@ -552,10 +546,10 @@ class FileToolsMixin:
         return (text or "").replace("\\", "\\\\").replace('"', '\\"')
 
     def _tool_spotlight_search(self, args):
-        """基于 macOS 原生 Spotlight (mdfind) 的毫秒级检索，支持关键词/扩展名/修改天数及可选 Python 正则过滤。"""
+        """Fast macOS Spotlight (mdfind) search by keyword, extension, modified days, and optional Python regex filter."""
         mdfind = shutil.which("mdfind")
         if not mdfind:
-            return {"error": "系统缺少 mdfind（仅支持 macOS Spotlight），请改用 search_text"}
+            return {"error": "mdfind not found (macOS Spotlight only); use search_text instead"}
 
         query = (args.get("query") or "").strip()
         file_type = (args.get("ext") or args.get("file_type") or "").strip()
@@ -569,10 +563,10 @@ class FileToolsMixin:
             try:
                 compiled_rx = re.compile(regex_str, 0 if case_sensitive else re.I)
             except re.error as exc:
-                return {"error": f"正则表达式语法错误：{exc}"}
+                return {"error": f"Invalid regex syntax: {exc}"}
 
         if not query and not file_type and modified_days is None and not regex_str:
-            return {"error": "至少需要提供 query、regex、ext/file_type 或 days/modified_days 之一"}
+            return {"error": "Provide at least one of query, regex, ext/file_type, or days/modified_days"}
 
         raw_scope = (args.get("scope") or args.get("path") or "").strip()
         if raw_scope in ("all", "/", "全盘"):
@@ -580,7 +574,7 @@ class FileToolsMixin:
         elif raw_scope:
             scope_dir = self._resolve(raw_scope, must_exist=True)
             if not os.path.isdir(scope_dir):
-                return {"error": f"不是目录：{raw_scope}"}
+                return {"error": f"Not a directory: {raw_scope}"}
         else:
             scope_dir = os.path.realpath(os.path.expanduser("~"))
 
@@ -611,7 +605,7 @@ class FileToolsMixin:
                 days = max(0, int(modified_days))
                 clauses.append(f"kMDItemFSContentChangeDate >= $time.today(-{days})")
             except (TypeError, ValueError):
-                return {"error": "modified_days 必须是非负整数"}
+                return {"error": "days / modified_days must be a non-negative integer"}
 
         if not clauses:
             clauses.append('kMDItemFSName == "*"')
@@ -625,9 +619,9 @@ class FileToolsMixin:
         try:
             proc = subprocess.run(cmd, timeout=20, capture_output=True, text=True)
         except subprocess.TimeoutExpired:
-            return {"error": "Spotlight 检索超时，请缩小检索目录或补充关键词"}
+            return {"error": "Spotlight search timed out; narrow the scope or add a keyword"}
         if proc.returncode != 0 and not proc.stdout:
-            return {"error": f"Spotlight 检索失败：{(proc.stderr or '').strip()[:200]}"}
+            return {"error": f"Spotlight search failed: {(proc.stderr or '').strip()[:200]}"}
 
         noise_markers = (
             "/.Trash/", "/Library/", "/node_modules/", "/.git/",
@@ -672,17 +666,17 @@ class FileToolsMixin:
         return res
 
     def _tool_regex_replace(self, args):
-        """安全的正则表达式批量替换工具：支持文本内容替换（mode='content'）或目录文件批量重命名（mode='rename'）。"""
+        """Safe batch regex replace: content replacement (encoding-preserving) or directory batch rename."""
         pattern = args.get("pattern")
         replacement = args.get("replacement")
         if not isinstance(pattern, str) or not pattern:
-            return {"error": "pattern 不能为空"}
+            return {"error": "pattern cannot be empty"}
         if not isinstance(replacement, str):
-            return {"error": "replacement 必须是字符串"}
+            return {"error": "replacement must be a string"}
 
         mode = (args.get("mode") or "content").strip().lower()
         if mode not in ("content", "rename"):
-            return {"error": "mode 仅支持 'content'（文本替换）或 'rename'（文件批量重命名）"}
+            return {"error": "mode must be 'content' or 'rename'"}
 
         case_sensitive = bool(args.get("case_sensitive", True if mode == "content" else False))
         dry_run = bool(args.get("dry_run", False))
@@ -692,17 +686,17 @@ class FileToolsMixin:
         try:
             rx = re.compile(pattern, flags)
         except re.error as exc:
-            return {"error": f"正则表达式语法错误：{exc}"}
+            return {"error": f"Invalid regex syntax: {exc}"}
 
         target = self._resolve(args.get("path") or ".", must_exist=True, write=True)
 
         if mode == "rename":
             if not os.path.isdir(target):
-                return {"error": f"rename 模式需要指定目录路径：{args.get('path')}"}
+                return {"error": f"rename mode requires a directory path: {args.get('path')}"}
             try:
                 entries = sorted(os.listdir(target))
             except OSError as exc:
-                return {"error": f"无法读取目录：{exc}"}
+                return {"error": f"Failed to list directory: {exc}"}
 
             planned = []
             seen_dst = set()
@@ -715,26 +709,26 @@ class FileToolsMixin:
                 try:
                     new_name, count = rx.subn(replacement, name)
                 except re.error as exc:
-                    return {"error": f"替换模板语法错误：{exc}"}
+                    return {"error": f"Invalid replacement template: {exc}"}
                 if count == 0 or new_name == name:
                     continue
                 if not new_name or "/" in new_name or new_name in (".", "..") or new_name.startswith("."):
-                    return {"error": f"生成了非法文件名：{name} → {new_name!r}"}
+                    return {"error": f"Generated invalid filename: {name} -> {new_name!r}"}
                 dst_p = os.path.join(target, new_name)
                 if dst_p in seen_dst:
-                    return {"error": f"批量重命名存在重名冲突：多个文件都将变为 {new_name}"}
+                    return {"error": f"Batch rename collision: multiple files would become {new_name}"}
                 seen_dst.add(dst_p)
                 planned.append((src_p, dst_p, name, new_name))
 
             if not planned:
-                return {"ok": True, "changed": 0, "action": "没有匹配该正则的文件需要重命名"}
+                return {"ok": True, "changed": 0, "action": "No files matched the regex for renaming"}
 
             src_set = {s for s, _, _, _ in planned}
             for _, dst_p, old_n, new_n in planned:
                 if os.path.exists(dst_p) and dst_p not in src_set:
-                    return {"error": f"目标文件已存在，已中止避免覆盖：{old_n} → {new_n}"}
+                    return {"error": f"Target already exists; aborted to avoid overwrite: {old_n} -> {new_n}"}
 
-            preview = [f"{old_n} → {new_n}" for _, _, old_n, new_n in planned]
+            preview = [f"{old_n} -> {new_n}" for _, _, old_n, new_n in planned]
             if dry_run:
                 return {
                     "ok": True,
@@ -742,15 +736,14 @@ class FileToolsMixin:
                     "changed": len(planned),
                     "preview": preview[:50],
                 }
-            steps = [f"正则批量重命名 {self._display(target)} 中 {len(planned)} 项："] + [
+            steps = [f"Batch regex rename {len(planned)} item(s) in {self._display(target)}:"] + [
                 f"  {line}" for line in preview[:20]
             ]
             if len(preview) > 20:
-                steps.append(f"  ...（另 {len(preview) - 20} 项）")
+                steps.append(f"  ... ({len(preview) - 20} more)")
             if not self._ask(steps):
-                return {"error": "用户取消", "cancelled": True}
+                return {"error": "Cancelled by user", "cancelled": True}
 
-            # 两阶段重命名避免 A→B、B→A 这类循环碰撞
             temp_moves = []
             stamp = _dt.datetime.now().strftime("%Y%m%d%H%M%S%f")
             for idx, (src_p, dst_p, _, _) in enumerate(planned):
@@ -765,7 +758,7 @@ class FileToolsMixin:
                 "mode": "rename",
                 "changed": len(planned),
                 "renamed": preview[:50],
-                "action": f"已按正则批量重命名 {len(planned)} 项",
+                "action": f"Batch renamed {len(planned)} item(s)",
             }
             undo_pairs = [[src_p, dst_p] for src_p, dst_p, _, _ in planned]
             self._audit("regex_replace", args, result, True, undo={"type": "batch_rename", "pairs": undo_pairs})
@@ -818,24 +811,24 @@ class FileToolsMixin:
             try:
                 new_text, count = rx.subn(replacement, text)
             except re.error as exc:
-                return {"error": f"替换模板语法错误：{exc}"}
+                return {"error": f"Invalid replacement template: {exc}"}
             if count > 0 and new_text != text:
                 if len(new_text) > MAX_WRITE_CHARS:
-                    return {"error": f"替换后文件超过长度限制：{self._display(fpath)}"}
+                    return {"error": f"Replaced content exceeds length limit: {self._display(fpath)}"}
                 try:
                     encoded_new = new_text.encode(enc)
                 except UnicodeEncodeError:
-                    return {"error": f"替换文本无法用原编码 {enc} 无损保存：{self._display(fpath)}（已中止避免损坏编码）"}
+                    return {"error": f"Replacement cannot be losslessly encoded in original {enc}: {self._display(fpath)}"}
                 edits.append((fpath, encoded_new, enc, count))
                 total_subs += count
 
         if not edits:
-            out = {"ok": True, "files_changed": 0, "replacements": 0, "action": "未找到匹配的文本内容"}
+            out = {"ok": True, "files_changed": 0, "replacements": 0, "action": "No matching text content found"}
             if skipped_encoding:
                 out["skipped_unknown_encoding"] = skipped_encoding[:20]
             return out
 
-        summary = [f"{self._display(fp)}（{cnt} 处，{enc}）" for fp, _, enc, cnt in edits]
+        summary = [f"{self._display(fp)} ({cnt} hit(s), {enc})" for fp, _, enc, cnt in edits]
         if dry_run:
             return {
                 "ok": True,
@@ -846,12 +839,12 @@ class FileToolsMixin:
             }
 
         steps = [
-            f"正则替换 {pattern!r} → {replacement!r}（共 {len(edits)} 个文件，{total_subs} 处，已自动备份支持 /undo）："
+            f"Regex replace {pattern!r} -> {replacement!r} ({len(edits)} file(s), {total_subs} hit(s); backed up for /undo):"
         ] + [f"  {s}" for s in summary[:15]]
         if len(summary) > 15:
-            steps.append(f"  ...（另 {len(summary) - 15} 个文件）")
+            steps.append(f"  ... ({len(summary) - 15} more file(s))")
         if not self._ask(steps):
-            return {"error": "用户取消", "cancelled": True}
+            return {"error": "Cancelled by user", "cancelled": True}
 
         backups = []
         for fpath, encoded_new, _enc, _cnt in edits:
@@ -867,7 +860,7 @@ class FileToolsMixin:
             "files_changed": len(edits),
             "replacements": total_subs,
             "files": summary[:30],
-            "action": f"已完成正则替换：{len(edits)} 个文件共 {total_subs} 处",
+            "action": f"Replaced {total_subs} occurrence(s) across {len(edits)} file(s)",
         }
         if skipped_encoding:
             result["skipped_unknown_encoding"] = skipped_encoding[:20]
@@ -878,21 +871,21 @@ class FileToolsMixin:
         return result
 
     def _tool_create_archive(self, args):
-        files = args.get("files") or []
+        files = args.get("files") or args.get("sources") or []
         if not isinstance(files, list) or not files:
-            return {"error": "files 必须是文件/文件夹路径列表"}
-        output = self._resolve(args.get("output", ""), write=True)
+            return {"error": "files must be a non-empty list of paths"}
+        output = self._resolve(args.get("output") or args.get("dst") or "", write=True)
         if not output.lower().endswith(".zip"):
-            return {"error": "目前只支持 .zip 格式"}
+            return {"error": "Only .zip archives are supported"}
         srcs = []
         for f in files:
             real = self._resolve(f, must_exist=True)
             if os.path.exists(real):
                 srcs.append(real)
         if not srcs:
-            return {"error": "没有找到要打包的文件"}
-        if not self._ask([f"打包 {len(srcs)} 个文件/文件夹 → {self._display(output)}"]):
-            return {"error": "用户取消", "cancelled": True}
+            return {"error": "No valid source files found to archive"}
+        if not self._ask([f"Create zip archive from {len(srcs)} item(s) -> {self._display(output)}"]):
+            return {"error": "Cancelled by user", "cancelled": True}
         os.makedirs(os.path.dirname(output) or self.root, exist_ok=True)
         out_real = os.path.realpath(output)
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -910,49 +903,49 @@ class FileToolsMixin:
                             zf.write(full, os.path.join(base, os.path.relpath(full, src)))
                 elif not os.path.islink(src) and os.path.realpath(src) != out_real:
                     zf.write(src, base)
-        result = {"ok": True, "action": f"已打包 → {self._display(output)}"}
+        result = {"ok": True, "action": f"Created archive -> {self._display(output)}"}
         self._audit("create_archive", args, result, True)
         return result
 
     def _tool_extract_archive(self, args):
-        archive = self._resolve(args.get("archive", ""), must_exist=True)
+        archive = self._resolve(args.get("archive") or args.get("src") or "", must_exist=True)
         if not archive.lower().endswith(".zip"):
-            return {"error": "目前只支持解压 .zip 格式"}
-        dest = self._resolve(args.get("dest", ""), write=True)
-        if not self._ask([f"解压 {self._display(archive)} → {self._display(dest)}"]):
-            return {"error": "用户取消", "cancelled": True}
+            return {"error": "Only .zip archives are supported"}
+        dest = self._resolve(args.get("dest") or args.get("dst") or "", write=True)
+        if not self._ask([f"Extract {self._display(archive)} -> {self._display(dest)}"]):
+            return {"error": "Cancelled by user", "cancelled": True}
         os.makedirs(dest, exist_ok=True)
         try:
             with zipfile.ZipFile(archive) as zf:
                 for info in zf.infolist():
                     target = os.path.realpath(os.path.join(dest, info.filename))
                     if target != dest and not target.startswith(dest + os.sep):
-                        return {"error": f"压缩包内含非法路径，已中止：{info.filename}"}
+                        return {"error": f"Archive contains unsafe path traversal entry; aborted: {info.filename}"}
                 zf.extractall(dest)
         except zipfile.BadZipFile:
-            return {"error": "不是有效的 zip 文件"}
-        result = {"ok": True, "action": f"已解压到 {self._display(dest)}"}
+            return {"error": "Not a valid zip archive"}
+        result = {"ok": True, "action": f"Extracted archive to {self._display(dest)}"}
         self._audit("extract_archive", args, result, True)
         return result
 
     def _tool_backup(self, args):
         src = self._resolve(args.get("src", ""), must_exist=True)
         if not os.path.isdir(src):
-            return {"error": "只能备份文件夹"}
-        dst_dir = self._resolve(args.get("dst_dir", ""), write=True)
+            return {"error": "backup_folder only supports directories"}
+        dst_dir = self._resolve(args.get("dst_dir") or args.get("dst") or "", write=True)
         stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         name = os.path.basename(src.rstrip(os.sep)) or "backup"
         dest = os.path.join(dst_dir, f"{name}-{stamp}")
-        if not self._ask([f"备份 {self._display(src)} → {self._display(dest)}"]):
-            return {"error": "用户取消", "cancelled": True}
+        if not self._ask([f"Back up {self._display(src)} -> {self._display(dest)}"]):
+            return {"error": "Cancelled by user", "cancelled": True}
         self._copy_tree(src, dest)
-        result = {"ok": True, "action": f"已备份到 {self._display(dest)}"}
+        result = {"ok": True, "action": f"Backed up to {self._display(dest)}"}
         self._audit("backup_folder", args, result, True)
         return result
 
     @classmethod
     def _copy_tree(cls, src, dst):
-        """复制目录树：跳过隐藏文件、符号链接。"""
+        """Copy a directory tree while skipping hidden files and symlinks."""
         os.makedirs(dst, exist_ok=True)
         for name in os.listdir(src):
             if name.startswith("."):
