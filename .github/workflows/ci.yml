@@ -5,32 +5,47 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
-    name: macOS Tests (Python ${{ matrix.python-version }})
+    name: macOS Tests (Python 3.9 & 3.12)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.9", "3.12"]
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - name: Shell syntax check
+        run: zsh -n install.sh
+
+      - name: Set up Python 3.9
+        uses: actions/setup-python@v6
+        id: py39
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.9"
 
-      - name: Syntax & bytecode check
+      - name: Test on Python 3.9 (zero pip dependencies)
         run: |
-          python3 -m compileall -q agent.py agent tests
-          zsh -n install.sh
+          "${{ steps.py39.outputs.python-path }}" -m compileall -q agent.py verify_apple.py agent tests
+          "${{ steps.py39.outputs.python-path }}" -m unittest discover -s tests -v
+          "${{ steps.py39.outputs.python-path }}" agent.py --help
+          "${{ steps.py39.outputs.python-path }}" agent.py --version
 
-      - name: Run offline unit test suite (zero pip dependencies)
-        run: python3 -m unittest discover -s tests -v
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        id: py312
+        with:
+          python-version: "3.12"
 
-      - name: CLI smoke check
-        run: python3 agent.py --help
+      - name: Test on Python 3.12 (zero pip dependencies)
+        run: |
+          "${{ steps.py312.outputs.python-path }}" -m compileall -q agent.py verify_apple.py agent tests
+          "${{ steps.py312.outputs.python-path }}" -m unittest discover -s tests -v
+          "${{ steps.py312.outputs.python-path }}" agent.py --help
+          "${{ steps.py312.outputs.python-path }}" agent.py --version
