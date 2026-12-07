@@ -11,6 +11,7 @@ import zipfile
 from ..config import CONVERT_EXTS, IMAGE_EXTS, MAX_CONVERT_BYTES, MAX_READ_CHARS
 from .macos_native import (
     extract_slides_text_from_quicklook_html,
+    markdown_to_html,
     native_convert_to_pdf,
     native_images_to_pdf,
     native_textutil_convert,
@@ -19,7 +20,7 @@ from .macos_native import (
 )
 
 _TEXTUTIL_EXTS = {"docx", "doc", "rtf", "txt", "html"}
-_NATIVE_PDF_SRC_EXTS = {"ppt", "pptx", "docx", "doc", "rtf", "txt", "html"}
+_NATIVE_PDF_SRC_EXTS = {"ppt", "pptx", "docx", "doc", "rtf", "txt", "html", "md", "markdown"}
 
 
 def _parse_page_spec(spec, total_pages):
@@ -570,7 +571,33 @@ class DocumentToolsMixin:
                         meta = self._convert_with_soffice(src, dst, dst_ext)
                     else:
                         raise
-            # 2) docx / doc / rtf / txt / html 互转：走 macOS 原生 textutil
+            # 2) Markdown → HTML / TXT / Word / RTF：原生渲染（零外部依赖）
+            elif src_ext in ("md", "markdown") and dst_ext == "html":
+                with open(src, "r", encoding="utf-8", errors="replace") as fh:
+                    md_text = fh.read()
+                os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+                with open(dst, "w", encoding="utf-8") as fh:
+                    fh.write(markdown_to_html(md_text, title=os.path.splitext(os.path.basename(src))[0]))
+                meta = {"ok": True, "engine": "native_markdown"}
+            elif src_ext in ("md", "markdown") and dst_ext == "txt":
+                with open(src, "r", encoding="utf-8", errors="replace") as fh:
+                    md_text = fh.read()
+                os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+                with open(dst, "w", encoding="utf-8") as fh:
+                    fh.write(md_text)
+                meta = {"ok": True, "engine": "native_markdown"}
+            elif src_ext in ("md", "markdown") and dst_ext in ("docx", "doc", "rtf"):
+                with open(src, "r", encoding="utf-8", errors="replace") as fh:
+                    md_text = fh.read()
+                md_tmp = tempfile.mkdtemp(prefix="mac-agent-md-")
+                try:
+                    tmp_html = os.path.join(md_tmp, "doc.html")
+                    with open(tmp_html, "w", encoding="utf-8") as fh:
+                        fh.write(markdown_to_html(md_text, title=os.path.splitext(os.path.basename(src))[0]))
+                    meta = native_textutil_convert(tmp_html, dst, dst_ext)
+                finally:
+                    shutil.rmtree(md_tmp, ignore_errors=True)
+            # 3) docx / doc / rtf / txt / html 互转：走 macOS 原生 textutil
             elif src_ext in _TEXTUTIL_EXTS and dst_ext in _TEXTUTIL_EXTS:
                 try:
                     meta = native_textutil_convert(src, dst, dst_ext)
@@ -655,34 +682,46 @@ class DocumentToolsMixin:
 
         if action == "merge":
             raw_inputs = args.get("inputs") or args.get("files") or []
-            if not isinstance(raw_inputs, list) or len(raw_inputs) < 2:
-                return {"error": "merge 需要 inputs 列表且至少包含 2 个 PDF 文件"}
-            pdfs = []
-            for item in raw_inputs:
-                r = self._resolve(item, must_exist=True, exts={"pdf"})
-                if not os.path.isfile(r) or not r.lower().endswith(".pdf"):
-                    return {"error": f"不是有效的 PDF 文件：{item}"}
-                pdfs.append(r)
-            if not self._ask([f"合并 {len(pdfs)} 个 PDF → {self._display(output)}"]):
-                return {"error": "用户取消", "cancelled": True}
-            from pypdf import PdfReader, PdfWriter
-            writer = PdfWriter()
-            total_pages = 0
-            for p in pdfs:
-                reader = PdfReader(p)
-                for page in reader.pages:
-                    writer.add_page(page)
-                    total_pages += 1
-            os.makedirs(os.path.dirname(output) or self.root, exist_ok=True)
-            with open(output, "wb") as fh:
-                writer.write(fh)
-            result = {
-                "ok": True,
-                "pages": total_pages,
-                "action": f"已合并 {len(pdfs)} 个 PDF（共 {total_pages} 页）→ {self._display(output)}",
-            }
-            self._audit("pdf_tools", args, result, True)
-            return result
+            if isinstance(raw_inputs, str):
+                raw_inputs = [raw_inputs]
+            # 若调用方对图片列表误用 action='merge'（如「把两张图合并成一个 PDF」），自动无缝转交 images_to_pdf
+            if raw_inputs and all(
+                os.path.splitext(str(it))[1].lstrip(".").lower() in IMAGE_EXTS
+                for it in raw_inputs
+            ):
+                action = "images_to_pdf"
+            else:
+                if not isinstance(raw_inputs, list) or len(raw_inputs) < 2:
+                    return {"error": "merge 需要 inputs 列表且至少包含 2 个 PDF 文件"}
+                pdfs = []
+                for item in raw_inputs:
+                    r = self._resolve(item, must_exist=True, exts={"pdf"})
+                    ext_i = os.path.splitext(r)[1].lstrip(".").lower()
+                    if not os.path.isfile(r) or ext_i != "pdf":
+                        if ext_i in IMAGE_EXTS:
+                            return {"error": f"「{item}」是图片而非 PDF；若要将图片合成为 PDF，请使用 action='images_to_pdf'"}
+                        return {"error": f"不是有效的 PDF 文件：{item}"}
+                    pdfs.append(r)
+                if not self._ask([f"合并 {len(pdfs)} 个 PDF → {self._display(output)}"]):
+                    return {"error": "用户取消", "cancelled": True}
+                from pypdf import PdfReader, PdfWriter
+                writer = PdfWriter()
+                total_pages = 0
+                for p in pdfs:
+                    reader = PdfReader(p)
+                    for page in reader.pages:
+                        writer.add_page(page)
+                        total_pages += 1
+                os.makedirs(os.path.dirname(output) or self.root, exist_ok=True)
+                with open(output, "wb") as fh:
+                    writer.write(fh)
+                result = {
+                    "ok": True,
+                    "pages": total_pages,
+                    "action": f"已合并 {len(pdfs)} 个 PDF（共 {total_pages} 页）→ {self._display(output)}",
+                }
+                self._audit("pdf_tools", args, result, True)
+                return result
 
         if action == "split":
             raw_src = args.get("src") or args.get("path") or ((args.get("inputs") or [""])[0])
@@ -760,9 +799,9 @@ class DocumentToolsMixin:
         dst = self._resolve(args.get("dst", ""), write=True)
         if not os.path.isfile(src):
             return {"error": "源文件不存在"}
-        size = args.get("size")
+        size = args.get("size") if args.get("size") is not None else args.get("resize")
         quality = args.get("quality")
-        out_ext = os.path.splitext(dst)[1].lstrip(".").lower()
+        out_ext = (args.get("format") or os.path.splitext(dst)[1]).lstrip(".").lower()
         fmt_map = {
             "jpg": "jpeg", "jpeg": "jpeg", "png": "png", "gif": "gif",
             "tiff": "tiff", "bmp": "bmp", "heic": "heic",

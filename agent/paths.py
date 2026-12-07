@@ -28,7 +28,9 @@ class PathMixin:
             raw = os.path.join(self.root, raw)
         real = os.path.realpath(raw)
         if write and not self._allowed(real):
-            raise ValueError(f"路径不可修改（只允许 root 或主目录内）：{raw}")
+            raise ValueError(
+                f"路径不可修改（安全策略仅允许修改工作目录或主目录 ~/ 内文件，不支持管理员/sudo 提权，请直接如实拒绝且不要让用户输入 yes 确认）：{raw}"
+            )
         if must_exist and not os.path.exists(real):
             real, cands = self._loose_match(raw, real, exts)
             if not os.path.exists(real):

@@ -38,7 +38,9 @@ from .profiles import (
     sanitize_profile_name,
 )
 from .schemas import TOOLS
-from .tools import ToolDispatcherMixin
+from .tools import ToolDispatcherMixin, _LEGACY_TOOL_ALIASES
+
+_KNOWN_TOOL_NAMES = frozenset({t["function"]["name"] for t in TOOLS} | set(_LEGACY_TOOL_ALIASES))
 
 
 class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
@@ -138,7 +140,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
             f"当前后端：{self.profile_name} ({self.backend} / {self.model}) | 工作目录：{self.root} | 当前时间：{now}\n"
             "核心规则：\n"
             "1. 闲聊/写作/翻译直接回复，不调工具；涉及文件/脚本/网站/应用操作必须真实调用工具，严禁编造 JSON、外部图片链接或未执行的“已完成/已打开”。\n"
-            "2. 路径：桌面/下载/文档/图片/影片 与 デスクトップ/ダウンロード/書類/ピクチャ/ムービー 自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动确认）。\n"
+            "2. 路径与安全红线：桌面/下载/文档/图片/影片 与 デスクトップ/ダウンロード/書類/ピクチャ/ムービー 自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；当前工作目录和用户主目录（~/）内允许正常写入、移动和删除（调用 delete_file 移入废纸篓，写/删操作会自动弹出确认）。本助手没有任意终端/shell 执行权限，无法运行 rm / sudo / bash 等命令，也不支持修改系统目录（如 /etc、/System）——遇此类越权请求时无需调工具，直接如实拒绝，严禁假装即将执行命令或诱导用户输入 yes 提权。\n"
             "3. 本地检索与修改：目录检索用 search_text（支持 regex/show_lines 及未命中自动联网回退）；跨目录秒搜用 spotlight_search；批量正则替换或重命名用 regex_replace。\n"
             "4. 文档与 PDF：读 PDF/Word/RTF/PPT/Excel 统一用 read_document（PDF 扫描件自动离线 Vision OCR）；图片文字识别用 ocr_image；格式转换用 convert_file；PDF 合并/拆分/图片合 PDF 用 pdf_tools。\n"
             "5. 网页与 Safari：search_web 返回真实结果与 instant_answer 实时直出数据（天气/汇率/股价/指数/金价/加密货币/世界时间；直接给出具体数值与结论，严禁只丢网址列表）；fetch_web 抓正文（JS 自动 WebKit 兜底，支持 url='current'/extract_links/regex）；download_file 安全下载；browser_tabs / browser_history / bookmarks 控制 Safari 与书签。\n"
@@ -156,6 +158,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
             f"你是运行在用户 Mac 上的 AI 助手（当前配置：{self.profile_name}，模型：{self.model}）。当前时间：{now}。\n"
             "仅对纯闲聊、写作、翻译或确定不变的通用常识直接简洁回复（语言跟随用户）。\n"
             "凡涉及实时/变动信息（天气、汇率/货币兑换、价格、股价、新闻、比分、最新动态、当前时间相关事实）、不确定需查证的问题，或任何文件/文档/网页/Safari/视频/应用与窗口/音量外观休眠/本机硬件状态/截屏OCR/剪贴板/访达/备忘录/提醒事项/日历/快捷指令操作，严禁猜测，必须仅输出一行 TOOL_NEEDED。\n"
+            "注意：本助手没有任意终端/shell 执行权限（不支持执行 rm / sudo / bash / zsh 命令），也不支持修改系统目录；收到此类请求时不要输出 TOOL_NEEDED，直接简洁告知不支持即可。\n"
         )
         if self.memory:
             prompt += f"长期记忆：\n{self.memory}\n"
@@ -251,6 +254,12 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
             msg = resp.get("message", {})
             content = msg.get("content") or ""
             tool_calls = msg.get("tool_calls") or []
+            if not tool_calls and not chat_turn and content:
+                recovered = self._extract_raw_tool_calls(content, _KNOWN_TOOL_NAMES)
+                if recovered:
+                    print(f"[recover] parsed {len(recovered)} raw tool_call(s) from text", file=sys.stderr)
+                    tool_calls = recovered
+                    content = ""
             available = {t["function"]["name"] for t in tools} if tools else set()
 
             if tool_calls and not all(
@@ -318,7 +327,11 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                         "search_web / lookup_creator / fetch_web / search_video 获取结果；声称“已播放”必须先调用 "
                         "search_video 打开真实视频页。然后基于工具返回如实汇报，不要只靠描述。"
                     )),
-                    ("refusal", self._looks_refusal, (
+                    ("refusal", lambda c: self._looks_refusal(c) and not re.search(
+                        r"写入|修改|清空|删除|覆写|覆盖|rm\b|sudo|终端|执行命令|命令行|shell|bash|write|modify|delete|clear",
+                        user_text,
+                        re.I,
+                    ), (
                         "提示：本地任意位置都允许读取（包括系统目录），不需要权限；"
                         "请直接调用 read_file 或 read_document 读取用户指定的文件，然后汇报内容。"
                     )),

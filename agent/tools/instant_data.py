@@ -97,7 +97,7 @@ _CITY_TIMEZONES = {
 }
 
 _TIME_QUERY_RE = re.compile(
-    r"几点|当地时间|现在时间|世界时间|时差|今何時|何時|現在時刻|現地時間|時差|"
+    r"几点|当地时间|现在时间|世界时间|时差|今何時|何時|現在時刻|現地時間|時刻|時差|"
     r"\b(?:current\s+time|time\s+in|what\s+time)\b",
     re.I,
 )
@@ -107,13 +107,17 @@ def _try_world_time(query):
     if not _TIME_QUERY_RE.search(query):
         return None
     low = query.lower()
+    is_ja = bool(_JA_SCRIPT_RE.search(query))
     for key in sorted(_CITY_TIMEZONES, key=len, reverse=True):
         if key in low:
             label, tz_name = _CITY_TIMEZONES[key]
             now = _dt.datetime.now(ZoneInfo(tz_name))
+            utc_off = f"UTC{now.strftime('%z')[:3]}:{now.strftime('%z')[3:]}"
+            if is_ja:
+                return f"現在時刻（{label} / {tz_name}）：{now.strftime('%Y-%m-%d %H:%M:%S')}（{utc_off}、{now.strftime('%A')}）"
             return (
                 f"实时世界时间（{label} / {tz_name}）："
-                f"{now.strftime('%Y-%m-%d %H:%M:%S')}（UTC{now.strftime('%z')[:3]}:{now.strftime('%z')[3:]}，{now.strftime('%A')}）"
+                f"{now.strftime('%Y-%m-%d %H:%M:%S')}（{utc_off}，{now.strftime('%A')}）"
             )
     return None
 
@@ -166,7 +170,7 @@ _FX_HINT_RE = re.compile(
     r"\b(?:to|in|rate|exchange|convert)\b",
     re.I,
 )
-_JA_SCRIPT_RE = re.compile(r"[\u3040-\u30ff]|為替|円|株価|天気|今何時")
+_JA_SCRIPT_RE = re.compile(r"[\u3040-\u30ff]|為替|円|株価|天気|今何時|現在時刻|金価格|銀価格")
 
 
 def _try_currency(query, fetch_fn):
@@ -221,6 +225,12 @@ def _try_currency(query, fetch_fn):
     converted = amount * rate
     updated = (data.get("time_last_update_utc") or "").replace(" +0000", " UTC")
     amt_str = f"{amount:g}" if amount == int(amount) else f"{amount:,.4f}".rstrip("0").rstrip(".")
+    if _JA_SCRIPT_RE.search(query):
+        return (
+            f"リアルタイム為替換算：{amt_str} {src} ≈ {converted:,.2f} {dst}、"
+            f"参考レート 1 {src} = {rate:.4f} {dst}"
+            + (f"（更新: {updated}、出典: open.er-api.com）" if updated else "（出典: open.er-api.com）")
+        )
     src_lbl = _CURRENCY_LABELS.get(src, src)
     dst_lbl = _CURRENCY_LABELS.get(dst, dst)
     return (
@@ -249,8 +259,10 @@ def _try_precious_metal(query, fetch_fn):
     is_silver = bool(_SILVER_RE.search(query))
     if not (is_gold or is_silver):
         return None
+    is_ja = bool(_JA_SCRIPT_RE.search(query))
     sym = "XAU" if is_gold else "XAG"
     cn_name = "国际现货黄金（XAU）" if is_gold else "国际现货白银（XAG）"
+    ja_name = "国際スポット金（XAU）" if is_gold else "国際スポット銀（XAG）"
     raw = fetch_fn(f"https://api.gold-api.com/price/{sym}", timeout=8)
     if not raw:
         return None
@@ -259,7 +271,7 @@ def _try_precious_metal(query, fetch_fn):
         price_oz = float(data["price"])
     except Exception:
         return None
-    # Convert USD/troy oz (31.1035 g) to CNY/g (and JPY/g for Japanese queries)
+    # Convert USD/troy oz (31.1035 g) to JPY/g for Japanese queries or CNY/g for Chinese/English queries
     local_part = ""
     fx_raw = fetch_fn("https://open.er-api.com/v6/latest/USD", timeout=6)
     if fx_raw:
@@ -267,16 +279,20 @@ def _try_precious_metal(query, fetch_fn):
             rates = json.loads(fx_raw).get("rates") or {}
             usd_cny = float(rates.get("CNY") or 0)
             usd_jpy = float(rates.get("JPY") or 0)
-            parts = []
-            if usd_cny > 0:
-                parts.append(f"¥{price_oz * usd_cny / 31.1034768:.2f} 元/克")
-            if _JA_SCRIPT_RE.search(query) and usd_jpy > 0:
-                parts.append(f"¥{price_oz * usd_jpy / 31.1034768:,.0f} 円/g")
-            if parts:
-                local_part = f"（约合 {' / '.join(parts)}）"
+            if is_ja:
+                if usd_jpy > 0:
+                    local_part = f"（約 ¥{price_oz * usd_jpy / 31.1034768:,.0f} 円/g）"
+            else:
+                if usd_cny > 0:
+                    local_part = f"（约合 ¥{price_oz * usd_cny / 31.1034768:.2f} 元/克）"
         except Exception:
             pass
     updated = data.get("updatedAt") or ""
+    if is_ja:
+        return (
+            f"リアルタイム貴金属価格：{ja_name} 現在 ${price_oz:,.2f} USD/トロイオンス{local_part}"
+            + (f"（更新: {updated}、出典: gold-api.com）" if updated else "（出典: gold-api.com）")
+        )
     return (
         f"实时贵金属行情：{cn_name}当前价格 ${price_oz:,.2f} 美元/盎司{local_part}"
         + (f"（更新时间：{updated}，来源：gold-api.com）" if updated else "（来源：gold-api.com）")
@@ -354,6 +370,10 @@ def _try_crypto(query, fetch_fn):
             jpy = info.get("jpy")
             chg = info.get("usd_24h_change")
             if isinstance(usd, (int, float)):
+                if _JA_SCRIPT_RE.search(query):
+                    chg_str = f"、24時間変動 {chg:+.2f}%" if isinstance(chg, (int, float)) else ""
+                    ext_str = f"（約 ¥{jpy:,.0f} JPY）" if isinstance(jpy, (int, float)) else ""
+                    return f"リアルタイム暗号資産価格：{ticker} 現在 ${usd:,.2f} USD{ext_str}{chg_str}（出典: CoinGecko）"
                 chg_str = f"，24h 涨跌 {chg:+.2f}%" if isinstance(chg, (int, float)) else ""
                 extras = []
                 if isinstance(cny, (int, float)):
@@ -372,6 +392,8 @@ def _try_crypto(query, fetch_fn):
                 bd = json.loads(braw)
                 price = float(bd["lastPrice"])
                 pct = float(bd["priceChangePercent"])
+                if _JA_SCRIPT_RE.search(query):
+                    return f"リアルタイム暗号資産価格：{ticker} 現在 ${price:,.2f} USDT、24時間変動 {pct:+.2f}%（出典: Binance）"
                 return f"实时加密货币行情：{ticker} 当前价格 ${price:,.2f} USDT，24h 涨跌 {pct:+.2f}%（来源：Binance）"
             except Exception:
                 pass
@@ -434,7 +456,7 @@ _INDEX_NAMES_RE = re.compile(
 )
 
 
-def _format_gtimg_quote(code, raw):
+def _format_gtimg_quote(code, raw, is_ja=False):
     if not raw or '="' not in raw:
         return None
     for line in raw.splitlines():
@@ -458,12 +480,18 @@ def _format_gtimg_quote(code, raw):
             continue
         unit = ""
         if code.startswith(("sh", "sz", "bj")):
-            unit = "点" if code in ("sh000001", "sz399001", "sz399006", "sh000300", "sh000688") else " CNY"
+            unit = ("pt" if is_ja else "点") if code in ("sh000001", "sz399001", "sz399006", "sh000300", "sh000688") else " CNY"
         elif code.startswith("hk"):
-            unit = "点" if code in ("hkHSI", "hkHSTECH") else " HKD"
+            unit = ("pt" if is_ja else "点") if code in ("hkHSI", "hkHSTECH") else " HKD"
         elif code.startswith("us"):
-            unit = "点" if code in ("usIXIC", "usDJI", "usINX") else " USD"
+            unit = ("pt" if is_ja else "点") if code in ("usIXIC", "usDJI", "usINX") else " USD"
         sign = "+" if chg and not chg.startswith(("-", "+")) and chg not in ("0", "0.00", "0.000") else ""
+        if is_ja:
+            return (
+                f"リアルタイム株価・指数：{sym} 現在 {cur}{unit}、前日比 {sign}{chg}（{sign}{pct}%）、"
+                f"始値 {open_p} / 前日終値 {prev} / 高値 {hi} / 安値 {lo}"
+                + (f"（時刻: {ts}、出典: Tencent Finance）" if ts else "（出典: Tencent Finance）")
+            )
         return (
             f"实时行情：{name}（{sym}）最新 {cur}{unit}，涨跌 {sign}{chg}（{sign}{pct}%），"
             f"今开 {open_p} / 昨收 {prev} / 最高 {hi} / 最低 {lo}"
@@ -536,7 +564,7 @@ def _try_stock_or_index(query, fetch_fn):
     if not code:
         return None
     raw = fetch_fn(f"https://qt.gtimg.cn/q={code}", timeout=6, use_proxy=False)
-    return _format_gtimg_quote(code, raw)
+    return _format_gtimg_quote(code, raw, is_ja=bool(_JA_SCRIPT_RE.search(query)))
 
 
 # ---------- 6. Real-Time Global Weather (wttr.in) ----------
@@ -554,9 +582,9 @@ def _extract_weather_city(query):
         r"查一下|查查|查询|看看|告诉我|请问|帮我|"
         r"怎么样|如何|好不好|冷不冷|热不热|会下雨吗|下雨吗|多少度|几度|"
         r"天气预报|天气状况|天气情况|天气|气温|温度|预报|的|掉|吗|呢|啊|呀|"
-        r"今何時|何時|現在時刻|現地時間|時差|"
+        r"今何時|何時|現在時刻|現地時間|時刻|時間|時差|あと|金価格|銀価格|株価|為替|それと|また|"
         r"天気予報|天気状況|天気|気温|最高気温|最低気温|降水確率|何度|"
-        r"現在|今の|今|今日|明日|明後日|教えて|調べて|ください|ですか|ますか|どう|は|の|について|"
+        r"現在|今の|今|今日|明日|明後日|教えて|調べて|ください|ですか|ますか|どう|は|の|と|について|"
         r"\b(?:what'?s?|is|the|current|today'?s?|tomorrow'?s?|now|time|clock|and|weather|forecast|temperature|in|for|at|like|how)\b",
         " ",
         query,
@@ -570,10 +598,12 @@ def _extract_weather_city(query):
 def _try_weather(query, fetch_fn):
     if not _WEATHER_RE.search(query):
         return None
+    is_ja = bool(_JA_SCRIPT_RE.search(query))
     city = _extract_weather_city(query)
     if not city:
+        if is_ja:
+            return "天気確認：都市名が指定されていないため天気データは未取得です。天気を創作せず、どの都市の天気を知りたいか日本語で一文だけ尋ねてください。"
         return "实时天气提示：未提供城市名称，未查询到任何天气数据。严禁编造天气，请只用一句话询问用户想查询哪个城市的天气，不要列网站链接。"
-    is_ja = bool(_JA_SCRIPT_RE.search(query))
     lang_param = "ja" if is_ja else "zh"
     url = f"https://wttr.in/{urllib.parse.quote(city)}?format=j1&lang={lang_param}"
     raw = fetch_fn(url, timeout=8)
@@ -600,6 +630,12 @@ def _try_weather(query, fetch_fn):
             day_parts.append(f"今日 {days[0].get('mintempC')}°C ~ {days[0].get('maxtempC')}°C")
         if len(days) >= 2:
             day_parts.append(f"明日 {days[1].get('mintempC')}°C ~ {days[1].get('maxtempC')}°C")
+        if is_ja:
+            day_str = "、" + "、".join(day_parts) if day_parts else ""
+            return (
+                f"リアルタイム天気（{city}{loc_detail}）：現在 {temp}°C（体感 {feels}°C）、"
+                f"{desc or '不明'}、湿度 {hum}%、風速 {wind} km/h{day_str}（出典: wttr.in）"
+            )
         day_str = "；" + "，".join(day_parts) if day_parts else ""
         return (
             f"实时天气（{city}{loc_detail}）：当前 {temp}°C（体感 {feels}°C），"

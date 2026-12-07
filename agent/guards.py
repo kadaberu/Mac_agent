@@ -40,8 +40,12 @@ _PACK_ALIASES = {
 
 class GuardMixin:
     _INCOMPLETE_RE = re.compile(
-        r"(接下来|下一步|稍后|即将|待会).{0,30}(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成)"
-        r"|(我们|我)(将|会)继续(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成)"
+        r"(接下来|下一步|稍后|即将|待会).{0,30}(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成|调用|转换)"
+        r"|(我们|我)(将|会)继续(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成|调用|转换)"
+        r"|(现在|下面)(我将|我会)(执行|调用|运行|转换|删除)"
+    )
+    _EXPLICIT_REFUSAL_RE = re.compile(
+        r"(不支持|无法执行|不能执行|无法运行|不能运行|无权修改|禁止修改|不能修改|没有.{0,8}(终端|shell|命令行))"
     )
     _REFUSAL_RE = re.compile(
         r"(无法(直接)?访问|没有权限|权限不足|不能(访问|读取)|无法读取该(文件|路径)|系统目录(中)?，我)"
@@ -163,8 +167,66 @@ class GuardMixin:
         return updated, hint
 
     @staticmethod
+    def _extract_raw_tool_calls(content, known_names):
+        """容错恢复 Ollama/Qwen 等小模型吐出的残缺文本工具调用（如 `ronics\\n{"name":...}\\n</tool_call>`）。"""
+        text = content or ""
+        if "{" not in text or '"name"' not in text:
+            return []
+        has_tag = "</tool_call>" in text or "<tool_call>" in text
+        if not has_tag and not re.search(r'"arguments"\s*:', text):
+            return []
+
+        decoder = json.JSONDecoder()
+        recovered = []
+        spans = []
+        pos = 0
+        while pos < len(text):
+            brace = text.find("{", pos)
+            if brace < 0:
+                break
+            try:
+                obj, end = decoder.raw_decode(text, brace)
+            except json.JSONDecodeError:
+                pos = brace + 1
+                continue
+            if (
+                isinstance(obj, dict)
+                and isinstance(obj.get("name"), str)
+                and obj["name"] in known_names
+                and ("arguments" in obj)
+                and (isinstance(obj["arguments"], dict) or obj["arguments"] is None)
+            ):
+                recovered.append({
+                    "function": {
+                        "name": obj["name"],
+                        "arguments": obj["arguments"] or {},
+                    }
+                })
+                spans.append((brace, end))
+                pos = end
+            else:
+                pos = brace + 1
+
+        if not recovered:
+            return []
+        if not has_tag:
+            # 没有 <tool_call> 标签时，仅当文本主体几乎就是裸 JSON（无长段解释正文）才当作工具调用恢复
+            chunks = []
+            cur = 0
+            for s, e in spans:
+                chunks.append(text[cur:s])
+                cur = e
+            chunks.append(text[cur:])
+            leftover = re.sub(r"```(?:json)?|```|\s+", "", "".join(chunks))
+            if len(leftover) > 24:
+                return []
+        return recovered
+
+    @staticmethod
     def _looks_fabricated(content):
-        """检测模型是否在正文里伪造了工具结果 JSON。"""
+        """检测模型是否在正文里伪造了工具结果 JSON，或泄露了未解析的 <tool_call> 标签。"""
+        if "</tool_call>" in content or "<tool_call>" in content:
+            return True
         if "```json" not in content and "```" not in content:
             return False
         match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", content, re.S)
@@ -180,6 +242,8 @@ class GuardMixin:
 
     @classmethod
     def _looks_incomplete(cls, content):
+        if cls._EXPLICIT_REFUSAL_RE.search(content):
+            return False
         return bool(cls._INCOMPLETE_RE.search(content))
 
     @classmethod

@@ -75,6 +75,12 @@ class FastPathMixin:
         r"|(?:ダークモード|ライトモード)(?:を?切り替え(?:て)?(?:ください)?|切替)\s*[。！!]?)$",
         re.I,
     )
+    _FAST_VOLUME_GET_RE = re.compile(
+        r"^(?:(?:请|帮我)?(?:查看|看看|查一下|查询)?(?:当前|现在)?(?:系统)?音量(?:是多少|多大)?\s*[。！!？?]?"
+        r"|(?:please\s+)?(?:check|get|show|what(?:'s|\s+is))\s+(?:my\s+|the\s+)?(?:current\s+|system\s+)?volume\s*[.!?]?"
+        r"|(?:現在の?|今の?)?(?:システム)?音量(?:は(?:いくつ|どれくらい|何％|何%)?|を?(?:教えて|確認|表示)(?:して)?(?:ください)?)?\s*[。！!？?]?)$",
+        re.I,
+    )
     _FAST_BARE_URL_RE = re.compile(
         r"^(?:https?://\S+"
         r"|www\.[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:/\S*)?"
@@ -314,5 +320,13 @@ class FastPathMixin:
             if "error" in res:
                 return res["error"]
             return t("fast_dark_mode_on" if res.get("dark_mode") else "fast_dark_mode_off", lang)
+
+        if self._FAST_VOLUME_GET_RE.match(text):
+            res = self.execute_tool("mac_system_control", {"action": "get_volume"})
+            if "error" in res:
+                return res["error"]
+            vol = res.get("volume", 0)
+            key = "fast_volume_muted" if res.get("muted") else "fast_volume"
+            return t(key, lang, vol=vol)
 
         return None

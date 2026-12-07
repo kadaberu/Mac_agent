@@ -251,7 +251,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "convert_file",
-            "description": "原生文档/课件格式转换：将 PPT/PPTX/Word(docx/doc)/RTF/HTML/TXT 转为矢量 PDF，或 doc↔docx↔rtf↔html↔txt 互转（零 LibreOffice 依赖）。执行前会请求确认。",
+            "description": "原生文档/课件格式转换：将 PPT/PPTX/Word(docx/doc)/Markdown(md)/RTF/HTML/TXT 转为矢量 PDF，或 md/doc/docx/rtf/html/txt 互转（零 LibreOffice 依赖）。执行前会请求确认。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -601,7 +601,7 @@ TOOLS = [
                     "notes": {"type": "string", "description": "create 时的可选备注"},
                     "priority": {"type": "string", "description": "可选优先级：high / medium / low / none"},
                     "flagged": {"type": "boolean", "description": "create 时是否加旗标"},
-                    "query": {"type": "string", "description": "list 时的关键词筛选"},
+                    "query": {"type": "string", "description": "仅用于按标题/备注关键词筛选（查今天/本周等日期范围时请留空）"},
                     "due_before": {"type": "string", "description": "list 时筛选截止时间不晚于该时间的待办"},
                     "include_completed": {"type": "boolean", "description": "list 时是否包含已完成项（默认 false）"},
                     "reminder_id": {"type": "string", "description": "complete 时可选精确 id"},
@@ -628,7 +628,7 @@ TOOLS = [
                     "location": {"type": "string", "description": "create 时的可选地点"},
                     "notes": {"type": "string", "description": "create 时的可选备注"},
                     "all_day": {"type": "boolean", "description": "create 时是否为全天日程"},
-                    "query": {"type": "string", "description": "events 时的可选关键词过滤"},
+                    "query": {"type": "string", "description": "仅用于按日程标题/地点关键词过滤（查今天/明天等时间范围时请留空，用 start/days）"},
                 },
                 "required": ["action"],
             },

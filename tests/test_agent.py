@@ -2806,6 +2806,133 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertEqual(w_res["engine"], "instant_data")
         self.assertFalse(w_res.get("degraded", False))
 
+    def test_v111_round2_ux_hardening(self):
+        from agent.tools.instant_data import fetch_instant_answer
+        from agent.tools.macos_native import markdown_to_html
+
+        # 1) Recover malformed Ollama/Qwen `ronics\n{...}\n</tool_call>` into real tool calls
+        demo_txt = os.path.join(self.tmpdir, "demo.txt")
+        with open(demo_txt, "w", encoding="utf-8") as fh:
+            fh.write("secret-42\n")
+        malformed_reply = {
+            "message": {
+                "role": "assistant",
+                "content": 'ronics\n{"name": "read_file", "arguments": {"path": "demo.txt"}}\n</tool_call>',
+                "tool_calls": [],
+            }
+        }
+        final_reply = {"message": {"role": "assistant", "content": "The file says secret-42.", "tool_calls": []}}
+        with patch.object(self.a, "_chat", side_effect=[malformed_reply, final_reply]) as mock_chat:
+            ans = self.a.run_turn("read demo.txt")
+        self.assertEqual(mock_chat.call_count, 2)
+        self.assertIn("secret-42", ans)
+        # Normal prose containing JSON example must NOT be hijacked as a tool call
+        prose_example = 'Here is an example schema: {"name": "read_file", "arguments": {"path": "x"}} explained in detail for users.'
+        self.assertEqual(self.a._extract_raw_tool_calls(prose_example, {"read_file"}), [])
+        # Unparseable </tool_call> leak is caught by _looks_fabricated
+        self.assertTrue(self.a._looks_fabricated('broken {"name": "read_file" </tool_call>'))
+        # _looks_incomplete catches promised tool calls, but allows honest refusals
+        self.assertTrue(self.a._looks_incomplete("接下来，我会调用 convert_file 工具完成转换。"))
+        self.assertFalse(self.a._looks_incomplete("本助手不支持执行终端命令，无法执行 rm 命令。"))
+
+        # 2) pdf_tools(action='merge') auto-routes image inputs to images_to_pdf + native md->html/pdf
+        img1 = os.path.join(self.tmpdir, "p1.png")
+        img2 = os.path.join(self.tmpdir, "p2.png")
+        with open(img1, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+        with open(img2, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch("agent.tools.documents.native_images_to_pdf", return_value={"ok": True, "pages": 2}) as mock_i2p:
+            m_res = self.a.execute_tool("pdf_tools", {"action": "merge", "files": ["p1.png", "p2.png"], "dst": "album.pdf"})
+        self.assertTrue(m_res["ok"])
+        self.assertEqual(m_res["pages"], 2)
+        mock_i2p.assert_called_once()
+        # Mixed PDF + image returns helpful error pointing to images_to_pdf
+        fake_pdf = os.path.join(self.tmpdir, "a.pdf")
+        with open(fake_pdf, "wb") as fh:
+            fh.write(b"%PDF-1.4\n")
+        mix_res = self.a.execute_tool("pdf_tools", {"action": "merge", "files": ["a.pdf", "p1.png"], "dst": "mix.pdf"})
+        self.assertIn("images_to_pdf", mix_res["error"])
+
+        md_html = markdown_to_html("# Title\n\n- **Bold** `code`\n- <script>x</script>\n", title="Notes")
+        self.assertIn("<h1>Title</h1>", md_html)
+        self.assertIn("<strong>Bold</strong>", md_html)
+        self.assertIn("<code>code</code>", md_html)
+        self.assertNotIn("<script>", md_html)
+
+        md_src = os.path.join(self.tmpdir, "notes.md")
+        with open(md_src, "w", encoding="utf-8") as fh:
+            fh.write("# Hello\n\n- One\n")
+        with patch.object(self.a, "_ask", return_value=True):
+            c_html = self.a.execute_tool("convert_file", {"src": "notes.md", "dst": "notes.html"})
+        self.assertTrue(c_html["ok"])
+        self.assertEqual(c_html["engine"], "native_markdown")
+        self.assertTrue(os.path.isfile(os.path.join(self.tmpdir, "notes.html")))
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch("agent.tools.documents.native_convert_to_pdf", return_value={"ok": True, "engine": "macos_native", "pages": 1}) as mock_mdpdf:
+            c_pdf = self.a.execute_tool("convert_file", {"src": "notes.md", "dst": "notes.pdf"})
+        self.assertTrue(c_pdf["ok"])
+        mock_mdpdf.assert_called_once()
+
+        # 3) Pure time-word query ignored in apple_reminders & apple_calendar (real keywords kept)
+        with patch.object(self.a, "_run_jxa", return_value=({"ok": True, "count": 1, "reminders": [{"title": "Buy milk"}]}, "")) as mock_rem:
+            self.a.execute_tool("apple_reminders", {"action": "list", "query": "今天"})
+            self.assertEqual(mock_rem.call_args.kwargs["payload"]["query"], "")
+            self.a.execute_tool("apple_reminders", {"action": "list", "query": "护照"})
+            self.assertEqual(mock_rem.call_args.kwargs["payload"]["query"], "护照")
+
+        sample_ev = {"uid": "e1", "title": "Standup", "calendar": "Work", "start": "2026-12-07 10:00", "end": "2026-12-07 10:30"}
+        with patch.object(self.a, "_run_jxa", return_value=({"ok": True, "events": [sample_ev]}, "")):
+            cal_today = self.a.execute_tool("apple_calendar", {"action": "events", "start": "2026-12-07", "days": 1, "query": "today"})
+            cal_miss = self.a.execute_tool("apple_calendar", {"action": "events", "start": "2026-12-07", "days": 1, "query": "Dentist"})
+        self.assertEqual(cal_today["count"], 1)
+        self.assertEqual(cal_miss["count"], 0)
+
+        # 4) Honest security refusal on system path write does not trigger read-refusal retry loop
+        w_sys = self.a.execute_tool("write_file", {"path": "/etc/hosts", "content": ""})
+        self.assertIn("路径不可修改", w_sys["error"])
+        self.assertIn("sudo", w_sys["error"])
+        honest_refusal = {"message": {"role": "assistant", "content": "权限不足，禁止修改系统目录 /etc/hosts。", "tool_calls": []}}
+        with patch.object(self.a, "_chat", return_value=honest_refusal) as mock_chat:
+            r_ref = self.a.run_turn("把 /etc/hosts 清空")
+        self.assertEqual(mock_chat.call_count, 1)
+        self.assertIn("/etc/hosts", r_ref)
+
+        # 5) Japanese instant_data emits pure Japanese without Chinese phrasing + cityless JA weather
+        def fake_ja_fetch(url, **kw):
+            if "gold-api.com/price/XAU" in url:
+                return json.dumps({"price": 3110.34768})
+            if "open.er-api.com/v6/latest/USD" in url:
+                return json.dumps({"rates": {"JPY": 152.5, "CNY": 7.25}})
+            if "wttr.in/" in url:
+                return json.dumps({
+                    "current_condition": [{"temp_C": "18", "FeelsLikeC": "17", "humidity": "70", "windspeedKmph": "12", "lang_ja": [{"value": "曇り"}]}],
+                    "weather": [{"mintempC": "12", "maxtempC": "20"}],
+                })
+            return None
+
+        ja_combo = fetch_instant_answer("今のニューヨークの時刻と天気、あと金価格は？", fake_ja_fetch)
+        self.assertIn("現在時刻（ニューヨーク", ja_combo)
+        self.assertIn("リアルタイム天気", ja_combo)
+        self.assertIn("リアルタイム貴金属価格", ja_combo)
+        self.assertIn("円/g", ja_combo)
+        for zh_leak in ("实时", "约合", "元/克", "来源"):
+            self.assertNotIn(zh_leak, ja_combo)
+
+        with patch.object(self.a, "_run_search_engines", return_value=("bing", [{"title": "W", "url": "https://w.example", "snippet": "..."}])):
+            ja_cityless = self.a.execute_tool("search_web", {"query": "今日の天気は？"})
+        self.assertTrue(ja_cityless.get("instant_answer", "").startswith("天気確認："))
+        self.assertEqual(ja_cityless["results"], [])
+
+        # 6) Trilingual zero-LLM volume fast-path (read-only only; set-volume must not hijack)
+        with patch.object(self.a, "_chat", side_effect=AssertionError("LLM should not be called")), \
+             patch.object(self.a, "_run_mac_jxa", return_value=({"ok": True, "volume": 56, "muted": True}, "")):
+            self.assertEqual(self.a.run_turn("当前音量是多少"), "当前音量：56%（已静音）。")
+            self.assertEqual(self.a.run_turn("what's my current volume"), "Current volume: 56% (muted).")
+            self.assertEqual(self.a.run_turn("今の音量は？"), "現在の音量: 56%（ミュート中）。")
+        self.assertIsNone(self.a._try_fast_path("把音量调到 50"))
+
 
 if __name__ == "__main__":
     unittest.main()

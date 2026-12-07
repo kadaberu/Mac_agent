@@ -637,7 +637,7 @@ class WebSearchMixin(HttpClientMixin):
         else:
             engine_used, results = self._run_search_engines(site, effective_query, query, effective_freshness)
 
-        is_clarification_hint = bool(instant_answer and instant_answer.startswith("实时天气提示："))
+        is_clarification_hint = bool(instant_answer and instant_answer.startswith(("实时天气提示：", "天気確認：")))
         if is_clarification_hint:
             # 用户未指定城市时不要塞一堆天气网站主页干扰模型，直接让模型简洁追问城市
             results = []

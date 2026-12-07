@@ -7,6 +7,7 @@ and locale-dependent date parsing bugs while keeping zero third-party dependenci
 
 import datetime as _dt
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +32,22 @@ _PRIORITY_MAP = {
     "medium": 5, "mid": 5, "normal": 5, "中": 5,
     "low": 9, "低": 9,
 }
+
+# 小模型查“今天有哪些提醒/日程”时常把“今天/today”误传成标题过滤 query，此处统一忽略纯时间/泛指词
+_PURE_TIME_QUERY_RE = re.compile(
+    r"^(?:今天|今日|明天|明日|后天|昨天|昨日|本周|这周|下周|本月|近期|最近(?:\d+天)?|"
+    r"全部|所有|全部日程|所有日程|全部提醒|所有提醒|"
+    r"きょう|あした|あさって|きのう|今週|来週|今月|すべて|全部|"
+    r"today|tomorrow|yesterday|this\s+week|next\s+week|this\s+month|upcoming|recent|all)$",
+    re.I,
+)
+
+
+def _sanitize_title_query(raw):
+    q = (raw or "").strip()
+    if not q or _PURE_TIME_QUERY_RE.match(q):
+        return ""
+    return q
 
 _JXA_FINDER_SELECTION = r"""
 ObjC.import("Foundation");
@@ -849,7 +866,7 @@ class AppleProductivityMixin:
             payload = {
                 "action": "list",
                 "list_name": (args.get("list_name") or "").strip(),
-                "query": (args.get("query") or "").strip(),
+                "query": _sanitize_title_query(args.get("query")),
                 "include_completed": bool(args.get("include_completed")),
                 "due_before_parts": due_before_parts,
                 "limit": int(args.get("limit") or 30),
@@ -1012,7 +1029,7 @@ class AppleProductivityMixin:
             if err:
                 return {"error": err}
 
-            query = (args.get("query") or "").strip().casefold()
+            query = _sanitize_title_query(args.get("query")).casefold()
             expanded = []
             seen_inst = set()
             for raw_ev in (data.get("events") or []):
@@ -1151,7 +1168,7 @@ class AppleProductivityMixin:
             names, err = self._list_shortcuts_raw(folder=folder)
             if err:
                 return {"error": err}
-            query = (args.get("query") or "").strip().casefold()
+            query = _sanitize_title_query(args.get("query")).casefold()
             if query:
                 names = [n for n in names if query in n.casefold()]
             return {"ok": True, "count": len(names), "shortcuts": names}

@@ -74,6 +74,8 @@ CONVERT_EXTS = {
     "rtf": "rtf:Rich Text Format",
     "html": "html:HTML",
     "txt": "txt:Text",
+    "md": "md:Markdown",
+    "markdown": "md:Markdown",
 }
 
 IMAGE_EXTS = {"png", "jpg", "jpeg", "heic", "tiff", "tif", "bmp", "webp", "gif"}

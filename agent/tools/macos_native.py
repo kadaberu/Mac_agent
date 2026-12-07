@@ -596,6 +596,133 @@ def run_quicklook_preview(src_path, out_dir, timeout=90):
     raise RuntimeError("QuickLook 未生成 Preview.html（可能不支持该文件格式）")
 
 
+def markdown_to_html(md_text, title=""):
+    """Zero-dependency Markdown -> styled HTML renderer for native WebKit PDF / HTML conversion."""
+    def _inline(seg):
+        code_slots = []
+
+        def _stash_code(m):
+            code_slots.append(f"<code>{_html.escape(m.group(1))}</code>")
+            return f"\x00CODE{len(code_slots) - 1}\x00"
+
+        s = re.sub(r"`([^`\n]+)`", _stash_code, seg)
+        s = _html.escape(s)
+        s = re.sub(r"\*\*([^\n*]+?)\*\*", r"<strong>\1</strong>", s)
+        s = re.sub(r"__([^\n_]+?)__", r"<strong>\1</strong>", s)
+        s = re.sub(r"(?<!\*)\*([^\n*]+?)\*(?!\*)", r"<em>\1</em>", s)
+        s = re.sub(
+            r"\[([^\]]+)\]\((https?://[^)\s]+|mailto:[^)\s]+)\)",
+            r'<a href="\2">\1</a>',
+            s,
+        )
+        for idx, code_html in enumerate(code_slots):
+            s = s.replace(f"\x00CODE{idx}\x00", code_html)
+        return s
+
+    lines = (md_text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    out = []
+    in_code = False
+    code_buf = []
+    list_tag = None
+    para_buf = []
+
+    def _flush_para():
+        if para_buf:
+            out.append("<p>" + "<br>\n".join(_inline(p) for p in para_buf) + "</p>")
+            para_buf.clear()
+
+    def _close_list():
+        nonlocal list_tag
+        if list_tag:
+            out.append(f"</{list_tag}>")
+            list_tag = None
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            _flush_para()
+            _close_list()
+            if not in_code:
+                in_code = True
+                code_buf = []
+            else:
+                out.append("<pre><code>" + _html.escape("\n".join(code_buf)) + "</code></pre>")
+                in_code = False
+                code_buf = []
+            continue
+        if in_code:
+            code_buf.append(line)
+            continue
+        if not stripped:
+            _flush_para()
+            _close_list()
+            continue
+        m_h = re.match(r"^(#{1,6})\s+(.+)$", stripped)
+        if m_h:
+            _flush_para()
+            _close_list()
+            lvl = len(m_h.group(1))
+            out.append(f"<h{lvl}>{_inline(m_h.group(2).strip())}</h{lvl}>")
+            continue
+        if re.match(r"^(?:---+|\*\*\*+|___+)$", stripped):
+            _flush_para()
+            _close_list()
+            out.append("<hr>")
+            continue
+        m_q = re.match(r"^>\s?(.*)$", stripped)
+        if m_q:
+            _flush_para()
+            _close_list()
+            out.append(f"<blockquote>{_inline(m_q.group(1))}</blockquote>")
+            continue
+        m_ul = re.match(r"^[-*+]\s+(.+)$", stripped)
+        if m_ul:
+            _flush_para()
+            if list_tag != "ul":
+                _close_list()
+                list_tag = "ul"
+                out.append("<ul>")
+            out.append(f"<li>{_inline(m_ul.group(1))}</li>")
+            continue
+        m_ol = re.match(r"^\d+\.\s+(.+)$", stripped)
+        if m_ol:
+            _flush_para()
+            if list_tag != "ol":
+                _close_list()
+                list_tag = "ol"
+                out.append("<ol>")
+            out.append(f"<li>{_inline(m_ol.group(1))}</li>")
+            continue
+        _close_list()
+        para_buf.append(stripped)
+
+    if in_code and code_buf:
+        out.append("<pre><code>" + _html.escape("\n".join(code_buf)) + "</code></pre>")
+    _flush_para()
+    _close_list()
+
+    safe_title = _html.escape(title or "Document")
+    body = "\n".join(out)
+    return (
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\">"
+        f"<title>{safe_title}</title>"
+        "<style>"
+        "body{max-width:760px;margin:36px auto;padding:0 24px;"
+        "font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans','Helvetica Neue',sans-serif;"
+        "font-size:15px;line-height:1.68;color:#1f2328;}"
+        "h1,h2,h3{margin-top:1.4em;margin-bottom:0.5em;line-height:1.3;}"
+        "h1{border-bottom:1px solid #d0d7de;padding-bottom:0.25em;}"
+        "pre{background:#f6f8fa;padding:12px 14px;border-radius:6px;overflow-x:auto;}"
+        "code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.92em;background:#f6f8fa;padding:1px 4px;border-radius:4px;}"
+        "pre code{background:none;padding:0;}"
+        "blockquote{margin:1em 0;padding:0 1em;color:#57606a;border-left:3px solid #d0d7de;}"
+        "hr{border:none;border-top:1px solid #d0d7de;margin:1.5em 0;}"
+        "ul,ol{padding-left:1.6em;}"
+        "</style></head><body>\n"
+        f"{body}\n</body></html>\n"
+    )
+
+
 def native_convert_to_pdf(src_path, dst_path, timeout=240):
     """零 LibreOffice 依赖：用 macOS 原生 QuickLook / textutil + WebKit/PDFKit 将文档或 PPT 转为 PDF。"""
     ext = os.path.splitext(src_path)[1].lstrip(".").lower()
@@ -614,6 +741,13 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
         elif ext == "html":
             mode = "doc"
             html_input = src_path
+        elif ext in ("md", "markdown"):
+            with open(src_path, "r", encoding="utf-8", errors="replace") as fh:
+                md_text = fh.read()
+            html_input = os.path.join(workdir, "doc.html")
+            with open(html_input, "w", encoding="utf-8") as fh:
+                fh.write(markdown_to_html(md_text, title=os.path.splitext(os.path.basename(src_path))[0]))
+            mode = "doc"
         elif ext in ("docx", "doc", "rtf", "txt"):
             textutil = shutil.which("textutil")
             if not textutil:
