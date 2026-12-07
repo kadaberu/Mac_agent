@@ -43,8 +43,9 @@ Mac_agent/
 │   ├── __main__.py          # Allows `python3 -m agent`
 │   ├── config.py            # Environment variables, limits, aliases, surgical intent regexes
 │   ├── i18n.py              # Trilingual (EN / ZH / JA) detection & UI message catalog
+│   ├── profiles.py          # Multi-provider profile store & macOS Keychain API key vault
 │   ├── schemas.py           # 41 function-calling tool schemas (incl. dynamic load_tools)
-│   ├── ollama_client.py     # Streaming Ollama HTTP client, keep_alive, auto-launcher
+│   ├── ollama_client.py     # Multi-backend client (Ollama, OpenAI-compatible, Anthropic Claude)
 │   ├── paths.py             # Path sandbox resolver, loose filename matching, confirmation, audit log
 │   ├── guards.py            # Chat/tool routing, anti-hallucination guards, pair-safe trimming
 │   ├── core.py              # Agent state machine, trilingual fast-path dispatch, run_turn loop, REPL
@@ -59,7 +60,7 @@ Mac_agent/
 │       ├── web_search.py    # Brave/Bing/DDG search, anti-poison filter, instant answers, JS fetch, download_file
 │       └── video.py         # YouTube & Bilibili video search, creator lookup, media metadata
 ├── tests/
-│   └── test_agent.py        # 48 stdlib unittest regression tests
+│   └── test_agent.py        # 50 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
 ├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper
@@ -97,16 +98,27 @@ cd Mac_agent
 
 ## Quick Start
 
-Start an interactive REPL session (with persistent command history and built-in slash commands `/clear`, `/model`, `/root`, `/lang`, `/memory`, `/undo`, `/help`):
+Start an interactive REPL session (with persistent command history and built-in slash commands `/use`, `/profile`, `/model`, `/root`, `/lang`, `/clear`, `/memory`, `/undo`, `/help`):
 
 ```zsh
 agent
+```
+
+Switch seamlessly between local Ollama and any mainstream API (Claude, DeepSeek, OpenAI, Gemini, OpenRouter, Qwen, Groq, LM Studio, llama.cpp) — API keys are stored securely in **macOS Keychain**:
+
+```zsh
+# Inside the REPL
+/profile add deepseek    # prompts once, saves key to macOS Keychain
+/profile add claude      # native Anthropic Messages API
+/use ollama              # instant switch back to offline local model
+/use claude              # instant switch to Claude
 ```
 
 Run a one-shot command:
 
 ```zsh
 agent --root ~/Projects "move all .md files in docs to archive/"
+agent --profile deepseek "summarize README.md"
 ```
 
 Replies, fast-path commands, folder aliases, Apple Vision OCR, and interactive prompts automatically adapt to **English, Chinese, and Japanese** (`auto` by default, or switch manually via `/lang en|zh|ja` or `--lang`).
@@ -159,8 +171,13 @@ Configure via `MAC_AGENT_*` environment variables (legacy `QWEN_AGENT_*` names r
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `MAC_AGENT_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Ollama model name (e.g., `qwen2.5:14b-instruct-q4_K_M`) |
+| `MAC_AGENT_PROFILE` | `ollama` | Active saved profile or preset (`ollama`, `claude`, `deepseek`, `openai`, `gemini`, `openrouter`, `lmstudio`, ...) |
+| `MAC_AGENT_BACKEND` | auto | Backend protocol override (`ollama`, `openai`, `anthropic`) |
+| `MAC_AGENT_BASE_URL` | auto | API base URL override |
+| `MAC_AGENT_API_KEY` | macOS Keychain | Optional API key override (otherwise read from macOS Keychain or provider env var) |
+| `MAC_AGENT_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Model name override |
 | `MAC_AGENT_LANG` | `auto` | Interface & reply language (`auto`, `en`, `zh`, `ja`) |
+| `MAC_AGENT_PROFILES` | `~/.local-file-agent/profiles.json` | Saved provider profiles (metadata only; keys live in Keychain) |
 | `MAC_AGENT_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server address |
 | `MAC_AGENT_KEEP_ALIVE` | `15m` | How long Ollama keeps the model warm in memory |
 | `MAC_AGENT_PROXY` | auto-detected | Optional HTTP proxy (auto-probes local ports `7890/7897/7891/1080/8888/10809` in parallel) |

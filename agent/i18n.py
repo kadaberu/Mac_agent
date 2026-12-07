@@ -54,19 +54,22 @@ def lang_system_hint(lang):
 _MESSAGES = {
     "en": {
         "banner_title": "Local AI assistant (mac-agent)",
+        "banner_profile": "Profile: {profile} ({backend})",
         "banner_model": "Model: {model}",
         "banner_root": "Working dir: {root}",
         "banner_lang": "Language: {lang}",
         "banner_hint": "Type /help for commands, exit / quit or Ctrl-D to leave\n",
         "help": (
             "Built-in commands:\n"
-            "  /clear              Reset conversation context\n"
-            "  /model [name]       Show or switch local Ollama model\n"
-            "  /root [dir]         Show or change working directory\n"
+            "  /use <name>           Switch active model profile (ollama / claude / deepseek / openai / gemini / ...)\n"
+            "  /profile [add|rm]     List, add (saves key to macOS Keychain), or remove API profiles\n"
+            "  /model [name]         Show or switch model on the active backend\n"
+            "  /root [dir]           Show or change working directory\n"
             "  /lang [auto|en|zh|ja] Show or switch interface/reply language\n"
-            "  /memory             Show saved long-term memories\n"
-            "  /undo               Undo last file move, delete, or batch rename\n"
-            "  /help               Show this help"
+            "  /clear                Reset conversation context\n"
+            "  /memory               Show saved long-term memories\n"
+            "  /undo                 Undo last file move, delete, or batch rename\n"
+            "  /help                 Show this help"
         ),
         "context_cleared": "Context cleared.",
         "model_current": "Current model: {model}",
@@ -101,19 +104,22 @@ _MESSAGES = {
     },
     "zh": {
         "banner_title": "本地 AI 助手 (mac-agent)",
+        "banner_profile": "配置：{profile}（{backend}）",
         "banner_model": "模型：{model}",
         "banner_root": "工作目录：{root}",
         "banner_lang": "语言：{lang}",
         "banner_hint": "输入 /help 查看内置命令，输入 exit / quit / 退出 或 Ctrl-D 离开\n",
         "help": (
             "内置命令：\n"
-            "  /clear              清空当前会话上下文\n"
-            "  /model [name]       查看或切换本地 Ollama 模型\n"
-            "  /root [dir]         查看或切换工作目录\n"
+            "  /use <名称>           一键切换模型配置（ollama / claude / deepseek / openai / gemini / ...）\n"
+            "  /profile [add|rm]     查看、添加（Key 加密存 macOS 钥匙串）或删除 API 配置\n"
+            "  /model [name]         查看或切换当前后端的模型名称\n"
+            "  /root [dir]           查看或切换工作目录\n"
             "  /lang [auto|en|zh|ja] 查看或切换界面/回复语言\n"
-            "  /memory             查看长期记忆\n"
-            "  /undo               撤销最近一次移动、删除或批量重命名\n"
-            "  /help               显示本帮助"
+            "  /clear                清空当前会话上下文\n"
+            "  /memory               查看长期记忆\n"
+            "  /undo                 撤销最近一次移动、删除或批量重命名\n"
+            "  /help                 显示本帮助"
         ),
         "context_cleared": "会话上下文已清空。",
         "model_current": "当前模型：{model}",
@@ -148,19 +154,22 @@ _MESSAGES = {
     },
     "ja": {
         "banner_title": "ローカル AI アシスタント (mac-agent)",
+        "banner_profile": "プロファイル: {profile} ({backend})",
         "banner_model": "モデル: {model}",
         "banner_root": "作業ディレクトリ: {root}",
         "banner_lang": "言語: {lang}",
         "banner_hint": "/help でコマンド一覧、exit / quit / 終了 または Ctrl-D で終了\n",
         "help": (
             "組み込みコマンド:\n"
-            "  /clear              会話コンテキストをリセット\n"
-            "  /model [name]       ローカル Ollama モデルの表示・切替\n"
-            "  /root [dir]         作業ディレクトリの表示・変更\n"
+            "  /use <name>           プロファイルを即時切替（ollama / claude / deepseek / openai / gemini 等）\n"
+            "  /profile [add|rm]     API プロファイルの一覧・追加（macOS キーチェーン保存）・削除\n"
+            "  /model [name]         現在のバックエンドのモデル表示・切替\n"
+            "  /root [dir]           作業ディレクトリの表示・変更\n"
             "  /lang [auto|en|zh|ja] 表示・応答言語の切替（自動/英/中/日）\n"
-            "  /memory             保存済みの長期メモリを表示\n"
-            "  /undo               直前の移動・削除・一括リネームを元に戻す\n"
-            "  /help               このヘルプを表示"
+            "  /clear                会話コンテキストをリセット\n"
+            "  /memory               保存済みの長期メモリを表示\n"
+            "  /undo                 直前の移動・削除・一括リネームを元に戻す\n"
+            "  /help                 このヘルプを表示"
         ),
         "context_cleared": "会話コンテキストをリセットしました。",
         "model_current": "現在のモデル: {model}",

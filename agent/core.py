@@ -2,6 +2,7 @@
 
 import argparse
 import datetime as _dt
+import getpass
 import json
 import os
 import re
@@ -16,12 +17,18 @@ from .config import (
     APP_ALIASES,
     COMMON_SITES,
     CORE_TOOL_NAMES,
+    DEFAULT_API_KEY,
+    DEFAULT_BACKEND,
+    DEFAULT_BASE_URL,
     DEFAULT_LANG,
     DEFAULT_MODEL,
+    DEFAULT_PROFILE,
     EVIDENCE_TOOLS,
     HISTORY_FILE,
     MAX_TOOL_RESULT_CHARS,
     MAX_TOOL_ROUNDS,
+    OLLAMA_URL,
+    PROFILES_FILE,
     SITE_NAMES,
     TOOL_GROUPS,
     TRASH_DEFAULT,
@@ -31,6 +38,17 @@ from .guards import GuardMixin
 from .i18n import detect_lang, lang_system_hint, normalize_lang, t
 from .ollama_client import OllamaMixin
 from .paths import PathMixin
+from .profiles import (
+    PROVIDER_PRESETS,
+    SUPPORTED_BACKENDS,
+    infer_backend_from_url,
+    load_profiles,
+    remove_profile,
+    resolve_api_key,
+    sanitize_profile_name,
+    set_active_profile,
+    upsert_profile,
+)
 from .schemas import TOOLS
 from .tools import ToolDispatcherMixin
 
@@ -102,11 +120,30 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         "document", "pdf", "slide", "slides", "page", "pages", "video", "videos", "channel",
     })
 
-    def __init__(self, root, model=DEFAULT_MODEL, trash_dir=None, lang=DEFAULT_LANG):
+    def __init__(
+        self,
+        root,
+        model=None,
+        trash_dir=None,
+        lang=DEFAULT_LANG,
+        profile=None,
+        backend=None,
+        base_url=None,
+        api_key=None,
+        profiles_file=None,
+    ):
         self.root = os.path.realpath(os.path.expanduser(root))
         if not os.path.isdir(self.root):
             raise SystemExit(f"Invalid root directory: {root}")
-        self.model = model
+        self.profiles_file = profiles_file or PROFILES_FILE
+        self._explicit_api_key = (api_key or "").strip()
+        self._init_provider(
+            profile=profile,
+            backend=backend,
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+        )
         self.lang_pref = normalize_lang(lang, "auto")
         self.active_lang = self.lang_pref if self.lang_pref != "auto" else "en"
         self.trash_dir = os.path.realpath(os.path.expanduser(trash_dir or TRASH_DEFAULT))
@@ -117,12 +154,66 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         self.messages = [{"role": "system", "content": self._system_prompt()}]
         self._failed_lookups = set()
 
+    def _init_provider(self, profile=None, backend=None, base_url=None, model=None, api_key=None):
+        store = load_profiles(self.profiles_file)
+        req_profile = sanitize_profile_name(profile or DEFAULT_PROFILE or "")
+        if req_profile and req_profile in store["profiles"]:
+            pname = req_profile
+            entry = dict(store["profiles"][pname])
+        elif req_profile and req_profile in PROVIDER_PRESETS:
+            pname = req_profile
+            preset = PROVIDER_PRESETS[pname]
+            entry = {
+                "backend": preset["backend"],
+                "base_url": preset["base_url"],
+                "model": preset["model"],
+                "env_key": preset.get("env_key", ""),
+            }
+        else:
+            pname = store.get("active") or "ollama"
+            entry = dict(store["profiles"].get(pname) or PROVIDER_PRESETS["ollama"])
+
+        eff_url = (base_url or DEFAULT_BASE_URL or entry.get("base_url") or OLLAMA_URL).strip().rstrip("/")
+        eff_backend = (backend or DEFAULT_BACKEND or "").strip().lower()
+        if not eff_backend:
+            if (base_url or DEFAULT_BASE_URL) and eff_url != entry.get("base_url"):
+                eff_backend = infer_backend_from_url(eff_url)
+            else:
+                eff_backend = entry.get("backend") or "ollama"
+        eff_model = (model or entry.get("model") or DEFAULT_MODEL).strip()
+        key_val, key_src = resolve_api_key(
+            pname,
+            entry=entry,
+            explicit_key=(api_key or "").strip(),
+            env_override=DEFAULT_API_KEY,
+        )
+        self.profile_name = pname
+        self.backend = eff_backend
+        self.base_url = eff_url
+        self.model = eff_model
+        self.api_key = key_val
+        self.api_key_source = key_src
+
+    def _apply_profile_entry(self, pname, entry):
+        self.profile_name = pname
+        self.backend = entry.get("backend") or "ollama"
+        self.base_url = (entry.get("base_url") or OLLAMA_URL).rstrip("/")
+        self.model = entry.get("model") or DEFAULT_MODEL
+        self.api_key, self.api_key_source = resolve_api_key(
+            pname,
+            entry=entry,
+            explicit_key="",
+            env_override=DEFAULT_API_KEY,
+        )
+        if self.messages and self.messages[0].get("role") == "system":
+            self.messages[0]["content"] = self._system_prompt()
+
     def _system_prompt(self):
         """精简高密度 System Prompt（压缩 ~60% token，加速 7B 模型首字推理并降低幻觉）。"""
         now = _dt.datetime.now().strftime("%Y-%m-%d %H:%M（%A）")
         prompt = (
-            "你是运行在用户 Mac 上的本地 AI 助手（基于本地 qwen 模型），具备文件管理、文档处理、应用控制和联网检索能力。\n"
-            f"工作目录：{self.root} | 当前时间：{now}\n"
+            "你是运行在用户 Mac 上的本地 AI 助手，具备文件管理、文档处理、应用控制和联网检索能力。\n"
+            f"当前后端：{self.profile_name} ({self.backend} / {self.model}) | 工作目录：{self.root} | 当前时间：{now}\n"
             "核心规则：\n"
             "1. 闲聊/写作/翻译直接回复，不调工具；涉及文件/脚本/网站/应用操作必须真实调用工具，严禁编造 JSON、图片链接或未执行的“已完成/已打开”。\n"
             "2. 路径：桌面/下载/文档/图片/影片 与 デスクトップ/ダウンロード/書類/ピクチャ/ムービー 自动对应 ~/Desktop 等；全盘可读（含 /etc 等系统目录，不可拒读）；修改/删除仅限 root 和主目录（删除进废纸篓，写操作会自动弹窗确认）。\n"
@@ -551,9 +642,10 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                 self._trim()
                 return content
 
-            self.messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+            call_ids = []
+            normalized_calls = []
             parsed = []
-            for call in tool_calls:
+            for idx, call in enumerate(tool_calls):
                 fn = call.get("function", {})
                 name = fn.get("name", "")
                 args = fn.get("arguments", {})
@@ -567,11 +659,16 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                 # 若用户明确要求打开，且模型调用 search_text 未显式传 open_first，则自动透传
                 if name == "search_text" and want_open and "open_first" not in args:
                     args["open_first"] = True
+                cid = call.get("id") or f"call_{_round + 1}_{idx + 1}"
+                call_ids.append(cid)
+                normalized_calls.append({"id": cid, "function": {"name": name, "arguments": args}})
                 print(f"[tool] {name} {json.dumps(args, ensure_ascii=False)[:120]}", file=sys.stderr)
                 parsed.append((name, args))
 
+            self.messages.append({"role": "assistant", "content": content, "tool_calls": normalized_calls})
+
             missing_local_target = None
-            for (name, args), result in zip(parsed, self._execute_tools(parsed)):
+            for cid, (name, args), result in zip(call_ids, parsed, self._execute_tools(parsed)):
                 ok_evidence = (
                     result.get("ok")
                     or (name == "fetch_web" and "content" in result)
@@ -595,7 +692,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
                 result_text = json.dumps(result, ensure_ascii=False)
                 if len(result_text) > MAX_TOOL_RESULT_CHARS:
                     result_text = result_text[:MAX_TOOL_RESULT_CHARS] + " (truncated)"
-                self.messages.append({"role": "tool", "content": result_text})
+                self.messages.append({"role": "tool", "tool_call_id": cid, "name": name, "content": result_text})
             last_calls = parsed
 
             # 若用户查脚本/文件但 read_file 报错不存在且尚未联网搜索 → 自动联网检索（需要时打开首条）
@@ -658,17 +755,42 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
             self._failed_lookups.clear()
             return t("context_cleared", lang)
 
+        if cmd == "/use":
+            if not arg:
+                return f"Usage: /use <profile> (presets: {', '.join(PROVIDER_PRESETS)})"
+            ok, entry = set_active_profile(arg, path=self.profiles_file)
+            if not ok:
+                return f"Profile not found: {arg}. Run /profile to view saved profiles or presets."
+            pname = sanitize_profile_name(arg)
+            self._apply_profile_entry(pname, entry)
+            key_info = f", key: {self.api_key_source}" if self.backend != "ollama" else ""
+            return f"Switched profile to `{self.profile_name}` ({self.backend} / {self.model}{key_info})"
+
+        if cmd in ("/profile", "/provider", "/profiles"):
+            return self._handle_profile_command(arg)
+
         if cmd == "/model":
             models = self._list_models()
             if not arg:
                 lines = [t("model_current", lang, model=self.model)]
                 if models:
-                    lines.append(t("model_avail", lang, models=", ".join(models)))
+                    lines.append(t("model_avail", lang, models=", ".join(models[:20])))
                 return "\n".join(lines)
-            if models is not None and arg not in models and not any(m.startswith(arg + ":") for m in models):
+            if self.backend == "ollama" and models is not None and arg not in models and not any(m.startswith(arg + ":") for m in models):
                 avail = ", ".join(models) if models else "(none)"
                 return t("model_not_found", lang, arg=arg, avail=avail)
             self.model = arg
+            store = load_profiles(self.profiles_file)
+            if self.profile_name in store["profiles"]:
+                entry = store["profiles"][self.profile_name]
+                upsert_profile(
+                    self.profile_name,
+                    entry["backend"],
+                    entry["base_url"],
+                    self.model,
+                    env_key=entry.get("env_key", ""),
+                    path=self.profiles_file,
+                )
             return t("model_switched", lang, model=self.model)
 
         if cmd == "/root":
@@ -704,6 +826,93 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
 
         return t("unknown_cmd", lang, cmd=cmd)
 
+    def _handle_profile_command(self, arg):
+        """管理多套模型配置（/profile list|add|use|remove），API Key 加密存 macOS 钥匙串。"""
+        tokens = arg.split() if arg else []
+        sub = tokens[0].lower() if tokens else "list"
+
+        if sub in ("list", "ls"):
+            store = load_profiles(self.profiles_file)
+            lines = ["Saved profiles (* active):"]
+            for name, entry in store["profiles"].items():
+                mark = "*" if name == self.profile_name else " "
+                _, src = resolve_api_key(name, entry=entry, env_override=DEFAULT_API_KEY)
+                key_label = "local" if entry["backend"] == "ollama" or "127.0.0.1" in entry["base_url"] or "localhost" in entry["base_url"] else src
+                lines.append(f"  {mark} {name:12s} [{entry['backend']:9s}] {entry['model']} ({entry['base_url']}, key: {key_label})")
+            lines.append("Presets: " + ", ".join(PROVIDER_PRESETS))
+            lines.append("Usage: /profile add <name> | /use <name> | /profile rm <name>")
+            return "\n".join(lines)
+
+        if sub == "use":
+            if len(tokens) < 2:
+                return "Usage: /use <name>"
+            return self._handle_slash_command(f"/use {tokens[1]}")
+
+        if sub in ("remove", "rm", "delete", "del"):
+            if len(tokens) < 2:
+                return "Usage: /profile rm <name>"
+            target = sanitize_profile_name(tokens[1])
+            ok, err = remove_profile(target, path=self.profiles_file)
+            if not ok:
+                return err
+            if self.profile_name == target:
+                store = load_profiles(self.profiles_file)
+                self._apply_profile_entry("ollama", store["profiles"]["ollama"])
+            return f"Removed profile `{target}` (and cleared its Keychain entry)."
+
+        if sub == "add":
+            if len(tokens) < 2:
+                return f"Usage: /profile add <name> (presets: {', '.join(PROVIDER_PRESETS)})"
+            raw_name = tokens[1]
+            pname = sanitize_profile_name(raw_name)
+            preset = PROVIDER_PRESETS.get(pname) or {}
+            store = load_profiles(self.profiles_file)
+            existing = store["profiles"].get(pname) or {}
+
+            # Non-interactive shortcut: /profile add <name> <backend> <base_url> <model> [api_key]
+            if len(tokens) >= 5 and tokens[2].lower() in SUPPORTED_BACKENDS:
+                backend = tokens[2].lower()
+                base_url = tokens[3]
+                model = tokens[4]
+                api_key = tokens[5] if len(tokens) >= 6 else ""
+            else:
+                def_backend = existing.get("backend") or preset.get("backend") or "openai"
+                def_url = existing.get("base_url") or preset.get("base_url") or "https://api.openai.com/v1"
+                def_model = existing.get("model") or preset.get("model") or ""
+                try:
+                    backend = (input(f"Backend ({'/'.join(SUPPORTED_BACKENDS)}) [{def_backend}]: ").strip().lower() or def_backend)
+                    base_url = (input(f"Base URL [{def_url}]: ").strip() or def_url)
+                    model_prompt = f"Model [{def_model}]: " if def_model else "Model: "
+                    model = (input(model_prompt).strip() or def_model)
+                    needs_key = backend != "ollama" and "127.0.0.1" not in base_url and "localhost" not in base_url
+                    api_key = ""
+                    if needs_key:
+                        api_key = getpass.getpass("API Key (saved to macOS Keychain, leave blank to keep existing/env): ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    return "Cancelled."
+
+            ok, info = upsert_profile(
+                pname,
+                backend,
+                base_url,
+                model,
+                api_key=api_key or None,
+                env_key=preset.get("env_key", ""),
+                activate=True,
+                path=self.profiles_file,
+            )
+            if not ok:
+                return info
+            store = load_profiles(self.profiles_file)
+            self._apply_profile_entry(pname, store["profiles"][pname])
+            key_msg = " (API key saved to macOS Keychain)" if info == "keychain" else f" (key: {self.api_key_source})"
+            return f"Saved & switched to profile `{pname}` ({self.backend} / {self.model}){key_msg}."
+
+        # Shortcut: /profile <known-name> switches directly
+        if sub in load_profiles(self.profiles_file)["profiles"] or sub in PROVIDER_PRESETS:
+            return self._handle_slash_command(f"/use {sub}")
+        return "Usage: /profile [list | add <name> | use <name> | rm <name>]"
+
     @staticmethod
     def _load_history():
         if readline is None:
@@ -729,6 +938,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
         self._load_history()
         lang = self._ui_lang()
         print(t("banner_title", lang))
+        print(t("banner_profile", lang, profile=self.profile_name, backend=self.backend))
         print(t("banner_model", lang, model=self.model))
         print(t("banner_root", lang, root=self.root))
         print(t("banner_lang", lang, lang=self.lang_pref))
@@ -761,13 +971,26 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
 def main():
     parser = argparse.ArgumentParser(description="Local terminal file & web assistant (mac-agent)")
     parser.add_argument("--root", default=".", help="working dir; agent may only modify files inside it (default: current dir)")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model name (default: {DEFAULT_MODEL})")
+    parser.add_argument("--profile", default=None, help="saved profile or preset name (ollama / claude / deepseek / openai / gemini / openrouter / lmstudio / ...)")
+    parser.add_argument("--backend", default=None, choices=SUPPORTED_BACKENDS, help="override backend protocol: ollama / openai / anthropic")
+    parser.add_argument("--base-url", default=None, help="override API base URL")
+    parser.add_argument("--api-key", default=None, help="override API key for this invocation")
+    parser.add_argument("--model", default=None, help=f"override model name (default: active profile or {DEFAULT_MODEL})")
     parser.add_argument("--trash-dir", default=None, help="trash dir (default: ~/.Trash)")
     parser.add_argument("--lang", default=DEFAULT_LANG, help="UI & reply language: auto / en / zh / ja (default: auto)")
     parser.add_argument("instruction", nargs="?", help="one-shot instruction (omit to start interactive REPL)")
     args = parser.parse_args()
 
-    agent = Agent(args.root, model=args.model, trash_dir=args.trash_dir, lang=args.lang)
+    agent = Agent(
+        args.root,
+        model=args.model,
+        trash_dir=args.trash_dir,
+        lang=args.lang,
+        profile=args.profile,
+        backend=args.backend,
+        base_url=args.base_url,
+        api_key=args.api_key,
+    )
     agent.check_model()
     if args.instruction:
         reply = agent.run_turn(args.instruction, stream=True)

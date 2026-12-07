@@ -34,6 +34,7 @@ from .config import (  # noqa: E402
     HISTORY_FILE,
     MEMORY_FILE,
     OLLAMA_URL,
+    PROFILES_FILE,
     SEARCH_URLS,
     TOOL_GROUP_RE,
     TOOL_GROUPS,
@@ -42,6 +43,7 @@ from .config import (  # noqa: E402
 )
 from .core import Agent, main  # noqa: E402
 from .i18n import detect_lang, normalize_lang  # noqa: E402
+from .profiles import PROVIDER_PRESETS, load_profiles, upsert_profile  # noqa: E402
 from .schemas import TOOLS  # noqa: E402
 
 __all__ = [
@@ -56,6 +58,8 @@ __all__ = [
     "DEFAULT_LANG",
     "DEFAULT_MODEL",
     "OLLAMA_URL",
+    "PROFILES_FILE",
+    "PROVIDER_PRESETS",
     "AUDIT_LOG",
     "MEMORY_FILE",
     "BOOKMARKS_FILE",
@@ -63,4 +67,6 @@ __all__ = [
     "TRASH_DEFAULT",
     "detect_lang",
     "normalize_lang",
+    "load_profiles",
+    "upsert_profile",
 ]

@@ -14,6 +14,10 @@ def _env(suffix, default):
 
 DEFAULT_MODEL = _env("MODEL", "qwen2.5:7b-instruct-q4_K_M")
 DEFAULT_LANG = _env("LANG", "auto")
+DEFAULT_PROFILE = _env("PROFILE", "")
+DEFAULT_BACKEND = _env("BACKEND", "")
+DEFAULT_BASE_URL = _env("BASE_URL", "")
+DEFAULT_API_KEY = _env("API_KEY", "")
 OLLAMA_URL = _env("OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_KEEP_ALIVE = _env("KEEP_ALIVE", "15m")
 MAC_AGENT_PROXY = _env("PROXY", "")
@@ -22,6 +26,7 @@ AUDIT_LOG = _env("AUDIT", os.path.expanduser("~/.local-file-agent/audit.log"))
 MEMORY_FILE = _env("MEMORY", os.path.expanduser("~/.local-file-agent/memory.md"))
 BOOKMARKS_FILE = _env("BOOKMARKS", os.path.expanduser("~/.local-file-agent/bookmarks.json"))
 HISTORY_FILE = _env("HISTORY", os.path.expanduser("~/.local-file-agent/history"))
+PROFILES_FILE = _env("PROFILES", os.path.expanduser("~/.local-file-agent/profiles.json"))
 HELPER_BIN_DIR = os.path.expanduser("~/.local-file-agent/bin")
 TRASH_DEFAULT = os.path.expanduser("~/.Trash")
 

@@ -27,7 +27,7 @@ from agent.tools.macos_native import (  # noqa: E402
 class TestWebAndRouting(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="mac-agent-test-")
-        self.a = ag.Agent(self.tmpdir)
+        self.a = ag.Agent(self.tmpdir, profiles_file=os.path.join(self.tmpdir, "profiles.json"))
 
     def test_intent_and_tool_routing_for_web_search(self):
         cases = [
@@ -114,7 +114,7 @@ class TestWebAndRouting(unittest.TestCase):
 class TestCoreAndFileSafety(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="mac-agent-fs-")
-        self.a = ag.Agent(self.tmpdir)
+        self.a = ag.Agent(self.tmpdir, profiles_file=os.path.join(self.tmpdir, "profiles.json"))
 
     def test_trim_keeps_tool_call_pairs_intact(self):
         self.a.messages = [
@@ -1153,6 +1153,179 @@ class TestCoreAndFileSafety(unittest.TestCase):
         w_ja = fetch_instant_answer("東京の今の天気は？", fake_fetch)
         self.assertIn("13°C", w_ja)
         self.assertIn("小雨", w_ja)
+
+    def test_profiles_keychain_and_slash_switch(self):
+        vault = {}
+
+        def fake_kc_set(name, key):
+            vault[name] = key
+            return True, ""
+
+        def fake_kc_get(name):
+            return vault.get(name, "")
+
+        def fake_kc_del(name):
+            vault.pop(name, None)
+            return True
+
+        with patch("agent.profiles.keychain_set", side_effect=fake_kc_set), \
+             patch("agent.profiles.keychain_get", side_effect=fake_kc_get), \
+             patch("agent.profiles.keychain_delete", side_effect=fake_kc_del):
+            # Add DeepSeek profile via non-interactive shortcut -> stored in Keychain, never in JSON
+            r1 = self.a._handle_slash_command("/profile add deepseek openai https://api.deepseek.com/v1 deepseek-chat sk-test-ds-123")
+            self.assertIn("deepseek", r1)
+            self.assertEqual(self.a.backend, "openai")
+            self.assertEqual(self.a.model, "deepseek-chat")
+            self.assertEqual(self.a.api_key, "sk-test-ds-123")
+            self.assertEqual(vault["deepseek"], "sk-test-ds-123")
+
+            # Verify plaintext JSON does NOT contain the API key
+            with open(self.a.profiles_file, "r", encoding="utf-8") as fh:
+                raw_json = fh.read()
+            self.assertNotIn("sk-test-ds-123", raw_json)
+
+            # Add Claude profile and switch back and forth with /use
+            r2 = self.a._handle_slash_command("/profile add claude anthropic https://api.anthropic.com claude-sonnet-4-5 sk-ant-999")
+            self.assertIn("claude", r2)
+            self.assertEqual(self.a.backend, "anthropic")
+            self.assertEqual(self.a.api_key, "sk-ant-999")
+
+            r3 = self.a._handle_slash_command("/use deepseek")
+            self.assertIn("deepseek", r3)
+            self.assertEqual(self.a.backend, "openai")
+            self.assertEqual(self.a.api_key, "sk-test-ds-123")
+
+            listing = self.a._handle_slash_command("/profile")
+            self.assertIn("* deepseek", listing)
+            self.assertIn("claude", listing)
+            self.assertNotIn("sk-test-ds-123", listing)
+
+            # Remove profile deletes Keychain entry and falls back to ollama
+            r4 = self.a._handle_slash_command("/profile rm deepseek")
+            self.assertIn("Removed", r4)
+            self.assertNotIn("deepseek", vault)
+            self.assertEqual(self.a.profile_name, "ollama")
+            self.assertEqual(self.a.backend, "ollama")
+
+    def test_openai_and_anthropic_protocols_streaming_and_tools(self):
+        import io
+
+        class FakeHTTPResp:
+            def __init__(self, body_bytes):
+                self._buf = io.BytesIO(body_bytes)
+            def read(self):
+                return self._buf.read()
+            def __iter__(self):
+                return iter(self._buf)
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        # 1) OpenAI-compatible (DeepSeek / OpenAI / Gemini) non-streaming tool call + message conversion
+        oa_agent = ag.Agent(
+            self.tmpdir,
+            profiles_file=os.path.join(self.tmpdir, "p.json"),
+            backend="openai",
+            base_url="https://api.deepseek.com/v1",
+            model="deepseek-chat",
+            api_key="sk-ds",
+        )
+        captured_oa = {}
+        oa_body = json.dumps({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_abc",
+                        "type": "function",
+                        "function": {"name": "search_web", "arguments": '{"query": "Tokyo weather"}'},
+                    }],
+                }
+            }]
+        }).encode("utf-8")
+
+        def fake_urlopen_oa(req, timeout=180):
+            captured_oa["url"] = req.full_url
+            captured_oa["auth"] = req.get_header("Authorization")
+            captured_oa["body"] = json.loads(req.data.decode("utf-8"))
+            return FakeHTTPResp(oa_body)
+
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "check weather"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": {"path": "a.txt"}}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": '{"ok": true}'},
+            {"role": "system", "content": "Reply in English"},
+        ]
+        with patch.object(oa_agent, "_urlopen_api", side_effect=fake_urlopen_oa):
+            resp = oa_agent._chat(msgs, tools=oa_agent._fallback_core_tools())
+        self.assertEqual(captured_oa["url"], "https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(captured_oa["auth"], "Bearer sk-ds")
+        self.assertEqual(captured_oa["body"]["messages"][0]["role"], "system")
+        self.assertIn("Reply in English", captured_oa["body"]["messages"][0]["content"])
+        self.assertEqual(resp["message"]["tool_calls"][0]["function"]["name"], "search_web")
+        self.assertEqual(resp["message"]["tool_calls"][0]["function"]["arguments"], {"query": "Tokyo weather"})
+
+        # 2) OpenAI SSE streaming
+        sse_oa = (
+            'data: {"choices":[{"delta":{"content":"Hello "}}]}\n\n'
+            'data: {"choices":[{"delta":{"content":"DeepSeek!"}}]}\n\n'
+            'data: [DONE]\n\n'
+        ).encode("utf-8")
+        streamed = []
+        with patch.object(oa_agent, "_urlopen_api", return_value=FakeHTTPResp(sse_oa)):
+            sresp = oa_agent._chat([{"role": "user", "content": "hi"}], tools=None, stream_cb=streamed.append)
+        self.assertEqual("".join(streamed), "Hello DeepSeek!")
+        self.assertEqual(sresp["message"]["content"], "Hello DeepSeek!")
+
+        # 3) Anthropic Claude Messages API (non-streaming tool_use + payload structure)
+        cl_agent = ag.Agent(
+            self.tmpdir,
+            profiles_file=os.path.join(self.tmpdir, "p.json"),
+            backend="anthropic",
+            base_url="https://api.anthropic.com",
+            model="claude-sonnet-4-5",
+            api_key="sk-ant-test",
+        )
+        captured_cl = {}
+        cl_body = json.dumps({
+            "content": [
+                {"type": "text", "text": "Checking now."},
+                {"type": "tool_use", "id": "toolu_01", "name": "search_web", "input": {"query": "NVDA stock"}},
+            ]
+        }).encode("utf-8")
+
+        def fake_urlopen_cl(req, timeout=180):
+            captured_cl["url"] = req.full_url
+            captured_cl["key"] = req.get_header("X-api-key")
+            captured_cl["ver"] = req.get_header("Anthropic-version")
+            captured_cl["body"] = json.loads(req.data.decode("utf-8"))
+            return FakeHTTPResp(cl_body)
+
+        with patch.object(cl_agent, "_urlopen_api", side_effect=fake_urlopen_cl):
+            cresp = cl_agent._chat(msgs, tools=cl_agent._fallback_core_tools())
+        self.assertEqual(captured_cl["url"], "https://api.anthropic.com/v1/messages")
+        self.assertEqual(captured_cl["key"], "sk-ant-test")
+        self.assertEqual(captured_cl["ver"], "2023-06-01")
+        self.assertIn("Reply in English", captured_cl["body"]["system"])
+        self.assertIn("input_schema", captured_cl["body"]["tools"][0])
+        self.assertEqual(cresp["message"]["tool_calls"][0]["id"], "toolu_01")
+        self.assertEqual(cresp["message"]["tool_calls"][0]["function"]["arguments"], {"query": "NVDA stock"})
+
+        # 4) Anthropic SSE streaming
+        sse_cl = (
+            'event: content_block_delta\n'
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi "}}\n\n'
+            'event: content_block_delta\n'
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Claude!"}}\n\n'
+        ).encode("utf-8")
+        cl_streamed = []
+        with patch.object(cl_agent, "_urlopen_api", return_value=FakeHTTPResp(sse_cl)):
+            csresp = cl_agent._chat([{"role": "user", "content": "hi"}], tools=None, stream_cb=cl_streamed.append)
+        self.assertEqual("".join(cl_streamed), "Hi Claude!")
+        self.assertEqual(csresp["message"]["content"], "Hi Claude!")
 
 
 if __name__ == "__main__":
