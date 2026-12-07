@@ -10,6 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ..config import CREATOR_SEARCH_URLS, SITE_NAMES
 
+# YouTube 搜索页 ytInitialData 内嵌视频卡片标记 (https://www.youtube.com/results)
+_YT_VIDEO_RENDERER_MARKER = '"videoRenderer":{'
+
 
 class VideoToolsMixin:
     @classmethod
@@ -217,35 +220,41 @@ class VideoToolsMixin:
         entries = []
         seen = set()
         if raw:
-            for chunk in re.split(r'"videoRenderer":\{', raw)[1:]:
-                vid_m = re.match(r'"videoId":"([A-Za-z0-9_-]{11})"', chunk)
-                if not vid_m:
-                    continue
-                vid = vid_m.group(1)
-                if vid in seen:
-                    continue
-                head = chunk[:2400]
-                t_m = re.search(r'"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', head)
-                if not t_m:
-                    continue
-                try:
-                    title = json.loads('"' + t_m.group(1) + '"')
-                except json.JSONDecodeError:
-                    title = t_m.group(1)
-                vc_m = re.search(r'"viewCountText":\{"simpleText":"([^"]+)"', head)
-                view_count = None
-                if vc_m:
-                    digits = re.sub(r"[^\d]", "", vc_m.group(1))
-                    if digits.isdigit():
-                        view_count = int(digits)
-                seen.add(vid)
-                entries.append({
-                    "title": title or "无标题",
-                    "url": self._add_youtube_autoplay(f"https://www.youtube.com/watch?v={vid}"),
-                    "view_count": view_count,
-                })
-                if len(entries) >= count:
-                    break
+            if _YT_VIDEO_RENDERER_MARKER not in raw:
+                if hasattr(self, "_note_structure_drift"):
+                    self._note_structure_drift(query, "youtube_web", f"missing {_YT_VIDEO_RENDERER_MARKER}")
+            else:
+                for chunk in raw.split(_YT_VIDEO_RENDERER_MARKER)[1:]:
+                    vid_m = re.match(r'"videoId":"([A-Za-z0-9_-]{11})"', chunk)
+                    if not vid_m:
+                        continue
+                    vid = vid_m.group(1)
+                    if vid in seen:
+                        continue
+                    head = chunk[:2400]
+                    t_m = re.search(r'"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', head)
+                    if not t_m:
+                        continue
+                    try:
+                        title = json.loads('"' + t_m.group(1) + '"')
+                    except json.JSONDecodeError:
+                        title = t_m.group(1)
+                    vc_m = re.search(r'"viewCountText":\{"simpleText":"([^"]+)"', head)
+                    view_count = None
+                    if vc_m:
+                        digits = re.sub(r"[^\d]", "", vc_m.group(1))
+                        if digits.isdigit():
+                            view_count = int(digits)
+                    seen.add(vid)
+                    entries.append({
+                        "title": title or "无标题",
+                        "url": self._add_youtube_autoplay(f"https://www.youtube.com/watch?v={vid}"),
+                        "view_count": view_count,
+                    })
+                    if len(entries) >= count:
+                        break
+                if not entries and hasattr(self, "_note_structure_drift"):
+                    self._note_structure_drift(query, "youtube_web", "parsed 0 videos from non-empty HTML")
         if not entries and hasattr(self, "_search_brave"):
             for it in self._search_brave(f"site:youtube.com/watch {query}", limit=count * 2):
                 u = it.get("url") or ""

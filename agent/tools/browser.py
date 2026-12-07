@@ -21,6 +21,32 @@ def is_current_page_ref(raw):
     return (raw or "").strip().casefold() in _CURRENT_PAGE_TOKENS
 
 
+def has_ascii_control_chars(text):
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in (text or ""))
+
+
+def _escape_applescript_string(text):
+    """Safely escape a string for interpolation inside AppleScript double quotes (escapes \\, \", and control chars)."""
+    out = []
+    for ch in (text or ""):
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code < 32 or code == 127:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 class BrowserToolsMixin:
     @staticmethod
     def _is_safari_running():
@@ -203,7 +229,9 @@ class BrowserToolsMixin:
             if not target:
                 return {"error": "在 Safari 中没有找到匹配的标签页"}
 
-            w_i, t_i = target["window"], target["tab"]
+            w_i, t_i = int(target["window"]), int(target["tab"])
+            if w_i < 1 or t_i < 1:
+                return {"error": "无效的 Safari 窗口或标签索引"}
             script = (
                 'tell application "Safari"\n'
                 f'  set current tab of window {w_i} to tab {t_i} of window {w_i}\n'
@@ -266,8 +294,8 @@ class BrowserToolsMixin:
         if not self._ask(steps):
             return {"error": "用户取消", "cancelled": True}
 
-        ordered = sorted(to_close, key=lambda t: (t["window"], t["tab"]), reverse=True)
-        close_lines = [f'  close tab {t["tab"]} of window {t["window"]}' for t in ordered]
+        ordered = sorted(to_close, key=lambda t: (int(t["window"]), int(t["tab"])), reverse=True)
+        close_lines = [f'  close tab {int(t["tab"])} of window {int(t["window"])}' for t in ordered]
         script = 'tell application "Safari"\n' + "\n".join(close_lines) + "\nend tell"
         _, aerr = self._run_safari_applescript(script)
         if aerr:

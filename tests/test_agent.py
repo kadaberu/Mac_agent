@@ -1331,6 +1331,296 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertEqual("".join(cl_streamed), "Hi Claude!")
         self.assertEqual(csresp["message"]["content"], "Hi Claude!")
 
+    def test_p0_applescript_escaping_and_injection_rejection(self):
+        from agent.tools.browser import _escape_applescript_string
+
+        # 1) Escaper neutralizes quotes, backslashes, and all ASCII control characters
+        escaped = _escape_applescript_string('Evil"App\\Name\n\r\t\x00')
+        self.assertEqual(escaped, 'Evil\\"App\\\\Name\\n\\r\\t\\x00')
+        self.assertFalse(any(ord(c) < 32 or ord(c) == 127 for c in escaped))
+
+        # 2) close_app rejects control-char injection payloads before calling subprocess
+        with patch("subprocess.run", side_effect=AssertionError("Must not run osascript on control chars")):
+            bad = self.a.execute_tool("close_app", {"name": 'Safari"\ndo shell script "id"\n--'})
+        self.assertIn("非法控制字符", bad.get("error", ""))
+
+        # 3) close_app safely escapes quotes and backslashes when calling osascript
+        captured = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            return unittest.mock.MagicMock(returncode=0, stdout="closed", stderr="")
+
+        with patch("subprocess.run", side_effect=fake_run):
+            ok = self.a.execute_tool("close_app", {"name": 'Demo"App\\1'})
+        self.assertTrue(ok.get("ok"))
+        self.assertEqual(captured["cmd"][:2], ["osascript", "-e"])
+        self.assertIn('tell application "Demo\\"App\\\\1"', captured["cmd"][2])
+
+    def test_p1_web_caches_thread_safe_under_concurrent_load(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def fake_curl(url, timeout, max_bytes, headers, proxy):
+            return f"<html><body>page:{url}</body></html>"
+
+        def fake_bing(q, use_cn=False, limit=8, freshness=""):
+            return [{"title": f"Result {q}", "url": f"https://example.org/{q}", "snippet": f"detail {q}"}]
+
+        errors = []
+        with patch.object(self.a, "_http_proxy", return_value=""), \
+             patch.object(self.a, "_curl_once", side_effect=fake_curl), \
+             patch.object(self.a, "_search_brave", return_value=[]), \
+             patch.object(self.a, "_search_bing", side_effect=fake_bing), \
+             patch.object(self.a, "_search_duckduckgo", return_value=[]), \
+             patch.object(self.a, "_try_instant_answer", return_value=None):
+
+            def worker(idx):
+                try:
+                    for step in range(15):
+                        k = (idx * 15 + step) % 90  # intentionally exceeds 64-entry eviction cap
+                        html_out = self.a._fetch_html(f"https://example.org/p/{k}")
+                        self.assertEqual(html_out, f"<html><body>page:https://example.org/p/{k}</body></html>")
+                        s_out = self.a.execute_tool("search_web", {"query": f"topic{k}"})
+                        self.assertTrue(s_out["ok"])
+                        self.assertEqual(s_out["count"], 1)
+                        url, _, _ = self.a._resolve_site_url(f"Site{k}")
+                        self.assertTrue(url.startswith("https://example.org/"))
+                except Exception as exc:
+                    errors.append(exc)
+
+            with ThreadPoolExecutor(max_workers=10) as ex:
+                list(ex.map(worker, range(10)))
+
+        self.assertEqual(errors, [])
+        self.assertLessEqual(len(self.a._html_cache), 64)
+        self.assertLessEqual(len(self.a._search_cache), 64)
+        self.assertLessEqual(len(self.a._site_cache), 128)
+
+    def test_p1_offline_network_parsers_positive_and_negative(self):
+        from agent.tools.instant_data import _format_gtimg_quote
+
+        # 1) _search_bing HTML block parsing (positive with wrapped URL + negative poisoned & empty HTML)
+        real_url = "https://www.python.org/downloads/"
+        b64 = base64.urlsafe_b64encode(real_url.encode()).decode().rstrip("=")
+        bing_good_html = (
+            '<ol id="b_results">'
+            f'<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1{b64}">Download <b>Python</b></a></h2>'
+            '<p>Official &amp; latest Python releases.</p></li>'
+            f'<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1{b64}">Duplicate Python</a></h2><p>dup</p></li>'
+            '</ol>'
+        )
+        with patch.object(self.a, "_fetch_html", return_value=bing_good_html):
+            b_res = self.a._search_bing("Python download", use_cn=True)
+        self.assertEqual(len(b_res), 1)
+        self.assertEqual(b_res[0]["url"], real_url)
+        self.assertEqual(b_res[0]["title"], "Download Python")
+        self.assertIn("Official & latest", b_res[0]["snippet"])
+
+        # Negative: Bing query-truncation poison ("100" -> 快递100) must be rejected
+        bing_poison_html = (
+            '<li class="b_algo"><h2><a href="https://www.kuaidi100.com/">快递100-查快递</a></h2><p>查快递寄快递</p></li>'
+            '<li class="b_algo"><h2><a href="https://www.imdb.com/title/tt2661044/">The 100</a></h2><p>TV series</p></li>'
+        )
+        with patch.object(self.a, "_fetch_html", return_value=bing_poison_html):
+            self.assertEqual(self.a._search_bing("100新加坡元兑换港币", use_cn=True), [])
+        with patch.object(self.a, "_fetch_html", return_value="<html><body>No results</body></html>"):
+            self.assertEqual(self.a._search_bing("Python", use_cn=True), [])
+
+        # 2) _search_brave HTML parsing (cloaked cite breadcrumb + truncated ellipsis + direct href + negative)
+        brave_html = (
+            '<div class="snippet" data-type="web">'
+            '<a href="/go/v1/abc"><cite class="snippet-url">https:// docs.python.org › 3 › library › ... › asyncio</cite>'
+            '<div class="title search-snippet-title">Asyncio Guide</div></a>'
+            '<div class="generic-snippet"><div class="content">Async I/O &amp; coroutines.</div></div></div>'
+            '<div class="snippet" data-type="web">'
+            '<a href="https://realpython.com/async-io-python/">'
+            '<div class="title search-snippet-title">Real Python Async</div></a>'
+            '<div class="snippet-description">Hands-on tutorial.</div></div>'
+            '<div class="snippet" data-type="web"><div class="broken">missing title</div></div>'
+        )
+        with patch.object(self.a, "_fetch_html", return_value=brave_html):
+            br_res = self.a._search_brave("asyncio")
+        self.assertEqual(len(br_res), 2)
+        self.assertEqual(br_res[0]["url"], "https://docs.python.org/3/library")
+        self.assertEqual(br_res[0]["snippet"], "Async I/O & coroutines.")
+        self.assertEqual(br_res[1]["url"], "https://realpython.com/async-io-python/")
+        with patch.object(self.a, "_fetch_html", return_value="<html><body>Empty page</body></html>"):
+            self.assertEqual(self.a._search_brave("asyncio"), [])
+
+        # 3) _search_duckduckgo HTML parsing (standard block, bare result__a fallback, negative)
+        ddg_html = (
+            '<div class="result results_links results_links_deep">'
+            '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.python.org%2F3%2F">Python 3 Docs</a>'
+            '<a class="result__snippet">Standard library &amp; reference.</a></div></div>'
+        )
+        with patch.object(self.a, "_fetch_html", return_value=ddg_html):
+            ddg_res = self.a._search_duckduckgo("python")
+        self.assertEqual(len(ddg_res), 1)
+        self.assertEqual(ddg_res[0]["url"], "https://docs.python.org/3/")
+        self.assertIn("Standard library & reference", ddg_res[0]["snippet"])
+
+        ddg_bare = '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa">Example A</a>'
+        with patch.object(self.a, "_fetch_html", return_value=ddg_bare):
+            ddg_res2 = self.a._search_duckduckgo("example")
+        self.assertEqual(len(ddg_res2), 1)
+        self.assertEqual(ddg_res2[0]["url"], "https://example.com/a")
+        with patch.object(self.a, "_fetch_html", return_value="<html><body>captcha</body></html>"):
+            self.assertEqual(self.a._search_duckduckgo("python"), [])
+
+        # 4) _yt_web_search videoRenderer parsing (positive with unicode & dedup + negative)
+        yt_html = (
+            '"videoRenderer":{"videoId":"abcDEF12345","title":{"runs":[{"text":"\\u97f3\\u697d Mix"}]},'
+            '"viewCountText":{"simpleText":"1,234,567 views"}},'
+            '"videoRenderer":{"videoId":"abcDEF12345","title":{"runs":[{"text":"Dup"}]},'
+            '"viewCountText":{"simpleText":"999 views"}},'
+            '"videoRenderer":{"videoId":"xyz98765432","title":{"runs":[{"text":"Second Video"}]}}'
+        )
+        with patch.object(self.a, "_fetch_html", return_value=yt_html), \
+             patch.object(self.a, "_search_brave", return_value=[]):
+            yt_res = self.a._yt_web_search("music", count=5)
+        self.assertEqual(len(yt_res), 2)
+        self.assertEqual(yt_res[0]["title"], "音楽 Mix")
+        self.assertEqual(yt_res[0]["view_count"], 1234567)
+        self.assertIn("watch?v=abcDEF12345", yt_res[0]["url"])
+        self.assertIsNone(yt_res[1]["view_count"])
+        with patch.object(self.a, "_fetch_html", return_value="<html>no videos</html>"), \
+             patch.object(self.a, "_search_brave", return_value=[]):
+            self.assertEqual(self.a._yt_web_search("music"), [])
+
+        # 5) instant_data._format_gtimg_quote (stocks, indices, malformed/zero negative cases)
+        def make_gtimg(code, name, sym, cur, chg, pct):
+            f = [""] * 40
+            f[1], f[2], f[3], f[4], f[5] = name, sym, cur, "100.00", "101.00"
+            f[30], f[31], f[32], f[33], f[34] = "2026-12-07 15:00:00", chg, pct, "110.00", "99.00"
+            return f'v_{code}="' + "~".join(f) + '";'
+
+        self.assertIn("1513.00 CNY", _format_gtimg_quote("sh600519", make_gtimg("sh600519", "贵州茅台", "600519", "1513.00", "28.00", "1.89")))
+        self.assertIn("334.40 HKD", _format_gtimg_quote("hk00700", make_gtimg("hk00700", "腾讯控股", "00700", "334.40", "-7.40", "-2.17")))
+        self.assertIn("24186.78点", _format_gtimg_quote("usIXIC", make_gtimg("usIXIC", "纳斯达克", ".IXIC", "24186.78", "-586.24", "-2.37")))
+        self.assertIsNone(_format_gtimg_quote("sh600519", ""))
+        self.assertIsNone(_format_gtimg_quote("sh600519", 'v_sh600519="short~only";'))
+        self.assertIsNone(_format_gtimg_quote("sh600519", make_gtimg("sh600519", "停牌", "600519", "0.00", "0", "0")))
+
+        # 6) Unwrap negative/edge inputs & _html_to_text noise stripping
+        self.assertEqual(self.a._unwrap_bing_url("https://www.bing.com/ck/a?u=a1!!!invalid"), "https://www.bing.com/ck/a?u=a1!!!invalid")
+        self.assertEqual(self.a._unwrap_ddg_url("https://plain.example.com"), "https://plain.example.com")
+        self.assertEqual(self.a._html_to_text("<script>bad()</script><style>body{}</style><p>Clean</p>"), "Clean")
+
+    def test_p2_data_driven_trilingual_routing_equivalence(self):
+        from agent.config import TOOL_GROUP_KEYWORDS, TOOL_GROUPS
+
+        # Every tool group must have an en/zh/ja keyword spec and compiled regex
+        self.assertEqual(set(TOOL_GROUP_KEYWORDS), set(TOOL_GROUPS))
+        self.assertEqual(set(ag.TOOL_GROUP_RE), set(TOOL_GROUPS))
+
+        # Positive trilingual routing samples across every major group
+        samples = [
+            ("read notes.txt", "read_file"),
+            ("扫描桌面目录", "scan_folder"),
+            ("デスクトップのファイルを読んで", "read_file"),
+            ("find recent pdfs using spotlight", "spotlight_search"),
+            ("最近3天内修改的文档", "spotlight_search"),
+            ("スポットライトで検索", "spotlight_search"),
+            ("rename files in folder", "regex_replace"),
+            ("批量重命名这些文件", "regex_replace"),
+            ("ファイル名を一括リネーム", "regex_replace"),
+            ("read slides.pptx", "read_slides"),
+            ("查看这份表格", "read_excel"),
+            ("スライドの資料を確認", "read_slides"),
+            ("OCR screenshot.png", "ocr_image"),
+            ("识别图片文字", "ocr_image"),
+            ("スクショの文字認識", "ocr_image"),
+            ("merge pdf files", "pdf_tools"),
+            ("合并两个pdf", "pdf_tools"),
+            ("PDFを結合して", "pdf_tools"),
+            ("create zip archive", "create_archive"),
+            ("压缩这个目录", "create_archive"),
+            ("フォルダを圧縮して", "create_archive"),
+            ("convert docx to pdf", "convert_file"),
+            ("把课件转成pdf", "convert_file"),
+            ("PDFに変換して", "convert_file"),
+            ("resize photo.png", "process_image"),
+            ("把这张图片缩小", "process_image"),
+            ("画像をリサイズ", "process_image"),
+            ("backup my folder", "backup_folder"),
+            ("备份桌面", "backup_folder"),
+            ("バックアップを作成", "backup_folder"),
+            ("read clipboard", "read_clipboard"),
+            ("看看剪贴板", "read_clipboard"),
+            ("クリップボードを確認", "read_clipboard"),
+            ("remember my preference", "remember"),
+            ("记住我喜欢简洁回复", "remember"),
+            ("これを覚えておいて", "remember"),
+            ("check Tokyo weather", "search_web"),
+            ("100新加坡元兑换港币", "search_web"),
+            ("東京の今の天気は？", "search_web"),
+            ("download https://example.com/a.zip", "download_file"),
+            ("下载这个文件", "download_file"),
+            ("このファイルをダウンロード", "download_file"),
+            ("show current tab", "browser_tabs"),
+            ("查看Safari浏览历史", "browser_history"),
+            ("Safariの閲覧履歴を調べて", "browser_history"),
+            ("play piano video on youtube", "search_video"),
+            ("去B站看视频", "search_video"),
+            ("ユーチューブで動画再生", "search_video"),
+            ("list my bookmarks", "list_bookmarks"),
+            ("查看我的书签", "list_bookmarks"),
+            ("ブックマーク一覧", "list_bookmarks"),
+            ("open Safari app", "open_app"),
+            ("关闭微信", "close_app"),
+            ("サファリを起動", "open_app"),
+        ]
+        for query, expected_tool in samples:
+            self.assertFalse(self.a._is_chat_turn(query), f"Expected tool turn: {query}")
+            sel = self.a._select_tools(query)
+            self.assertIsNotNone(sel, f"No tools selected for: {query}")
+            names = {t["function"]["name"] for t in sel}
+            self.assertIn(expected_tool, names, f"{expected_tool} missing for: {query}")
+
+        # Negative pure-chat controls across EN / ZH / JA must remain lightweight chat turns
+        for chat_msg in (
+            "Hello, how are you?",
+            "Tell me a short joke",
+            "你好，今天心情不错",
+            "给我讲个冷笑话",
+            "こんにちは、元気ですか？",
+            "面白いジョークを言って",
+        ):
+            self.assertTrue(self.a._is_chat_turn(chat_msg), f"Should stay pure chat: {chat_msg}")
+
+    def test_p2_fetch_policy_and_structure_drift_degradation(self):
+        # 1) Unified _fetch_with_policy retries transient failures cleanly
+        calls = {"n": 0}
+
+        def flaky_curl(url, timeout, max_bytes, headers, proxy):
+            calls["n"] += 1
+            return None if calls["n"] == 1 else "<html><body>recovered</body></html>"
+
+        with patch.object(self.a, "_http_proxy", return_value=""), \
+             patch.object(self.a, "_curl_once", side_effect=flaky_curl):
+            body = self.a._fetch_html("https://retry-demo.example.org/p", retries=2)
+        self.assertEqual(body, "<html><body>recovered</body></html>")
+        self.assertEqual(calls["n"], 2)
+
+        # 2) Receiving HTML without expected engine markers attaches explicit degradation_notice
+        redesigned_html = "<html><body><div class='totally-new-layout'>No old markers here</div></body></html>"
+        with patch.object(self.a, "_fetch_html", return_value=redesigned_html), \
+             patch.object(self.a, "_try_instant_answer", return_value=None), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")):
+            res = self.a.execute_tool("search_web", {"query": "redesign_drift_probe"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["count"], 0)
+        self.assertTrue(res.get("degraded"))
+        self.assertIn("站点结构疑似变化", res.get("degradation_notice", ""))
+
+        # 3) YouTube search without videoRenderer marker also surfaces degradation notice
+        with patch("shutil.which", return_value=None), \
+             patch.object(self.a, "_fetch_html", return_value=redesigned_html), \
+             patch.object(self.a, "_open_url_in_browser", return_value=(True, "")):
+            yt_res = self.a.execute_tool("search_web", {"site": "youtube", "query": "yt_drift_probe"})
+        self.assertTrue(yt_res.get("degraded"))
+        self.assertIn("youtube_web", yt_res.get("degradation_notice", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -30,12 +31,91 @@ _JS_STUB_RE = re.compile(
     re.I,
 )
 
+# 各检索引擎依赖的页面结构标记常量（便于集中维护与结构变化告警）
+_BING_RESULT_MARKER = '<li class="b_algo"'       # Bing SERP 有机结果项容器 (cn.bing.com / www.bing.com)
+_BRAVE_RESULT_MARKER = 'data-type="web"'         # Brave Search 网页结果块标记 (search.brave.com)
+_DDG_RESULT_MARKER = 'class="result__a"'         # DuckDuckGo HTML 端结果标题链接标记 (html.duckduckgo.com/html/)
+
 
 class WebSearchMixin:
     _proxy_cache = None
+    _cache_lock = threading.Lock()
     _html_cache = {}
     _search_cache = {}
     _site_cache = {}
+    _drift_notes = {}
+
+    @classmethod
+    def _note_structure_drift(cls, query, engine, reason):
+        """线程安全地记录「收到 HTML 但解析出 0 条结果」的站点结构疑似变化信号。"""
+        key = (query or "").strip().casefold()
+        if not key:
+            return
+        with cls._cache_lock:
+            cur = dict(WebSearchMixin._drift_notes)
+            if len(cur) > 64:
+                cur = {}
+            entries = list(cur.get(key) or [])
+            note = f"{engine}: {reason}"
+            if note not in entries:
+                entries.append(note)
+            cur[key] = entries
+            WebSearchMixin._drift_notes = cur
+
+    @classmethod
+    def _clear_structure_drift(cls, query):
+        key = (query or "").strip().casefold()
+        if not key:
+            return
+        with cls._cache_lock:
+            if key in WebSearchMixin._drift_notes:
+                cur = dict(WebSearchMixin._drift_notes)
+                cur.pop(key, None)
+                WebSearchMixin._drift_notes = cur
+
+    @classmethod
+    def _pop_structure_drift(cls, *queries):
+        notes = []
+        with cls._cache_lock:
+            cur = dict(WebSearchMixin._drift_notes)
+            changed = False
+            for q in queries:
+                key = (q or "").strip().casefold()
+                if key and key in cur:
+                    for item in cur.pop(key):
+                        if item not in notes:
+                            notes.append(item)
+                    changed = True
+            if changed:
+                WebSearchMixin._drift_notes = cur
+        return notes
+
+    @classmethod
+    def _cache_get(cls, attr, key, ttl):
+        """Thread-safe TTL cache read (takes atomic snapshot under lock)."""
+        now = time.monotonic()
+        with cls._cache_lock:
+            cache = getattr(WebSearchMixin, attr)
+            entry = cache.get(key)
+        if entry and (now - entry[0]) < ttl:
+            return entry[1]
+        return None
+
+    @classmethod
+    def _cache_put(cls, attr, key, value, max_size, ttl=WEB_CACHE_TTL):
+        """Thread-safe TTL cache write using atomic dict replacement on eviction (never mutates/clears unsafely)."""
+        now = time.monotonic()
+        with cls._cache_lock:
+            cur = getattr(WebSearchMixin, attr)
+            if len(cur) >= max_size:
+                pruned = {k: v for k, v in cur.items() if (now - v[0]) < ttl}
+                new_cache = {} if len(pruned) >= max_size else pruned
+                new_cache[key] = (now, value)
+                setattr(WebSearchMixin, attr, new_cache)
+            else:
+                new_cache = dict(cur)
+                new_cache[key] = (now, value)
+                setattr(WebSearchMixin, attr, new_cache)
 
     # 检索官网时降权的百科/问答/视频/资讯聚合域名（除非用户要找的就是它们本身）
     _AGGREGATOR_HOSTS = (
@@ -323,10 +403,9 @@ class WebSearchMixin:
                     return b["url"], bname, []
 
         cache_key = clean.casefold()
-        now = time.monotonic()
-        cached = self._site_cache.get(cache_key)
-        if cached and now - cached[0] < 600:
-            return cached[1]
+        cached = self._cache_get("_site_cache", cache_key, 600)
+        if cached is not None:
+            return cached
 
         search_q = re.sub(r"([a-z]{3,})([A-Z][a-z])", r"\1 \2", clean)
 
@@ -363,9 +442,7 @@ class WebSearchMixin:
             return None, "", []
 
         resolved = (best["url"], best["title"], top_cands)
-        if len(self._site_cache) > 128:
-            self._site_cache.clear()
-        self._site_cache[cache_key] = (now, resolved)
+        self._cache_put("_site_cache", cache_key, resolved, max_size=128, ttl=600)
         return resolved
 
     def _tool_open_url(self, args):
@@ -448,31 +525,43 @@ class WebSearchMixin:
             return None
         return self._decode_html_bytes(raw[:max_bytes])
 
-    def _fetch_html(self, url, timeout=15, max_bytes=2 * 1024 * 1024, headers=None, use_proxy=None):
-        """用 curl 抓取网页 HTML：支持 gzip/br 解压、TTL 内存缓存与国内外智能代理回退。"""
-        cache_key = (url, use_proxy, tuple(sorted((headers or {}).items())))
-        now = time.monotonic()
-        cached = self._html_cache.get(cache_key)
-        if cached and now - cached[0] < WEB_CACHE_TTL:
-            return cached[1]
-
+    def _build_proxy_plans(self, url, use_proxy=None):
+        """统一代理调度计划：国内站点直连优先，海外站点代理优先，支持显式强制/禁用。"""
         proxy = self._http_proxy()
         if use_proxy is True:
-            plans = [proxy] if proxy else [""]
-        elif use_proxy is False:
-            plans = [""]
-        elif self._is_domestic_url(url):
-            plans = ["", proxy] if proxy else [""]
-        else:
-            plans = [proxy, ""] if proxy else [""]
+            return [proxy] if proxy else [""]
+        if use_proxy is False:
+            return [""]
+        if self._is_domestic_url(url):
+            return ["", proxy] if proxy else [""]
+        return [proxy, ""] if proxy else [""]
 
+    def _fetch_with_policy(self, url, timeout=15, max_bytes=2 * 1024 * 1024, headers=None, use_proxy=None, retries=1):
+        """统一抓取策略 helper：集中管理代理顺序、超时控制与短退避重试。"""
+        plans = self._build_proxy_plans(url, use_proxy=use_proxy)
+        attempts = max(1, int(retries))
         for p in plans:
-            html_text = self._curl_once(url, timeout, max_bytes, headers, p)
-            if html_text:
-                if len(self._html_cache) > 64:
-                    self._html_cache.clear()
-                self._html_cache[cache_key] = (now, html_text)
-                return html_text
+            for attempt in range(attempts):
+                html_text = self._curl_once(url, timeout, max_bytes, headers, p)
+                if html_text:
+                    return html_text
+                if attempt + 1 < attempts:
+                    time.sleep(0.15)
+        return None
+
+    def _fetch_html(self, url, timeout=15, max_bytes=2 * 1024 * 1024, headers=None, use_proxy=None, retries=1):
+        """用 curl 抓取网页 HTML：支持 gzip/br 解压、线程安全 TTL 内存缓存与统一重试/代理策略。"""
+        cache_key = (url, use_proxy, tuple(sorted((headers or {}).items())))
+        cached = self._cache_get("_html_cache", cache_key, WEB_CACHE_TTL)
+        if cached is not None:
+            return cached
+
+        html_text = self._fetch_with_policy(
+            url, timeout=timeout, max_bytes=max_bytes, headers=headers, use_proxy=use_proxy, retries=retries
+        )
+        if html_text:
+            self._cache_put("_html_cache", cache_key, html_text, max_size=64, ttl=WEB_CACHE_TTL)
+            return html_text
         return None
 
     @staticmethod
@@ -624,6 +713,10 @@ class WebSearchMixin:
         raw = self._fetch_html(url, timeout=15, use_proxy=(False if use_cn else None))
         if not raw:
             return []
+        engine_label = "bing_cn" if use_cn else "bing_intl"
+        if _BING_RESULT_MARKER not in raw:
+            self._note_structure_drift(query, engine_label, f"missing {_BING_RESULT_MARKER}")
+            return []
         results = []
         seen = set()
         for block in re.findall(r'<li class="b_algo"[^>]*>.*?</li>', raw, re.S):
@@ -642,7 +735,10 @@ class WebSearchMixin:
                 results.append({"title": title, "url": target_url, "snippet": snippet[:220]})
                 if len(results) >= limit:
                     break
-        if results and not self._bing_results_relevant(results, query):
+        if not results:
+            self._note_structure_drift(query, engine_label, "parsed 0 items from non-empty HTML")
+            return []
+        if not self._bing_results_relevant(results, query):
             return []
         return results
 
@@ -674,11 +770,14 @@ class WebSearchMixin:
         if tf:
             url += f"&tf={tf}"
         raw = self._fetch_html(url, timeout=12)
-        if not raw or 'data-type="web"' not in raw:
+        if not raw:
+            return []
+        if _BRAVE_RESULT_MARKER not in raw:
+            self._note_structure_drift(query, "brave", f"missing {_BRAVE_RESULT_MARKER}")
             return []
         results = []
         seen = set()
-        for block in re.split(r'data-type="web"', raw)[1:]:
+        for block in raw.split(_BRAVE_RESULT_MARKER)[1:]:
             t_m = re.search(r'search-snippet-title[^>]*>(.*?)</div>', block, re.S)
             if not t_m:
                 continue
@@ -701,6 +800,8 @@ class WebSearchMixin:
             results.append({"title": title, "url": target_url, "snippet": snippet[:260]})
             if len(results) >= limit:
                 break
+        if not results:
+            self._note_structure_drift(query, "brave", "parsed 0 items from non-empty HTML")
         return results
 
     def _search_duckduckgo(self, query, limit=8, freshness=""):
@@ -710,6 +811,9 @@ class WebSearchMixin:
             url += f"&df={ddg_df}"
         raw = self._fetch_html(url, timeout=15)
         if not raw:
+            return []
+        if _DDG_RESULT_MARKER not in raw:
+            self._note_structure_drift(query, "duckduckgo", f"missing {_DDG_RESULT_MARKER}")
             return []
         results = []
         seen = set()
@@ -725,6 +829,8 @@ class WebSearchMixin:
                     results.append({"title": title, "url": target_url, "snippet": ""})
                     if len(results) >= limit:
                         break
+            if not results:
+                self._note_structure_drift(query, "duckduckgo", "parsed 0 items from non-empty HTML")
             return results
         for block in blocks:
             m = re.search(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
@@ -742,6 +848,8 @@ class WebSearchMixin:
                 results.append({"title": title, "url": target_url, "snippet": snippet[:220]})
                 if len(results) >= limit:
                     break
+        if not results:
+            self._note_structure_drift(query, "duckduckgo", "parsed 0 items from non-empty HTML")
         return results
 
     def _race_search(self, engines):
@@ -794,10 +902,9 @@ class WebSearchMixin:
     def _run_search_engines(self, site, effective_query, raw_query, freshness):
         """执行单次搜索引擎查询（带内存 TTL 缓存与双引擎并发竞速：Brave + Bing + DuckDuckGo）。"""
         cache_key = (site, effective_query.casefold(), freshness)
-        now = time.monotonic()
-        cached = self._search_cache.get(cache_key)
-        if cached and now - cached[0] < WEB_CACHE_TTL:
-            return cached[1]
+        cached = self._cache_get("_search_cache", cache_key, WEB_CACHE_TTL)
+        if cached is not None:
+            return cached
         results = []
         engine_used = ""
         if site in ("bilibili", "b站", "哔哩哔哩"):
@@ -855,9 +962,7 @@ class WebSearchMixin:
                 ]
             engine_used, results = self._race_search(order)
         if results:
-            if len(self._search_cache) > 64:
-                self._search_cache.clear()
-            self._search_cache[cache_key] = (now, (engine_used, results))
+            self._cache_put("_search_cache", cache_key, (engine_used, results), max_size=64, ttl=WEB_CACHE_TTL)
         return engine_used, results
 
     def _tool_search_web(self, args):
@@ -918,6 +1023,8 @@ class WebSearchMixin:
         relaxed = []
         instant_answer = None
         is_media_site = site in ("bilibili", "b站", "哔哩哔哩", "youtube", "油管")
+        self._clear_structure_drift(query)
+        self._clear_structure_drift(effective_query)
 
         # 实时直出数据（天气/汇率/股价/指数/黄金/加密货币/世界时间）与网页搜索并发执行，零额外延迟
         if not is_media_site and not effective_site_filter and compiled_rx is None:
@@ -972,6 +1079,14 @@ class WebSearchMixin:
                         if len(page_excerpts) >= fetch_top:
                             break
 
+        drift_notes = self._pop_structure_drift(query, effective_query)
+        degradation_notice = ""
+        if not results and drift_notes:
+            degradation_notice = (
+                "已收到搜索页面 HTML 但解析出 0 条结果，站点结构疑似变化或触发反爬校验"
+                f"（{'; '.join(drift_notes[:4])}）"
+            )
+
         opened_url = ""
         opened = False
         if open_first and results:
@@ -986,7 +1101,11 @@ class WebSearchMixin:
             if ok:
                 opened_url = search_url
             elif not results and not instant_answer:
-                return {"error": f"联网检索失败且无法打开浏览器：{err}"}
+                err_res = {"error": f"联网检索失败且无法打开浏览器：{err}"}
+                if degradation_notice:
+                    err_res["degraded"] = True
+                    err_res["degradation_notice"] = degradation_notice
+                return err_res
 
         if compiled_rx is not None and not results:
             action = f"已检索「{effective_query}」（共 {unfiltered_count} 条），但没有结果匹配正则 {regex_str!r}"
@@ -1001,9 +1120,14 @@ class WebSearchMixin:
                 + (f"，并已打开 {opened_url}" if opened else "")
                 if results else f"已在浏览器打开 {site} 搜索页：{effective_query}"
             )
+            if not results and degradation_notice:
+                action += f"（{degradation_notice}）"
         result = {"ok": True}
         if instant_answer:
             result["instant_answer"] = instant_answer
+        if degradation_notice:
+            result["degraded"] = True
+            result["degradation_notice"] = degradation_notice
         result.update({
             "site": site,
             "query": query,

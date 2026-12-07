@@ -6,7 +6,7 @@ import os
 import subprocess
 
 from ..config import APP_ALIASES, BLOCKED_APPS, BOOKMARKS_FILE, MAX_READ_CHARS, MEMORY_FILE
-from .browser import is_current_page_ref
+from .browser import _escape_applescript_string, has_ascii_control_chars, is_current_page_ref
 
 
 class SystemToolsMixin:
@@ -134,12 +134,14 @@ class SystemToolsMixin:
         name = self._resolve_app_alias(args.get("name") or "")
         if not name:
             return {"error": "应用名不能为空"}
+        if has_ascii_control_chars(name):
+            return {"error": "应用名包含非法控制字符，已拒绝执行"}
         check = name.lower()
         if check.endswith(".app"):
             check = check[:-4]
         if check in BLOCKED_APPS:
             return {"error": f"出于安全考虑，不关闭系统关键应用：{name}"}
-        escaped_name = name.replace("\\", "\\\\").replace('"', '\\"')
+        escaped_name = _escape_applescript_string(name)
         script = (
             f'tell application "{escaped_name}"\n'
             '    if it is running then\n'
