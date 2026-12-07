@@ -230,7 +230,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin):
     def _chat_system_prompt(self):
         now = _dt.datetime.now().strftime("%Y-%m-%d %H:%M（%A）")
         prompt = (
-            f"你是运行在用户 Mac 上的本地 AI 助手。当前时间：{now}。\n"
+            f"你是运行在用户 Mac 上的 AI 助手（当前配置：{self.profile_name}，模型：{self.model}）。当前时间：{now}。\n"
             "仅对纯闲聊、写作、翻译或确定不变的通用常识直接简洁回复（语言跟随用户）。\n"
             "凡涉及实时/变动信息（天气、汇率/货币兑换、价格、股价、新闻、比分、最新动态、当前时间相关事实）、不确定需查证的问题，或任何文件/文档/网页/Safari/视频/应用/剪贴板操作，严禁猜测，必须仅输出一行 TOOL_NEEDED。\n"
         )
