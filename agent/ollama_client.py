@@ -2,6 +2,8 @@
 
 import json
 import os
+import shutil
+import ssl
 import subprocess
 import sys
 import time
@@ -20,6 +22,38 @@ _DIRECT_API_DOMAINS = (
     "open.bigmodel.cn",
     "ark.cn-beijing.volces.com",
 )
+_SSL_CTX_CACHE = None
+
+
+def _build_macos_ssl_context():
+    """Build a verified SSLContext using macOS System Keychain roots (fixes python.org cafile=None with 0 pip deps)."""
+    global _SSL_CTX_CACHE
+    if _SSL_CTX_CACHE is not None:
+        return _SSL_CTX_CACHE
+    ctx = ssl.create_default_context()
+    sec = shutil.which("security")
+    loaded_any = False
+    if sec:
+        for kc in (
+            "/System/Library/Keychains/SystemRootCertificates.keychain",
+            "/Library/Keychains/System.keychain",
+        ):
+            if not os.path.exists(kc):
+                continue
+            try:
+                proc = subprocess.run([sec, "find-certificate", "-a", "-p", kc], capture_output=True, text=True, timeout=8)
+                if proc.returncode == 0 and "BEGIN CERTIFICATE" in (proc.stdout or ""):
+                    ctx.load_verify_locations(cadata=proc.stdout)
+                    loaded_any = True
+            except Exception:
+                continue
+    if not loaded_any and os.path.isfile("/etc/ssl/cert.pem"):
+        try:
+            ctx.load_verify_locations(cafile="/etc/ssl/cert.pem")
+        except Exception:
+            pass
+    _SSL_CTX_CACHE = ctx
+    return ctx
 
 
 class OllamaMixin:
@@ -36,17 +70,22 @@ class OllamaMixin:
         return (getattr(self, "api_key", None) or "").strip()
 
     def _urlopen_api(self, req, timeout=180):
-        """Open API HTTP request with smart proxy routing (bypass proxy for localhost & domestic APIs)."""
+        """Open API HTTP request with smart proxy routing and macOS system root certificates."""
         host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
         is_direct = host in _LOCAL_HOSTS or any(host == d or host.endswith("." + d) for d in _DIRECT_API_DOMAINS)
+        https_handler = urllib.request.HTTPSHandler(context=_build_macos_ssl_context())
         if is_direct:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), https_handler)
             return opener.open(req, timeout=timeout)
         proxy = self._http_proxy() if hasattr(self, "_http_proxy") else ""
         if proxy:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": proxy, "https": proxy}),
+                https_handler,
+            )
             return opener.open(req, timeout=timeout)
-        return urllib.request.urlopen(req, timeout=timeout)
+        opener = urllib.request.build_opener(https_handler)
+        return opener.open(req, timeout=timeout)
 
     @staticmethod
     def _parse_http_error(exc, label):
