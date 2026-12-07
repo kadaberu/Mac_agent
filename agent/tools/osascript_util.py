@@ -3,10 +3,19 @@
 All dynamic values passed to JXA are JSON-encoded into argv[0] (never interpolated into code).
 """
 
+import hashlib
 import json
+import re
 import subprocess
+import threading
 
 from ..i18n import t
+
+# Central indexed registry of embedded JXA scripts (populated via register_jxa_script)
+JXA_SCRIPTS = {}
+_JXA_LOCK = threading.Lock()
+_VERIFIED_JXA_HASHES = set()
+_JXA_RUN_RE = re.compile(r"\bfunction\s+run\s*\(")
 
 JXA_COMMON_HELPERS = r"""
 function safeStr(v) { return (v === null || v === undefined) ? "" : String(v); }
@@ -107,8 +116,107 @@ def run_applescript(script, app_name="macOS", lang="en", timeout=10):
     return proc.stdout, ""
 
 
+def register_jxa_script(name, source):
+    """Register an embedded JXA script in the central JXA_SCRIPTS index and return it."""
+    with _JXA_LOCK:
+        JXA_SCRIPTS[name] = source
+    return source
+
+
+def check_jxa_syntax(script):
+    """Fast pure-Python structural sanity check for JXA scripts (non-empty, defines run(), balanced delimiters)."""
+    if not isinstance(script, str) or not script.strip():
+        return False, "JXA 脚本为空"
+    if not _JXA_RUN_RE.search(script):
+        return False, "JXA 脚本缺少 function run(...) 入口"
+    stack = []
+    pairs = {"{": "}", "(": ")", "[": "]"}
+    closers = {"}", ")", "]"}
+    in_str = None
+    in_line_comment = False
+    in_block_comment = False
+    escaped = False
+    i = 0
+    n = len(script)
+    while i < n:
+        ch = script[i]
+        nxt = script[i + 1] if i + 1 < n else ""
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+            i += 1
+            continue
+        if in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            in_block_comment = True
+            i += 2
+            continue
+        if ch in ('"', "'", "`"):
+            in_str = ch
+            i += 1
+            continue
+        if ch in pairs:
+            stack.append(pairs[ch])
+        elif ch in closers:
+            if not stack or stack[-1] != ch:
+                return False, f"JXA 语法不匹配：多余或错位的 '{ch}'"
+            stack.pop()
+        i += 1
+    if in_str:
+        return False, f"JXA 语法错误：未闭合的字符串 ({in_str})"
+    if stack:
+        return False, f"JXA 语法错误：未闭合的定界符（期望 {stack[-1]}）"
+    return True, ""
+
+
+def verify_jxa_syntax_jsc(script, timeout=8):
+    """Compile-only JXA syntax check against macOS JavaScriptCore (never executes run())."""
+    ok, err = check_jxa_syntax(script)
+    if not ok:
+        return False, err
+    checker = 'function run(a){ new Function(a[0]); return "OK"; }'
+    try:
+        proc = subprocess.run(
+            ["osascript", "-l", "JavaScript", "-e", checker, "--", script],
+            timeout=timeout, capture_output=True, text=True,
+        )
+    except Exception as exc:
+        return False, f"JavaScriptCore 校验调用失败：{exc}"
+    if proc.returncode != 0 or proc.stdout.strip() != "OK":
+        return False, (proc.stderr or proc.stdout or "syntax error").strip()[:200]
+    return True, ""
+
+
 def run_jxa(script, payload=None, app_name="macOS", lang="en", timeout=15):
-    """Execute a static JXA script with JSON-encoded argv[0] and return (parsed_dict, error_message)."""
+    """Execute a static JXA script with JSON-encoded argv[0] and first-call syntax sanity check."""
+    digest = hashlib.sha256((script or "").encode("utf-8", errors="replace")).hexdigest()
+    with _JXA_LOCK:
+        verified = digest in _VERIFIED_JXA_HASHES
+    if not verified:
+        ok, syn_err = check_jxa_syntax(script)
+        if not ok:
+            return None, f"{app_name} 脚本自检失败：{syn_err}"
+        with _JXA_LOCK:
+            _VERIFIED_JXA_HASHES.add(digest)
     cmd = ["osascript", "-l", "JavaScript", "-e", script]
     if payload is not None:
         cmd.extend(["--", json.dumps(payload, ensure_ascii=False)])

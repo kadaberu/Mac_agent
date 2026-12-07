@@ -68,11 +68,13 @@ Mac_agent/
 │       ├── documents.py     # Unified read_document (PDF/Word/RTF/PPT/Excel), Vision OCR, conversion, PDF tools
 │       └── macos_native.py  # Cached Swift WebKit/PDFKit/Vision helpers (PDF, OCR, JS render) & glyph repair
 ├── tests/
-│   └── test_agent.py        # 67 stdlib unittest regression tests
+│   └── test_agent.py        # 70 stdlib unittest regression tests
 ├── verify_network.py        # End-to-end live network verification script
+├── verify_apple.py          # Read-only native macOS & TCC permission self-check script
+├── pyproject.toml           # Standard PEP 621 packaging metadata (zero pip deps)
 ├── install.sh               # Installs package to ~/.local/share/agent & links ~/.local/bin/*
 ├── run-agent                # `run` command wrapper
-├── vendor/                  # Vendored pypdf + typing_extensions
+├── vendor/                  # Vendored pypdf + typing_extensions (see vendor/README.md)
 ├── README.md                # Documentation
 └── LICENSE                  # MIT License
 ```
@@ -239,10 +241,14 @@ Run the offline unit test suite (zero external dependencies):
 python3 -m unittest discover -s tests -v
 ```
 
-Run live network checks (proxy detection, `search_web`, `fetch_web`, video & creator lookup):
+Run live manual verification scripts (read-only, non-destructive):
 
 ```zsh
+# Live network checks (proxy detection, search_web, fetch_web, video & creator lookup)
 python3 verify_network.py
+
+# Native macOS & TCC permission self-check (Finder, Notes, Reminders, Calendar, Shortcuts, Windows, Volume, Screenshot)
+python3 verify_apple.py --lang en   # supports en / zh / ja; add --skip-screenshot for non-interactive runs
 ```
 
 After making changes locally, redeploy to `~/.local/bin`:
@@ -253,8 +259,9 @@ After making changes locally, redeploy to `~/.local/bin`:
 
 ## Troubleshooting
 
-- **Slow first response**: First call loads the 7B model into memory; subsequent turns stay fast thanks to `QWEN_AGENT_KEEP_ALIVE=15m`, surgical tool routing, streaming chat, and the zero-LLM fast-path.
-- **Network searches fail behind a firewall**: Ensure your local proxy is running before launching `agent`, or set `export QWEN_AGENT_PROXY=http://127.0.0.1:<port>`.
+- **Slow first response**: First call loads the 7B model into memory; subsequent turns stay fast thanks to `MAC_AGENT_KEEP_ALIVE=15m`, surgical tool routing, streaming chat, and the zero-LLM fast-path.
+- **macOS Automation / Accessibility / Screen Recording permission errors**: Run `python3 verify_apple.py` to self-check all native integrations read-only and print exact System Settings guidance in English, Chinese, or Japanese (`--lang en|zh|ja`).
+- **Network searches fail behind a firewall**: Ensure your local proxy is running before launching `agent`, or set `export MAC_AGENT_PROXY=http://127.0.0.1:<port>`.
 - **First native PDF/OCR call takes a few seconds**: The tiny Swift helpers (`WebKit`/`PDFKit` and `Vision`) compile once and cache into `~/.local-file-agent/bin/`, after which OCR and PDF conversions run in sub-second to a few seconds.
 
 ## License

@@ -2201,7 +2201,16 @@ class TestCoreAndFileSafety(unittest.TestCase):
     def test_capture_screen_modes_ocr_chain_and_cleanup(self):
         self.a.audit_log = os.path.join(self.tmpdir, "audit.log")
 
-        # 1) Fullscreen capture saved inside workspace
+        # 1) Fullscreen + save=True requires _ask confirmation (cancel -> cancelled & confirmed=False; allow -> saved & audited)
+        with patch("shutil.which", return_value="/usr/sbin/screencapture"), \
+             patch.object(self.a, "_ask", return_value=False) as mock_ask_no, \
+             patch("subprocess.run") as mock_sub_no:
+            cancelled = self.a.execute_tool("capture_screen", {"mode": "fullscreen", "dst": "screen.png"})
+        self.assertTrue(cancelled.get("cancelled"))
+        self.assertEqual(cancelled.get("capture_type"), "fullscreen")
+        mock_ask_no.assert_called_once()
+        mock_sub_no.assert_not_called()
+
         def fake_cap_ok(cmd, **kw):
             out_path = cmd[-1]
             with open(out_path, "wb") as fh:
@@ -2209,14 +2218,18 @@ class TestCoreAndFileSafety(unittest.TestCase):
             return MagicMock(returncode=0, stdout="", stderr="")
 
         with patch("shutil.which", return_value="/usr/sbin/screencapture"), \
+             patch.object(self.a, "_ask", return_value=True) as mock_ask_yes, \
              patch("subprocess.run", side_effect=fake_cap_ok) as mock_run:
             saved = self.a.execute_tool("capture_screen", {"mode": "fullscreen", "dst": "screen.png"})
         self.assertTrue(saved["ok"])
         self.assertTrue(saved["saved"])
+        self.assertEqual(saved["capture_type"], "fullscreen")
+        self.assertIn("全屏截图", saved["action"])
+        mock_ask_yes.assert_called_once()
         self.assertTrue(os.path.isfile(os.path.join(self.tmpdir, "screen.png")))
         self.assertEqual(mock_run.call_args[0][0][:2], ["/usr/sbin/screencapture", "-x"])
 
-        # 2) Interactive selection + direct Apple Vision OCR (transient temp PNG auto-cleaned!)
+        # 2) Interactive selection + direct Apple Vision OCR (exempt from _ask; transient temp PNG cleaned; ocr_text excluded from audit!)
         cap_paths = []
 
         def fake_cap_ocr(cmd, **kw):
@@ -2226,6 +2239,7 @@ class TestCoreAndFileSafety(unittest.TestCase):
             return MagicMock(returncode=0, stdout="", stderr="")
 
         with patch("shutil.which", return_value="/usr/sbin/screencapture"), \
+             patch.object(self.a, "_ask") as mock_ask_sel, \
              patch("subprocess.run", side_effect=fake_cap_ocr) as mock_run, \
              patch("agent.tools.mac_control.native_vision_ocr", return_value={"text": "エラー: 接続が拒否されました"}):
             ocr_cap = self.a.execute_tool("capture_screen", {"mode": "selection", "ocr": True})
@@ -2233,8 +2247,19 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertFalse(ocr_cap["saved"])
         self.assertEqual(ocr_cap["engine"], "apple_vision")
         self.assertIn("接続が拒否されました", ocr_cap["ocr_text"])
+        mock_ask_sel.assert_not_called()
         self.assertIn("-i", mock_run.call_args[0][0])
         self.assertFalse(os.path.exists(cap_paths[0]), "Transient OCR capture must be cleaned up")
+
+        # Verify audit log: cancelled has confirmed=False, confirmed has capture_type='fullscreen', and OCR text is never logged
+        with open(self.a.audit_log, "r", encoding="utf-8") as fh:
+            cap_audits = [json.loads(ln) for ln in fh if ln.strip()]
+        self.assertFalse(cap_audits[0]["confirmed"])
+        self.assertEqual(cap_audits[0]["result"]["capture_type"], "fullscreen")
+        self.assertTrue(cap_audits[1]["confirmed"])
+        self.assertEqual(cap_audits[1]["result"]["capture_type"], "fullscreen")
+        self.assertNotIn("ocr_text", cap_audits[2]["result"])
+        self.assertNotIn("接続が拒否されました", json.dumps(cap_audits, ensure_ascii=False))
 
         # 3) Window mode with delay + Esc cancellation + permission error + sandbox rejection
         with patch("shutil.which", return_value="/usr/sbin/screencapture"), \
@@ -2462,6 +2487,222 @@ class TestCoreAndFileSafety(unittest.TestCase):
         self.assertTrue(r_new["ok"])
         self.assertTrue(r_old["ok"])
         self.assertEqual(mock_open.call_count, 2)
+
+    def test_r3_pure_python_parsers_geometry_priority_and_state_edge_cases(self):
+        import datetime as _dt
+        from agent.tools.apple_apps import AppleProductivityMixin
+        from agent.tools.apple_parsing import (
+            _add_months,
+            _expand_rrule_occurrences,
+            _parse_datetime_spec,
+            _parse_time_fragment,
+        )
+        from agent.tools.mac_control import (
+            _parse_cpu_usage,
+            _parse_pmset_battery,
+            _parse_vm_stat_memory,
+            _parse_wifi_info,
+        )
+        from agent.tools.system import _LAYOUT_FRACTIONS, _compute_window_rect, _normalize_layout
+
+        # 1) _add_months: month-end clamping, leap year, and year rollover
+        self.assertEqual(_add_months(_dt.datetime(2026, 1, 31, 9, 0), 1), _dt.datetime(2026, 2, 28, 9, 0))
+        self.assertEqual(_add_months(_dt.datetime(2024, 1, 31, 9, 0), 1), _dt.datetime(2024, 2, 29, 9, 0))
+        self.assertEqual(_add_months(_dt.datetime(2026, 3, 31, 9, 0), 1), _dt.datetime(2026, 4, 30, 9, 0))
+        self.assertEqual(_add_months(_dt.datetime(2026, 11, 30, 9, 0), 2), _dt.datetime(2027, 1, 30, 9, 0))
+
+        # 2) _parse_time_fragment & _parse_datetime_spec edge/negative cases
+        ref = _dt.datetime(2026, 12, 7, 12, 0)
+        self.assertEqual(_parse_time_fragment("12am"), (0, 0))
+        self.assertEqual(_parse_time_fragment("12pm"), (12, 0))
+        self.assertEqual(_parse_time_fragment("12:30 am"), (0, 30))
+        self.assertIsNone(_parse_time_fragment(""))
+        self.assertIsNone(_parse_time_fragment("no time here"))
+        self.assertEqual(_parse_datetime_spec("yesterday", now=ref)["parts"][:3], [2026, 12, 6])
+        self.assertEqual(_parse_datetime_spec("昨日 08:15", now=ref)["parts"], [2026, 12, 6, 8, 15])
+        for bad in ("", "2026-02-30", "2026-12-08 25:99", "tomorrow banana"):
+            with self.assertRaises(ValueError):
+                _parse_datetime_spec(bad, now=ref)
+
+        # 3) _expand_rrule_occurrences: MONTHLY clamping, YEARLY, UNTIL cutoff, unsupported FREQ, bad input
+        ev_monthly = {
+            "uid": "m1", "title": "Month End", "calendar": "Work",
+            "start": "2026-01-31 10:00", "end": "2026-01-31 11:00",
+            "recurrence": "FREQ=MONTHLY;UNTIL=20260405",
+        }
+        m_occs = _expand_rrule_occurrences(ev_monthly, _dt.datetime(2026, 1, 1), _dt.datetime(2026, 6, 1))
+        self.assertEqual([o["start"] for o in m_occs], ["2026-01-31 10:00", "2026-02-28 10:00", "2026-03-28 10:00"])
+
+        ev_yearly = {
+            "uid": "y1", "title": "Anniversary", "calendar": "Personal",
+            "start": "2024-02-29 09:00", "end": "2024-02-29 10:00",
+            "recurrence": "FREQ=YEARLY;COUNT=3",
+        }
+        y_occs = _expand_rrule_occurrences(ev_yearly, _dt.datetime(2024, 1, 1), _dt.datetime(2028, 1, 1))
+        self.assertEqual([o["start"] for o in y_occs], ["2024-02-29 09:00", "2025-02-28 09:00", "2026-02-28 09:00"])
+
+        ev_biweekly = {
+            "uid": "bw1", "title": "Biweekly", "calendar": "Work",
+            "start": "2026-12-07 14:00", "end": "2026-12-07 15:00",
+            "recurrence": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR;UNTIL=20261225T235959Z",
+            "excluded_dates": ["2026-12-11 14:00"],
+        }
+        bw_occs = _expand_rrule_occurrences(ev_biweekly, _dt.datetime(2026, 12, 1), _dt.datetime(2027, 1, 1))
+        self.assertEqual([o["start"] for o in bw_occs], ["2026-12-07 14:00", "2026-12-21 14:00", "2026-12-25 14:00"])
+
+        self.assertEqual(_expand_rrule_occurrences({"start": "bad"}, _dt.datetime(2026, 1, 1), _dt.datetime(2026, 2, 1)), [])
+        self.assertEqual(
+            _expand_rrule_occurrences({"start": "2026-12-01 10:00", "end": "2026-12-01 11:00", "recurrence": "FREQ=HOURLY"}, _dt.datetime(2026, 12, 1), _dt.datetime(2026, 12, 2)),
+            [],
+        )
+
+        # 4) Window layout normalization & boundary math across all 14 layouts on secondary monitor offset
+        self.assertEqual(_normalize_layout("  Left-Half "), "left")
+        self.assertEqual(_normalize_layout("右3分の2"), "right_two_thirds")
+        self.assertEqual(_normalize_layout("unknown_layout"), "")
+        vis_x, vis_y, vis_w, vis_h = 1470, 25, 1920, 1055
+        for lay in _LAYOUT_FRACTIONS:
+            rect = _compute_window_rect(lay, vis_x, vis_y, vis_w, vis_h)
+            self.assertGreaterEqual(rect["x"], vis_x)
+            self.assertGreaterEqual(rect["y"], vis_y)
+            self.assertLessEqual(rect["x"] + rect["width"], vis_x + vis_w + 1)
+            self.assertLessEqual(rect["y"] + rect["height"], vis_y + vis_h + 1)
+            self.assertGreater(rect["width"], 0)
+            self.assertGreater(rect["height"], 0)
+        with self.assertRaises(ValueError):
+            _compute_window_rect("diagonal_split", 0, 0, 1440, 900)
+
+        # 5) Reminder priority mapping (ints, numeric strings, EN/ZH/JA labels, invalid)
+        p = AppleProductivityMixin._parse_priority
+        self.assertEqual(p(0), 0)
+        self.assertEqual(p(1), 1)
+        self.assertEqual(p(2), 1)
+        self.assertEqual(p(6), 5)
+        self.assertEqual(p(8), 9)
+        self.assertEqual(p("5"), 5)
+        self.assertEqual(p("urgent"), 1)
+        self.assertEqual(p("紧急"), 1)
+        self.assertEqual(p("中"), 5)
+        self.assertEqual(p("低"), 9)
+        self.assertEqual(p("なし"), 0)
+        self.assertEqual(p("nonsense"), 0)
+        self.assertEqual(p(None), 0)
+
+        # 6) Hardware status parser negative / empty edge cases
+        self.assertEqual(_parse_pmset_battery(""), {"present": False, "power_source": "unknown"})
+        mem_zero = _parse_vm_stat_memory("", 0)
+        self.assertEqual(mem_zero["total_gb"], 0.0)
+        self.assertEqual(mem_zero["used_percent"], 0.0)
+        cpu_empty = _parse_cpu_usage(top_raw="", ps_raw="bad\nnotnum\n", cores=4, brand="Apple M4")
+        self.assertEqual(cpu_empty["cores"], 4)
+        self.assertEqual(cpu_empty["used_percent"], 0.0)
+        wifi_off = _parse_wifi_info(airport_raw="You are not associated with an AirPort network.", ifconfig_raw="\tstatus: inactive\n")
+        self.assertFalse(wifi_off["connected"])
+        self.assertEqual(wifi_off["ssid"], "")
+
+        # 7) Caffeinate state edge cases: corrupt file, dead PID, and reused non-caffeinate PID protection
+        st_file = os.path.join(self.tmpdir, "caf_edge.json")
+        self.a.caffeinate_state_file = st_file
+        self.assertIsNone(self.a._read_caffeinate_state())
+        with open(st_file, "w", encoding="utf-8") as fh:
+            fh.write("{corrupt json")
+        self.assertIsNone(self.a._read_caffeinate_state())
+        with open(st_file, "w", encoding="utf-8") as fh:
+            json.dump({"pid": 999991, "minutes": 10}, fh)
+        with patch("os.kill", side_effect=ProcessLookupError):
+            self.assertIsNone(self.a._read_caffeinate_state())
+        # Reused PID belonging to python3 must NOT receive SIGTERM!
+        with patch("os.kill") as mock_kill, \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="python3\n", stderr="")):
+            stopped, _prev = self.a._stop_managed_caffeinate()
+        self.assertFalse(stopped)
+        self.assertEqual(mock_kill.call_count, 1)  # only the liveness probe os.kill(pid, 0), never SIGTERM
+        self.assertFalse(os.path.exists(st_file))
+
+    def test_r4_legacy_tool_aliases_exhaustive_equivalence_and_precedence(self):
+        from agent.tools import _LEGACY_TOOL_ALIASES
+
+        # Every single alias in _LEGACY_TOOL_ALIASES must have an explicit 1:1 equivalence case here
+        alias_cases = {
+            "read_pdf": ("_tool_read_document", {"path": "a.pdf"}, "read_document", {"path": "a.pdf"}),
+            "read_word": ("_tool_read_document", {"path": "a.docx"}, "read_document", {"path": "a.docx"}),
+            "read_rtf": ("_tool_read_document", {"path": "a.rtf"}, "read_document", {"path": "a.rtf"}),
+            "read_slides": ("_tool_read_document", {"path": "a.pptx", "slides": "1-2"}, "read_document", {"path": "a.pptx", "slides": "1-2"}),
+            "read_excel": ("_tool_read_document", {"path": "a.xlsx", "sheet": "S1"}, "read_document", {"path": "a.xlsx", "sheet": "S1"}),
+            "read_clipboard": ("_tool_clipboard", {}, "clipboard", {"action": "read"}),
+            "write_clipboard": ("_tool_clipboard", {"text": "abc"}, "clipboard", {"action": "write", "text": "abc"}),
+            "open_app": ("_tool_app_control", {"name": "Safari"}, "app_control", {"action": "open", "name": "Safari"}),
+            "close_app": ("_tool_app_control", {"name": "Safari"}, "app_control", {"action": "close", "name": "Safari"}),
+            "manage_apps": ("_tool_app_control", {"action": "frontmost"}, "app_control", {"action": "frontmost"}),
+            "open_tab": ("_tool_open_url", {"url": "https://example.com"}, "open_url", {"url": "https://example.com"}),
+            "add_bookmark": ("_tool_bookmarks", {"name": "GH", "url": "https://github.com"}, "bookmarks", {"action": "add", "name": "GH", "url": "https://github.com"}),
+            "list_bookmarks": ("_tool_bookmarks", {"query": "gh"}, "bookmarks", {"action": "list", "query": "gh"}),
+            "open_bookmark": ("_tool_bookmarks", {"name": "GH"}, "bookmarks", {"action": "open", "name": "GH"}),
+            "delete_bookmark": ("_tool_bookmarks", {"name": "GH"}, "bookmarks", {"action": "delete", "name": "GH"}),
+            "finder_selection": ("_tool_finder", {}, "finder", {"action": "selection"}),
+            "reveal_in_finder": ("_tool_finder", {"path": "a.txt"}, "finder", {"action": "reveal", "path": "a.txt"}),
+            "search_creator": ("_tool_lookup_creator", {"site": "youtube", "name": "Linus"}, "lookup_creator", {"site": "youtube", "name": "Linus", "open_search_page": True}),
+        }
+
+        # Guard: fails immediately if _LEGACY_TOOL_ALIASES gains/loses an entry without updating tests
+        self.assertEqual(set(alias_cases), set(_LEGACY_TOOL_ALIASES))
+
+        for legacy_name, (handler_attr, legacy_args, canon_name, canon_args) in alias_cases.items():
+            seen = []
+
+            def fake_handler(received, _seen=seen):
+                _seen.append(dict(received))
+                return {"ok": True, "echo": received}
+
+            with patch.object(self.a, handler_attr, side_effect=fake_handler):
+                res_legacy = self.a.execute_tool(legacy_name, dict(legacy_args))
+                res_canon = self.a.execute_tool(canon_name, dict(canon_args))
+            self.assertEqual(res_legacy, res_canon, f"Alias mismatch: {legacy_name} vs {canon_name}")
+            self.assertEqual(seen[0], seen[1], f"Merged args mismatch for {legacy_name}")
+
+        # Preset merge precedence: explicit caller args override preset without mutating caller dict
+        caller = {"action": "activate", "name": "Safari"}
+        canon, merged = self.a._resolve_tool_call("open_app", caller)
+        self.assertEqual(canon, "app_control")
+        self.assertEqual(merged, {"action": "activate", "name": "Safari"})
+        self.assertEqual(caller, {"action": "activate", "name": "Safari"})
+
+        canon2, merged2 = self.a._resolve_tool_call("search_creator", {"site": "youtube", "name": "x", "open_search_page": False})
+        self.assertEqual(canon2, "lookup_creator")
+        self.assertFalse(merged2["open_search_page"])
+
+        canon3, merged3 = self.a._resolve_tool_call("read_clipboard", None)
+        self.assertEqual((canon3, merged3), ("clipboard", {"action": "read"}))
+
+    def test_s2_jxa_registry_and_syntax_sanity_check(self):
+        from agent.tools.osascript_util import (
+            JXA_SCRIPTS,
+            check_jxa_syntax,
+            run_jxa,
+            verify_jxa_syntax_jsc,
+        )
+
+        expected_keys = {
+            "finder_selection", "apple_notes", "apple_reminders", "apple_calendar",
+            "manage_apps", "window_layout", "system_control",
+        }
+        self.assertTrue(expected_keys.issubset(set(JXA_SCRIPTS)))
+        for name, src in JXA_SCRIPTS.items():
+            ok, err = check_jxa_syntax(src)
+            self.assertTrue(ok, f"Structural sanity check failed for {name}: {err}")
+            if sys.platform == "darwin":
+                ok_jsc, err_jsc = verify_jxa_syntax_jsc(src)
+                self.assertTrue(ok_jsc, f"JavaScriptCore compile failed for {name}: {err_jsc}")
+
+        # Broken scripts must fail run_jxa BEFORE invoking subprocess.run
+        with patch("subprocess.run") as mock_sub:
+            data1, err1 = run_jxa("const x = 1;", app_name="Test")
+            data2, err2 = run_jxa("function run(a) { if (true) { return 1; }", app_name="Test")
+        self.assertIsNone(data1)
+        self.assertIn("入口", err1)
+        self.assertIsNone(data2)
+        self.assertIn("未闭合", err2)
+        mock_sub.assert_not_called()
 
 
 if __name__ == "__main__":

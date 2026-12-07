@@ -10,6 +10,7 @@ from .osascript_util import (
     JXA_PROCESS_HELPERS,
     escape_applescript_string,
     has_ascii_control_chars,
+    register_jxa_script,
 )
 
 # Normalized screen fractions (x, y, width, height) relative to NSScreen.visibleFrame
@@ -189,6 +190,9 @@ function run(argv) {
   });
 }
 """
+
+register_jxa_script("manage_apps", _JXA_MANAGE_APPS)
+register_jxa_script("window_layout", _JXA_WINDOW_LAYOUT)
 
 
 def _normalize_layout(raw):

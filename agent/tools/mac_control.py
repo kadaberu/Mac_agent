@@ -12,7 +12,7 @@ import tempfile
 from ..config import MAX_READ_CHARS
 from ..i18n import t
 from .macos_native import native_vision_ocr
-from .osascript_util import classify_tcc_error
+from .osascript_util import classify_tcc_error, register_jxa_script
 from .system import _compute_window_rect  # noqa: F401 (backward-compatible re-export)
 
 _CAFFEINATE_STATE_DEFAULT = os.path.expanduser("~/.local-file-agent/caffeinate.json")
@@ -66,6 +66,8 @@ function run(argv) {
   return JSON.stringify({ error: "不支持的系统控制操作：" + action });
 }
 """
+
+register_jxa_script("system_control", _JXA_SYSTEM_CONTROL)
 
 
 def _parse_pmset_battery(raw):
@@ -480,6 +482,17 @@ class MacControlMixin:
             else:
                 stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
                 target = self._resolve(os.path.join("~/Desktop", f"screenshot-{stamp}.png"), write=True)
+            if norm_mode == "fullscreen":
+                lang = getattr(self, "active_lang", "en")
+                if not self._ask([t("ask_capture_fullscreen", lang, dst=self._display(target))]):
+                    cancel_res = {
+                        "error": "用户取消",
+                        "cancelled": True,
+                        "mode": norm_mode,
+                        "capture_type": norm_mode,
+                    }
+                    self._audit("capture_screen", args, cancel_res, False)
+                    return cancel_res
             os.makedirs(os.path.dirname(target) or self.root, exist_ok=True)
         else:
             fd, tmp_file = tempfile.mkstemp(prefix="mac-agent-cap-", suffix=".png")
@@ -509,15 +522,17 @@ class MacControlMixin:
             if not os.path.isfile(target) or os.path.getsize(target) == 0:
                 return {"error": "用户取消了截图或未生成图像文件", "cancelled": True}
 
-            res = {"ok": True, "mode": norm_mode, "saved": keep_file}
+            res = {"ok": True, "mode": norm_mode, "capture_type": norm_mode, "saved": keep_file}
             if keep_file:
                 disp = self._display(target)
                 res["path"] = target
                 res["display_path"] = disp
                 res["size"] = os.path.getsize(target)
-                res["action"] = f"已截图保存至 {disp}"
+                res["action"] = (
+                    f"已执行全屏截图并保存至 {disp}" if norm_mode == "fullscreen" else f"已截图保存至 {disp}"
+                )
             else:
-                res["action"] = "已完成临时截屏"
+                res["action"] = "已完成临时全屏截屏" if norm_mode == "fullscreen" else "已完成临时截屏"
 
             if run_ocr:
                 try:

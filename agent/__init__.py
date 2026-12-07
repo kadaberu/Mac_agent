@@ -1,9 +1,11 @@
-"""agent — Local macOS AI terminal assistant powered by Ollama."""
+"""agent — Local macOS AI terminal assistant powered by Ollama, OpenAI-compatible APIs, and Claude."""
 
 import os
 import sys
 import types
 import typing
+
+__version__ = "1.1.1"
 
 _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 _VENDOR_DIR = os.path.join(_PKG_ROOT, "vendor")
@@ -47,6 +49,7 @@ from .profiles import PROVIDER_PRESETS, load_profiles, upsert_profile  # noqa: E
 from .schemas import TOOLS  # noqa: E402
 
 __all__ = [
+    "__version__",
     "Agent",
     "main",
     "TOOLS",

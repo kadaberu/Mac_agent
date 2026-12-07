@@ -257,7 +257,10 @@ class CLIMixin:
 
 
 def run_cli(agent_cls):
+    from . import __version__
+
     parser = argparse.ArgumentParser(description="Local terminal file & web assistant (mac-agent)")
+    parser.add_argument("--version", action="version", version=f"mac-agent {__version__}")
     parser.add_argument("--root", default=".", help="working dir; agent may only modify files inside it (default: current dir)")
     parser.add_argument("--profile", default=None, help="saved profile or preset name (ollama / claude / deepseek / openai / gemini / openrouter / lmstudio / ...)")
     parser.add_argument("--backend", default=None, choices=SUPPORTED_BACKENDS, help="override backend protocol: ollama / openai / anthropic")

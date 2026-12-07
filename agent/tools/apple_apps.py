@@ -21,6 +21,7 @@ from .apple_parsing import (  # noqa: F401 (re-exported for convenience)
 from .osascript_util import (
     JXA_DATE_HELPERS as _JXA_DATE_HELPERS,
     has_ascii_control_chars,
+    register_jxa_script,
     run_jxa,
 )
 
@@ -674,6 +675,11 @@ function run(argv) {
   return JSON.stringify({ error: "不支持的日历操作：" + action });
 }
 """
+
+register_jxa_script("finder_selection", _JXA_FINDER_SELECTION)
+register_jxa_script("apple_notes", _JXA_NOTES)
+register_jxa_script("apple_reminders", _JXA_REMINDERS)
+register_jxa_script("apple_calendar", _JXA_CALENDAR)
 
 
 class AppleProductivityMixin:
