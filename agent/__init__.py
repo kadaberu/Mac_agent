@@ -5,7 +5,7 @@ import sys
 import types
 import typing
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
 _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 _VENDOR_DIR = os.path.join(_PKG_ROOT, "vendor")
