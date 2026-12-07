@@ -362,6 +362,7 @@ class DocumentToolsMixin:
             result["ocr_used"] = True
             if ocr_pages is not None:
                 result["ocr_pages"] = ocr_pages
+        self._turn_saw_untrusted = True
         return result
 
     def _tool_read_document(self, args):

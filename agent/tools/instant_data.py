@@ -75,7 +75,6 @@ _CITY_TIMEZONES = {
     "utc": ("UTC", "UTC"),
     "gmt": ("GMT", "UTC"),
     "東京": ("東京", "Asia/Tokyo"),
-    "大阪": ("大阪", "Asia/Tokyo"),
     "京都": ("京都", "Asia/Tokyo"),
     "札幌": ("札幌", "Asia/Tokyo"),
     "福岡": ("福岡", "Asia/Tokyo"),

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -150,6 +151,8 @@ class WebSearchMixin(HttpClientMixin):
         raw = (raw or "").strip()
         if not raw:
             return None, "", []
+        if self._has_explicit_scheme(raw) and not re.match(r"^https?://", raw, re.I):
+            return None, "", []
 
         direct = self._normalize_url(raw)
         if direct:
@@ -213,9 +216,16 @@ class WebSearchMixin(HttpClientMixin):
 
     def _tool_open_url(self, args):
         url = (args.get("url") or "").strip()
+        if self._has_explicit_scheme(url) and not re.match(r"^https?://", url, re.I):
+            return {"error": f"安全策略仅允许 http/https 协议，已拒绝：{url}"}
         target, title, cands = self._resolve_site_url(url)
         if not target:
             return {"error": f"无法识别或搜到网站：{url}（请检查名称或提供完整网址）"}
+        if not self._is_http_url(target):
+            return {"error": f"安全策略仅允许打开 http/https 网址：{target}"}
+        blocked = self._guard_exfiltration(target, "open_url")
+        if blocked:
+            return blocked
         label = f"{title}（{target}）" if (title and title != url and title != target) else target
         res = self._open_and_audit(target, "open_url", args, f"已在浏览器打开 {label}")
         if res.get("ok"):
@@ -755,6 +765,8 @@ class WebSearchMixin(HttpClientMixin):
             result["regex"] = regex_str
         if page_excerpts:
             result["page_excerpts"] = page_excerpts
+        if results or page_excerpts:
+            self._turn_saw_untrusted = True
         self._audit("search_web", args, {"ok": True, "count": len(results), "opened": opened}, True)
         return result
 
@@ -769,6 +781,8 @@ class WebSearchMixin(HttpClientMixin):
             if err:
                 return {"error": err}
             raw = info["url"]
+        if self._has_explicit_scheme(raw) and not re.match(r"^https?://", raw, re.I):
+            return {"error": f"安全策略仅允许 http/https 协议，已拒绝：{raw}"}
         regex_str = (args.get("regex") or "").strip()
         extract_links = bool(args.get("extract_links", False))
         render_js = args.get("render_js")  # True=强制, False=禁用, None=自动兜底
@@ -782,6 +796,12 @@ class WebSearchMixin(HttpClientMixin):
         if not normalized:
             return {"error": f"无法识别或搜到网站：{raw}（例如 https://www.python.org、少数派 或 github.com/openai/codex）"}
         target = self._normalize_media_url(normalized)
+        ok_url, url_err = self._validate_public_http_url(target)
+        if not ok_url:
+            return {"error": url_err}
+        blocked = self._guard_exfiltration(target, "fetch_web")
+        if blocked:
+            return blocked
         yt = shutil.which("yt-dlp")
         raw_html_text = ""
         rendered_links = None
@@ -873,6 +893,7 @@ class WebSearchMixin(HttpClientMixin):
             }
             if links is not None:
                 out["links"] = links
+            self._turn_saw_untrusted = True
             return out
 
         truncated = len(content) > MAX_READ_CHARS
@@ -884,6 +905,7 @@ class WebSearchMixin(HttpClientMixin):
         }
         if links is not None:
             out["links"] = links
+        self._turn_saw_untrusted = True
         return out
 
     # ---------- 安全文件下载 ----------
@@ -907,9 +929,14 @@ class WebSearchMixin(HttpClientMixin):
             raw_url = info["url"]
         if not raw_url:
             return {"error": "url 不能为空"}
+        if self._has_explicit_scheme(raw_url) and not re.match(r"^https?://", raw_url, re.I):
+            return {"error": f"仅支持 http/https 下载链接：{raw_url}"}
         url = self._normalize_url(raw_url) or raw_url
         if not re.match(r"^https?://", url, re.I):
             return {"error": f"仅支持 http/https 下载链接：{raw_url}"}
+        ok_url, url_err = self._validate_public_http_url(url)
+        if not ok_url:
+            return {"error": url_err}
 
         raw_dst = (args.get("dst") or args.get("output") or "").strip()
         inferred = self._infer_download_name(url)
@@ -933,7 +960,8 @@ class WebSearchMixin(HttpClientMixin):
         try:
             for p in plans:
                 cmd = [
-                    "curl", "-fsSL", "--connect-timeout", "8", "--max-time", "180",
+                    "curl", "-fsSL", "--proto", "=http,https", "--proto-redir", "=http,https",
+                    "--connect-timeout", "8", "--max-time", "180",
                     "--max-filesize", str(_MAX_DOWNLOAD_BYTES),
                     "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
                     "-o", tmp_dst,

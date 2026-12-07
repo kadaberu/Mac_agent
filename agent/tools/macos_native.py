@@ -739,8 +739,21 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
             mode = "slides"
             html_input = fixed_path
         elif ext == "html":
+            # 复制到临时 workdir 再交由 WebKit 渲染，避免在只读或沙箱外的源目录写入 _mac_agent_render.html
+            with open(src_path, "r", encoding="utf-8", errors="replace") as fh:
+                raw_html = fh.read()
+            src_dir = os.path.dirname(os.path.realpath(src_path))
+            base_href = f"file://{_html.escape(src_dir, quote=True)}/"
+            if not re.search(r"<base\b", raw_html, re.I):
+                base_tag = f'<base href="{base_href}">'
+                if re.search(r"<head\b[^>]*>", raw_html, re.I):
+                    raw_html = re.sub(r"(<head\b[^>]*>)", rf"\1{base_tag}", raw_html, count=1, flags=re.I)
+                else:
+                    raw_html = base_tag + raw_html
+            html_input = os.path.join(workdir, "doc.html")
+            with open(html_input, "w", encoding="utf-8") as fh:
+                fh.write(raw_html)
             mode = "doc"
-            html_input = src_path
         elif ext in ("md", "markdown"):
             with open(src_path, "r", encoding="utf-8", errors="replace") as fh:
                 md_text = fh.read()

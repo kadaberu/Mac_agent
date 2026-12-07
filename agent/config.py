@@ -36,7 +36,7 @@ MAX_READ_BYTES = 512 * 1024
 MAX_READ_CHARS = 30000
 MAX_WRITE_CHARS = 100000
 MAX_TOTAL_CHARS = 50000
-CHAT_MAX_TOTAL_CHARS = 6000
+CHAT_MAX_TOTAL_CHARS = 18000
 MAX_TOOL_RESULT_CHARS = 20000
 MAX_TOOL_ROUNDS = 12
 MAX_NO_EXT_BYTES = 64 * 1024
@@ -224,10 +224,10 @@ TOOL_GROUP_KEYWORDS = {
     "file_read": {
         "en": [
             r"\.(?:txt|md|py|sh|js|ts|json|csv|yaml|yml|log|conf|c|cpp|h|rs)\b",
-            "scan", "read", "find", "file", "folder", "directory", "script", "regex", "regexp",
+            "scan", "read", "find", "files?", "folders?", "director(?:y|ies)", "scripts?", "regex", "regexp",
         ],
         "zh": [
-            "扫描", "读取", "阅读", "查看", "找一下", "找个", "找一个", "查找", "搜索", "搜",
+            "扫描", "读取", "阅读", "查看", "找一下", "找个", "找一个", "查找", "搜索", "搜一下", "搜下", "搜一搜",
             "正则", "匹配", "文件", "目录", "文件夹", "脚本", "代码", "桌面", "下载", "文档",
         ],
         "ja": [
@@ -246,7 +246,7 @@ TOOL_GROUP_KEYWORDS = {
         "ja": ["作成", "新規", "書き込", "保存", "変更", "置換", "一括", "移動", "リネーム", "名前変更", "コピー", "削除", "整理"],
     },
     "doc_read": {
-        "en": ["pdf", "word", "docx", "doc", "rtf", "ppt", "pptx", "excel", "xlsx", "slide", "spreadsheet"],
+        "en": ["pdfs?", "word", "docx", "docs?", "documents?", "rtf", "ppts?", "pptx", "excel", "xlsx", "slides?", "spreadsheets?"],
         "zh": ["课件", "幻灯片", "表格", "合同", "报告", "简历"],
         "ja": ["スライド", "資料", "表計算"],
     },
@@ -295,12 +295,12 @@ TOOL_GROUP_KEYWORDS = {
             r"https?://", r"www\.", r"\b[a-z0-9\-]+\.(?:com|cn|org|net|io|edu|gov|dev|ai|jp)\b",
             "github", "google", "bing", "baidu", "duckduckgo", "brave",
             "zhihu", "weibo", "pixiv", "twitter", "reddit", "deepseek", "chatgpt", "steam",
-            "search", "open", "fetch", "website", "url", "link",
-            "weather", "forecast", "news", "stock", "price", r"exchange\s+rate",
+            "search", "open", "fetch", "websites?", "urls?", "links?",
+            "weather", "forecast", "news", "stocks?", "prices?", r"exchange\s+rate",
             "currency", "crypto", "bitcoin", "ethereum", "gold", "silver", "nasdaq", r"time\s+in", "latest",
         ],
         "zh": [
-            "网页", "网站", "官网", "浏览器", "上网", "联网", "检索", "搜索", "搜一下", "搜",
+            "网页", "网站", "官网", "浏览器", "上网", "联网", "检索", "搜索", "搜一下", "搜下", "搜一搜",
             "查一下", "查查", "查询", "访问", "脚本", "找一下", "找个", "找一个",
             "天气", "气温", "几度", "预报", "下雨", "台风", "空气质量", "新闻", "热搜", "头条",
             "汇率", "兑换", "换算", "货币", "港币", "美元", "日元", "欧元", "英镑",
@@ -333,19 +333,19 @@ TOOL_GROUP_KEYWORDS = {
         "ja": ["タブ", r"現在の(?:タブ|ページ)", r"今の(?:タブ|ページ)", r"開いている(?:タブ|ページ)", "閲覧履歴", "履歴", r"重複.{0,4}タブ"],
     },
     "video": {
-        "en": ["youtube", "bilibili", "lookup", "video", "channel"],
+        "en": ["youtube", "bilibili", "lookup", "videos?", "channels?"],
         "zh": ["视频", "播放", "频道", "博主", "UP主", "主页", "首页", "空间", "油管", "b站", "哔哩哔哩"],
         "ja": ["動画", "再生", "チャンネル", "ユーチューブ", "ニコニコ", "ムービー"],
     },
     "bookmark": {
-        "en": ["bookmark", "tab"],
+        "en": ["bookmarks?", "tabs?"],
         "zh": ["收藏", "书签", "新标签", "标签页"],
         "ja": ["ブックマーク", "お気に入り", "タブ"],
     },
     "app": {
         "en": [
             "Safari", "Chrome", "WeChat", "VSCode", "Photoshop", "QQ", "Outlook", "Word", "Excel", "PPT",
-            "Cursor", "Xcode", "Preview", "iTerm", "Slack", "Notion", "Obsidian", "app",
+            "Cursor", "Xcode", "Preview", "iTerm", "Slack", "Notion", "Obsidian", "apps?", "applications?",
             r"running\s+apps?", "frontmost", r"active\s+app", r"switch\s+to", r"hide\s+(?:app|window)",
         ],
         "zh": ["应用", "软件", "程序", "关闭", "退出", "打开", "微信", "网易云", "预览", "运行哪些", "正在运行", "前台", "切到", "切换到", "隐藏"],
@@ -353,7 +353,7 @@ TOOL_GROUP_KEYWORDS = {
     },
     "window": {
         "en": [
-            "window", r"split\s+screen", r"left\s+half", r"right\s+half",
+            "windows?", r"split\s+screen", r"left\s+half", r"right\s+half",
             r"(?:on|to)\s+the\s+(?:left|right)\b", r"\bsnap\s+.{1,24}\s+(?:left|right)\b",
             "maximize", "fullscreen", r"center\s+window", r"tile\s+window",
         ],
@@ -362,10 +362,10 @@ TOOL_GROUP_KEYWORDS = {
     },
     "sys_ctl": {
         "en": [
-            "volume", "mute", "unmute", r"dark\s+mode", r"light\s+mode", "notification", "notify",
+            "volume", "mute", "unmute", r"dark\s+mode", r"light\s+mode", "notifications?", "notify",
             "caffeinate", r"prevent\s+sleep", r"keep\s+.{1,20}\s+awake", r"stay\s+awake",
             r"sleep\s+(?:my\s+)?mac", r"put\s+(?:my\s+)?mac\s+to\s+sleep",
-            "battery", r"disk\s+space", "storage", r"\bcpu\b", r"\bram\b", r"memory\s+usage", r"wi-?fi", r"system\s+status",
+            "battery", r"disk\s+space", "storage", r"\bcpu\b", r"\bram\b", r"memory\s+usage", r"\bwi-?fi\b", r"system\s+status",
         ],
         "zh": [
             "音量", "声音", "静音", "深色模式", "浅色模式", "暗黑模式", "亮色模式",
@@ -432,14 +432,23 @@ _EXTRA_INTENT_KEYWORDS = {
 
 
 def compile_keyword_regex(lang_map):
-    """Compile a {'en': [...], 'zh': [...], 'ja': [...]} keyword table into a case-insensitive regex."""
+    """Compile a {'en': [...], 'zh': [...], 'ja': [...]} keyword table into a case-insensitive regex.
+
+    Plain ASCII English keywords are automatically bounded with \\b so substrings like
+    'happy' (app), 'doctor' (doc), 'stable' (tab), or 'already' (read) never false-trigger tools.
+    """
     patterns = []
     seen = set()
     for lang in ("en", "zh", "ja"):
         for item in lang_map.get(lang, ()):
-            if item and item not in seen:
-                seen.add(item)
-                patterns.append(item)
+            if not item:
+                continue
+            pat = item
+            if lang == "en" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-_]*\??", item):
+                pat = rf"\b{item}\b"
+            if pat not in seen:
+                seen.add(pat)
+                patterns.append(pat)
     return re.compile("|".join(patterns), re.I)
 
 

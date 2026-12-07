@@ -4,21 +4,21 @@
 [![Latest Release](https://img.shields.io/github/v/release/kadaberu/Mac_agent?sort=semver)](https://github.com/kadaberu/Mac_agent/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS-black?logo=apple)](https://github.com/kadaberu/Mac_agent)
 
-**A zero-dependency, macOS-native local AI agent built to make 7B models genuinely usable on your daily Mac.**
+**A zero-dependency, macOS-native AI agent built for local 7B Ollama models and cloud APIs.**
 
-No LangChain, no Playwright, no LibreOffice, no cloud API keys — just Python stdlib and native macOS frameworks running safely on top of local [Ollama](https://ollama.com). Private by default, sandboxed with `/undo`, and tuned for small models.
+No LangChain, no Playwright, no LibreOffice, no required cloud API keys — just Python stdlib and native macOS frameworks running on top of local [Ollama](https://ollama.com) by default (with optional multi-provider API switching). Sandboxed with confirmation prompts, `/undo`, and trilingual guardrails.
 
 ## Highlights
 
-- **Local-first & zero pip dependencies** — runs entirely on Python stdlib + bundled `vendor/pypdf` + native macOS frameworks (`QuickLook`, `WebKit`, `PDFKit`, `Vision`, `textutil`, `mdfind`, `sips`); local file contents go only to your on-device Ollama instance.
-- **Native document conversion, OCR & PDF toolkit** — convert `.ppt`/`.pptx`/`.docx`/`.doc`/`.rtf`/`.html`/`.txt` to vector PDF without LibreOffice (with automatic Symbol/Wingdings math glyph repair), extract `.pptx`/`.ppt`/`.xlsx` natively, run offline Apple Vision OCR on images & scanned PDFs, and merge/split/images-to-PDF.
-- **Spotlight instant search, full regex & local-to-web fallback** — search across your Mac in milliseconds with `spotlight_search` (`mdfind` + optional Python regex), run regex searches/line snippets (`search_text`), batch regex text replace or file rename (`regex_replace`), filter/extract web results by regex (`search_web`/`fetch_web`), and fall back to web search when a local script is missing.
+- **Local-first & zero pip dependencies** — runs entirely on Python stdlib + bundled `vendor/pypdf` + native macOS frameworks (`QuickLook`, `WebKit`, `PDFKit`, `Vision`, `textutil`, `mdfind`, `sips`). When using the default local Ollama profile, file contents stay on-device; when switched to a cloud profile, prompts and read files are sent to that configured provider.
+- **Native document conversion, OCR & PDF toolkit** — convert `.ppt`/`.pptx`/`.docx`/`.doc`/`.md`/`.rtf`/`.html`/`.txt` to vector PDF without LibreOffice (with automatic Symbol/Wingdings math glyph repair), extract `.pptx`/`.ppt`/`.xlsx` natively, run offline Apple Vision OCR on images & scanned PDFs, and merge/split/images-to-PDF.
+- **Spotlight instant search, full regex & local-to-web fallback** — search across your Mac in milliseconds with `spotlight_search` (`mdfind` + optional Python regex), run regex searches/line snippets (`search_text`), encoding-preserving batch regex text replace or file rename (`regex_replace`), filter/extract web results by regex (`search_web`/`fetch_web`), and fall back to web search when a local script is missing.
 - **Native Apple productivity & deep macOS control** — unified **Finder** (`finder`: selection & reveal), **Apple Notes** (`apple_notes`), **Reminders** (`apple_reminders`), **Calendar** (`apple_calendar` with RRULE expansion), **Shortcuts** (`apple_shortcuts`), unified **App & Window control** (`app_control` + `window_layout`), system toggles (`mac_system_control`: volume, dark mode, notifications, sleep, `caffeinate`), live hardware/network status (`system_status`), and native `screencapture` chained directly into offline **Apple Vision OCR** (`capture_screen`).
 - **Clean modular v1.1 architecture** — 39 consolidated, non-overlapping tools (with backward-compatible alias routing) organized across focused single-responsibility modules (`core`, `fast_path`, `cli`, `guards`, `paths`, `i18n`, `profiles`, `ollama_client`, and `tools/{osascript_util,apple_parsing,apple_apps,system,mac_control,browser,http_client,web_search,instant_data,video,files,documents,macos_native}`).
 - **Fuzzy official-site resolution & instant URL direct-open** — paste a bare URL or domain (`https://github.com/kadaberu/Mac_agent`, `arxiv.org/abs/2303.08774`) for instant ~15 ms direct opening, or open/fetch *any* unlisted website by name (`open HuggingFace`, `open arXiv`, `open StackOverflow`, `open MDN`) via relevance-checked web lookup (~250 ms, 10-minute cache).
-- **Low-latency optimizations** — trilingual (English / Chinese / Japanese) zero-LLM fast-path (~20 ms for simple `open`/`close`/bookmarks/clipboard/Finder selection/Shortcuts/running apps/dark mode toggle), lean core + dynamic lazy tool loading (`load_tools` across 7 domain packs, keeping 7B prompts compact), streaming chat output, `keep_alive` model residency, parallel `os.scandir` + `rg`, parallel proxy probing, and a 120 s TTL cache.
-- **Anti-hallucination guardrails** — detects and corrects fabricated JSON, fake image links, unverified completion claims, system-directory read refusals, and half-finished multi-step plans.
-- **Safe by default** — every write/modify action shows a plan and waits for `y`, deletions move to Trash (`~/.Trash`), every mutation is recorded in `~/.local-file-agent/audit.log`, and arbitrary shell execution is never exposed.
+- **Low-latency optimizations** — trilingual (English / Chinese / Japanese) zero-LLM fast-path (~15–140 ms for simple `open`/`close`/bookmarks/clipboard/volume/Finder selection/Shortcuts/running apps/dark mode toggle), word-bounded intent routing + dynamic lazy tool loading (`load_tools` across 7 domain packs), streaming chat output, `keep_alive` model residency, parallel `os.scandir` + `rg`, causal-order parallel reads, parallel proxy probing, and a 120 s TTL cache.
+- **Trilingual anti-hallucination guardrails** — detects and corrects fabricated JSON, malformed `</tool_call>` leaks, fake image links, unverified completion claims, system-directory read refusals, and half-finished plans across English, Chinese, and Japanese.
+- **Defense-in-depth safety** — sensitive credential reads and post-read external URLs require explicit confirmation, `fetch_web`/`open_url`/`download_file` restrict to `http(s)` with SSRF blocking, all mutations require `y` confirmation and support `/undo`, deletions go to `~/.Trash`, and no arbitrary shell execution tool is exposed.
 
 ## How It Works
 
@@ -42,7 +42,7 @@ Mac_agent/
 ├── agent/                   # Core modular package
 │   ├── __init__.py          # Public exports (Agent, main, constants)
 │   ├── __main__.py          # Allows `python3 -m agent`
-│   ├── config.py            # Environment variables, limits, aliases, surgical intent regexes
+│   ├── config.py            # Environment variables, limits, aliases, word-bounded intent regexes
 │   ├── i18n.py              # Trilingual (EN / ZH / JA) detection & UI message catalog
 │   ├── profiles.py          # Multi-provider profile store & macOS Keychain API key vault
 │   ├── schemas.py           # 39 unified function-calling tool schemas (incl. dynamic load_tools)
@@ -68,7 +68,8 @@ Mac_agent/
 │       ├── documents.py     # Unified read_document (PDF/Word/RTF/PPT/Excel), Vision OCR, conversion, PDF tools
 │       └── macos_native.py  # Cached Swift WebKit/PDFKit/Vision helpers (PDF, OCR, JS render) & glyph repair
 ├── tests/
-│   └── test_agent.py        # 70 stdlib unittest regression tests
+│   ├── test_agent.py        # Core, routing, tools, Apple & trilingual regression tests
+│   └── test_security_and_lint.py # Security hardening tests & zero-dep stdlib AST linter
 ├── verify_network.py        # End-to-end live network verification script
 ├── verify_apple.py          # Read-only native macOS & TCC permission self-check script
 ├── pyproject.toml           # Standard PEP 621 packaging metadata (zero pip deps)
@@ -226,11 +227,11 @@ Configure via `MAC_AGENT_*` environment variables (legacy `QWEN_AGENT_*` names r
 
 ## Security Model
 
-- **Reads**: Allowed anywhere on disk (including `/etc` or system paths); file contents are only sent to your local Ollama model.
-- **Writes** (`write_file`, `move_file`, `copy_file` destination, `delete_file`, `regex_replace`, `convert_file`, `pdf_tools` output, `process_image`, archive/backup outputs): Strictly confined to `--root` and your home directory (`~/`).
-- **Interactive Confirmation**: Every file/directory mutation prints a plan and requires explicit `y` confirmation.
+- **Reads & Sensitive Files**: Normal text files anywhere on disk can be read; sensitive credential/key files (`.env`, `~/.ssh/*`, `~/.aws/*`, `~/.gnupg/*`, `~/.netrc`, `*.pem`/`*.key`, Keychain files) require explicit `y` confirmation and are audited without logging contents. **Data privacy note**: read contents are sent to your currently active model backend (on-device only when using local Ollama / LM Studio; transmitted to the provider API when using a cloud profile).
+- **URL Allowlist, SSRF & Exfiltration Gate**: `fetch_web`, `open_url`, and `download_file` strictly allow `http://` and `https://` (`file://` and custom URL schemes are rejected, and `curl` enforces `--proto =http,https`). `fetch_web` and `download_file` block loopback, private, link-local, `.local`, and cloud-metadata IPs (SSRF protection). After local files are read in a turn, unexpected external URL requests require explicit `y` confirmation showing the full target URL.
+- **Writes & Reversible `/undo`**: All write/modify tools (`write_file`, `move_file`, `copy_file`, `delete_file`, `regex_replace`, `convert_file`, `pdf_tools`, `process_image`, archive/backup) are confined to `--root` and `~/`, require explicit `y` confirmation, avoid silent directory overwrites, preserve original UTF-8/GBK/Shift-JIS encodings, and automatically back up overwritten files so `/undo` can restore writes, content replacements, copies, moves, deletions, and batch renames (with transactional rollback).
 - **Trash-only Deletion**: `delete_file` moves targets into `~/.Trash` (with timestamp disambiguation on collision) and never permanently removes files.
-- **Full Audit Trail**: All mutations and browser/app actions are appended to `~/.local-file-agent/audit.log`.
+- **Keychain & Audit Trail**: Cloud API keys are saved to macOS Keychain via `security -i` stdin (never passed in command-line arguments), and all mutations and confirmed sensitive actions are appended to `~/.local-file-agent/audit.log`.
 - **No Arbitrary Shell**: The model cannot run arbitrary bash/zsh commands.
 
 ## Development & Testing
@@ -259,7 +260,7 @@ After making changes locally, redeploy to `~/.local/bin`:
 
 ## Troubleshooting
 
-- **Slow first response**: First call loads the 7B model into memory; subsequent turns stay fast thanks to `MAC_AGENT_KEEP_ALIVE=15m`, surgical tool routing, streaming chat, and the zero-LLM fast-path.
+- **Slow first response**: First call loads the 7B model into memory; subsequent turns stay fast thanks to `MAC_AGENT_KEEP_ALIVE=15m`, lean tool routing, streaming chat, and the zero-LLM fast-path.
 - **macOS Automation / Accessibility / Screen Recording permission errors**: Run `python3 verify_apple.py` to self-check all native integrations read-only and print exact System Settings guidance in English, Chinese, or Japanese (`--lang en|zh|ja`).
 - **Network searches fail behind a firewall**: Ensure your local proxy is running before launching `agent`, or set `export MAC_AGENT_PROXY=http://127.0.0.1:<port>`.
 - **First native PDF/OCR call takes a few seconds**: The tiny Swift helpers (`WebKit`/`PDFKit` and `Vision`) compile once and cache into `~/.local-file-agent/bin/`, after which OCR and PDF conversions run in sub-second to a few seconds.

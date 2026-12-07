@@ -1334,9 +1334,9 @@ class TestCoreAndFileSafety(unittest.TestCase):
     def test_p0_applescript_escaping_and_injection_rejection(self):
         from agent.tools.browser import _escape_applescript_string
 
-        # 1) Escaper neutralizes quotes, backslashes, and all ASCII control characters
+        # 1) Escaper neutralizes quotes, backslashes, and all ASCII control characters via valid AppleScript
         escaped = _escape_applescript_string('Evil"App\\Name\n\r\t\x00')
-        self.assertEqual(escaped, 'Evil\\"App\\\\Name\\n\\r\\t\\x00')
+        self.assertEqual(escaped, 'Evil\\"App\\\\Name\\n\\r\\t" & (character id 0) & "')
         self.assertFalse(any(ord(c) < 32 or ord(c) == 127 for c in escaped))
 
         # 2) close_app rejects control-char injection payloads before calling subprocess

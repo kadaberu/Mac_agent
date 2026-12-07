@@ -66,7 +66,7 @@ def has_ascii_control_chars(text):
 
 
 def escape_applescript_string(text):
-    """Safely escape text for AppleScript double quotes (escapes \\, \", and ASCII control chars)."""
+    """Safely escape text for AppleScript double quotes using valid AppleScript escapes & character id."""
     out = []
     for ch in (text or ""):
         code = ord(ch)
@@ -81,7 +81,8 @@ def escape_applescript_string(text):
         elif ch == "\t":
             out.append("\\t")
         elif code < 32 or code == 127:
-            out.append(f"\\x{code:02x}")
+            # AppleScript does not support \xNN escapes; concatenate valid `character id N`
+            out.append(f'" & (character id {code}) & "')
         else:
             out.append(ch)
     return "".join(out)

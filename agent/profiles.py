@@ -130,13 +130,19 @@ def infer_backend_from_url(base_url):
 
 
 def keychain_set(profile_name, api_key):
-    """Store or update an API key in macOS Keychain (never written to plaintext JSON)."""
+    """Store or update an API key in macOS Keychain via `security -i` stdin (key never exposed in ps argv)."""
     sec = shutil.which("security")
     if not sec:
         return False, "macOS `security` CLI not found; set MAC_AGENT_API_KEY instead."
+    safe_prof = sanitize_profile_name(profile_name)
+    if not safe_prof:
+        return False, "Invalid profile name for Keychain."
+    hex_pw = (api_key or "").encode("utf-8").hex()
+    stdin_cmd = f'add-generic-password -U -s "{KEYCHAIN_SERVICE}" -a "{safe_prof}" -X {hex_pw}\n'
     try:
         proc = subprocess.run(
-            [sec, "add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", profile_name, "-w", api_key],
+            [sec, "-i"],
+            input=stdin_cmd,
             capture_output=True,
             text=True,
             timeout=10,

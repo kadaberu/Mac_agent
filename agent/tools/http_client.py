@@ -1,6 +1,7 @@
 """HTTP curl transport, proxy auto-probing, thread-safe TTL caches, HTML text/link extraction, and browser opening."""
 
 import html as _html
+import ipaddress
 import os
 import re
 import socket
@@ -144,21 +145,125 @@ class HttpClientMixin:
             return False
         return any(host == d or host.endswith("." + d) for d in DOMESTIC_DOMAINS)
 
-    # ---------- URL 与站点归一化 ----------
+    # ---------- URL 与站点归一化及协议 / SSRF 安全校验 ----------
+
+    _ALLOWED_URL_SCHEMES = ("http", "https")
+    _BLOCKED_HOST_EXACT = frozenset({
+        "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback",
+        "metadata.google.internal", "metadata.goog", "metadata",
+    })
+    _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
+
+    @staticmethod
+    def _has_explicit_scheme(raw):
+        return bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:", (raw or "").strip()))
+
+    @classmethod
+    def _is_http_url(cls, url):
+        try:
+            parsed = urllib.parse.urlparse((url or "").strip())
+            return parsed.scheme.lower() in cls._ALLOWED_URL_SCHEMES and bool(parsed.hostname)
+        except Exception:
+            return False
+
+    @classmethod
+    def _is_blocked_ip(cls, ip_obj):
+        return (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        )
+
+    @classmethod
+    def _validate_public_http_url(cls, url):
+        """严格校验外部请求 URL：仅允许 http/https，阻止 file:// 等任意协议及回环/内网/元数据 SSRF。"""
+        u = (url or "").strip()
+        try:
+            parsed = urllib.parse.urlparse(u)
+        except Exception:
+            return False, f"无效 URL：{u}"
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in cls._ALLOWED_URL_SCHEMES:
+            return False, f"安全策略仅允许 http/https 协议，已拒绝：{scheme or '(无协议)'}://"
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not host:
+            return False, f"URL 缺少有效主机名：{u}"
+        if host in cls._BLOCKED_HOST_EXACT or any(host.endswith(sfx) for sfx in cls._BLOCKED_HOST_SUFFIXES):
+            return False, f"安全策略禁止抓取本机或内网地址（SSRF 防护）：{host}"
+        # 1) 字面 IP 校验（涵盖 IPv4 / IPv6 / IPv4-mapped IPv6）
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            mapped = getattr(ip_obj, "ipv4_mapped", None)
+            if cls._is_blocked_ip(ip_obj) or (mapped is not None and cls._is_blocked_ip(mapped)):
+                return False, f"安全策略禁止抓取内网/回环 IP（SSRF 防护）：{host}"
+            return True, ""
+        except ValueError:
+            pass
+        # 2) DNS 解析结果校验（若离线或走代理导致解析失败，放行给后续网络层；若解析到内网/回环 IP 则直接拦截）
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            for _fam, _type, _proto, _canon, sockaddr in infos:
+                ip_str = sockaddr[0].split("%", 1)[0]
+                try:
+                    ip_obj = ipaddress.ip_address(ip_str)
+                    mapped = getattr(ip_obj, "ipv4_mapped", None)
+                    if cls._is_blocked_ip(ip_obj) or (mapped is not None and cls._is_blocked_ip(mapped)):
+                        return False, f"安全策略拦截：{host} 解析到内网/回环地址 {ip_str}（SSRF 防护）"
+                except ValueError:
+                    continue
+        except OSError:
+            pass
+        return True, ""
+
+    def _guard_exfiltration(self, target_url, tool_name):
+        """防间接提示注入数据外传：本轮已读本地文件后再访问用户未明确指定的外部 URL 时，强制弹出人工确认。"""
+        read_sensitive = bool(getattr(self, "_turn_read_sensitive", False))
+        read_local = bool(getattr(self, "_turn_read_local", False))
+        saw_untrusted = bool(getattr(self, "_turn_saw_untrusted", False))
+        if not (read_sensitive or read_local):
+            return None
+        user_text = getattr(self, "_turn_user_text", "") or ""
+        if target_url in user_text:
+            return None
+        parsed = urllib.parse.urlparse(target_url)
+        host = (parsed.hostname or "").lower()
+        # 仅在以下高风险情形拦截：读过敏感凭证、已接触不可信外部文本、或 URL 携带 query/超长路径（典型外传通道）
+        high_risk = read_sensitive or saw_untrusted or bool(parsed.query) or bool(parsed.fragment) or len(target_url) > 96
+        if not high_risk:
+            return None
+        if host and host in user_text.lower() and not parsed.query and not read_sensitive:
+            return None
+        steps = [
+            f"安全确认（防数据外传）：本轮已读取本地文件，{tool_name} 即将访问外部地址：",
+            f"  {target_url}",
+        ]
+        if not self._ask(steps):
+            res = {"error": "安全策略拦截：用户取消外部网址访问", "cancelled": True}
+            self._audit(tool_name, {"url": target_url}, res, False)
+            return res
+        return None
 
     @staticmethod
     def _normalize_url(url):
-        """把网站名补全成完整网址；带路径或明确域名保留完整路径，不被 COMMON_SITES 截断。"""
+        """把网站名补全成完整 http(s) 网址；严禁放行 file:// 等非 http(s) 协议。"""
         url = (url or "").strip()
         if not url:
             return None
-        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://", url):
-            return url
+        if re.match(r"^https?://", url, re.I):
+            parsed = urllib.parse.urlparse(url)
+            return url if parsed.hostname else None
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:", url):
+            return None
         lowered = url.lower()
         if lowered in COMMON_SITES:
             return COMMON_SITES[lowered]
         if "." in url and " " not in url:
-            return "https://" + url
+            candidate = "https://" + url
+            parsed = urllib.parse.urlparse(candidate)
+            return candidate if parsed.hostname else None
         return None
 
     @staticmethod
@@ -216,6 +321,8 @@ class HttpClientMixin:
         return url.replace("#/", "")
 
     def _open_url_in_browser(self, url, timeout=15):
+        if not self._is_http_url(url):
+            return False, f"安全策略仅允许打开 http/https 网址：{url}"
         url = self._normalize_media_url(url)
         m = re.search(r"youtube\.com/@([^/?#]+)", url)
         if m and re.search(r"[^\x00-\x7f]", m.group(1)):
@@ -267,9 +374,13 @@ class HttpClientMixin:
         return raw_bytes.decode("utf-8", errors="replace")
 
     def _curl_once(self, url, timeout, max_bytes, headers, proxy):
+        ok_url, _err = self._validate_public_http_url(url)
+        if not ok_url:
+            return None
         marker = b"\n__HTTP_CODE__:"
         cmd = [
-            "curl", "-sL", "--compressed", "--connect-timeout", "4", "--max-time", str(timeout),
+            "curl", "-sL", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https",
+            "--connect-timeout", "4", "--max-time", str(timeout),
             "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
             "-H", "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8",
             "-w", "\n__HTTP_CODE__:%{http_code}",

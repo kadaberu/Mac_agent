@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .apple_apps import AppleProductivityMixin
 from .browser import BrowserToolsMixin
 from .documents import DocumentToolsMixin
-from .files import FileToolsMixin
+from .files import FileToolsMixin, _is_sensitive_path
 from .http_client import HttpClientMixin
 from .mac_control import MacControlMixin
 from .system import SystemToolsMixin
@@ -40,11 +40,13 @@ _LEGACY_TOOL_ALIASES = {
 }
 
 _ALWAYS_PARALLEL_TOOLS = frozenset({
-    "scan_folder", "read_file", "read_document", "ocr_image",
-    "spotlight_search", "fetch_web", "system_status",
+    "scan_folder", "read_document", "ocr_image",
+    "spotlight_search", "system_status",
 })
 
 _CONDITIONAL_PARALLEL_RULES = {
+    "read_file": lambda a: True,
+    "fetch_web": lambda a: True,
     "search_text": lambda a: not a.get("open_first"),
     "search_web": lambda a: not (a.get("open_browser") or a.get("open_first")),
     "browser_history": lambda a: not a.get("open_first"),
@@ -86,12 +88,24 @@ class ToolDispatcherMixin(
             return canon, merged
         return name, clean_args
 
-    @classmethod
-    def _is_parallel_safe(cls, name, args):
-        """Declarative read-only concurrency check (mutating / UI-activating actions always stay serial)."""
-        canon, merged = cls._resolve_tool_call(name, args)
+    def _is_parallel_safe(self, name, args):
+        """Declarative read-only concurrency check (sensitive reads, post-read fetch_web, and mutating/UI actions stay serial)."""
+        canon, merged = self._resolve_tool_call(name, args)
         if canon in _ALWAYS_PARALLEL_TOOLS:
             return True
+        if canon == "read_file":
+            raw_p = (merged.get("path") or "").strip()
+            if not raw_p:
+                return False
+            try:
+                real = self._resolve(raw_p, must_exist=False)
+                if _is_sensitive_path(real):
+                    return False
+            except Exception:
+                return False
+            return True
+        if canon == "fetch_web":
+            return not (getattr(self, "_turn_read_local", False) or getattr(self, "_turn_read_sensitive", False))
         rule = _CONDITIONAL_PARALLEL_RULES.get(canon)
         return bool(rule(merged)) if rule else False
 
@@ -155,22 +169,39 @@ class ToolDispatcherMixin(
             return {"error": f"工具执行异常：{exc}"}
 
     def _execute_tools(self, parsed):
-        """执行工具：只读/无副作用检索类并发，写/确认/打开浏览器或 UI 切换类串行。结果按传入顺序返回。"""
+        """执行工具：保留因果顺序的连续批并发——仅对相邻只读调用并发，遇串行/写操作先屏障同步再顺序执行。"""
         results = [None] * len(parsed)
-        pending = []
-        for i, (name, args) in enumerate(parsed):
-            if self._is_parallel_safe(name, args):
-                pending.append((i, name, args))
+
+        def _flush_batch(batch):
+            if not batch:
+                return
+            if len(batch) == 1:
+                idx0, n0, a0 = batch[0]
+                results[idx0] = self.execute_tool(n0, a0)
             else:
+                with ThreadPoolExecutor(max_workers=min(4, len(batch))) as ex:
+                    futures = [
+                        (idx, ex.submit(self.execute_tool, name, args))
+                        for idx, name, args in batch
+                    ]
+                    for idx, fut in futures:
+                        results[idx] = fut.result()
+            batch.clear()
+
+        batch = []
+        for i, (name, args) in enumerate(parsed):
+            # 若本批次已有本地读文件，后续同批 fetch_web 必须屏障串行以触发防外传检查
+            has_local_read_in_batch = any(
+                self._canonical_tool_name(bn) == "read_file" for _, bn, _ in batch
+            )
+            canon = self._canonical_tool_name(name)
+            can_par = self._is_parallel_safe(name, args) and not (canon == "fetch_web" and has_local_read_in_batch)
+            if can_par:
+                batch.append((i, name, args))
+            else:
+                _flush_batch(batch)
                 results[i] = self.execute_tool(name, args)
-        if pending:
-            with ThreadPoolExecutor(max_workers=4) as ex:
-                futures = {
-                    ex.submit(self.execute_tool, name, args): i
-                    for i, name, args in pending
-                }
-                for fut, i in futures.items():
-                    results[i] = fut.result()
+        _flush_batch(batch)
         return results
 
 

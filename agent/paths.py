@@ -122,8 +122,30 @@ class PathMixin:
     def _audit_log_path(self):
         return getattr(self, "audit_log", None) or AUDIT_LOG
 
+    def _backup_file_for_undo(self, real_path):
+        """Copy an existing file into the undo backup directory next to audit.log so /undo can restore it."""
+        if not os.path.isfile(real_path):
+            return None
+        bdir = os.path.join(os.path.dirname(self._audit_log_path()), "undo_backups")
+        os.makedirs(bdir, exist_ok=True)
+        stamp = _dt.datetime.now().strftime("%Y%m%d%H%M%S%f")
+        safe_base = os.path.basename(real_path).replace(os.sep, "_")[:80]
+        dst = os.path.join(bdir, f"{stamp}-{os.getpid()}-{safe_base}")
+        shutil.copy2(real_path, dst)
+        return dst
+
+    def _move_to_trash(self, real_path):
+        os.makedirs(self.trash_dir, exist_ok=True)
+        base = os.path.basename(real_path.rstrip(os.sep))
+        trash_path = os.path.join(self.trash_dir, base)
+        if os.path.exists(trash_path):
+            stamp = _dt.datetime.now().strftime("%Y%m%d%H%M%S%f")
+            trash_path = os.path.join(self.trash_dir, f"{base}.{stamp}")
+        shutil.move(real_path, trash_path)
+        return trash_path
+
     def _undo_last(self, confirm=True):
-        """按审计日志撤销最近一次可回滚的文件操作（move_file / delete_file / regex_replace rename）。"""
+        """按审计日志撤销最近一次可回滚的文件操作（write / move / copy / delete / regex_replace）。"""
         audit_path = self._audit_log_path()
         if not os.path.isfile(audit_path):
             return {"error": "暂无可撤销的操作记录"}
@@ -200,13 +222,84 @@ class PathMixin:
                 return {"error": "用户取消", "cancelled": True}
             stamp = _dt.datetime.now().strftime("%Y%m%d%H%M%S%f")
             tmp_moves = []
-            for idx, (orig_p, cur_p) in enumerate(pairs):
-                tmp_p = os.path.join(os.path.dirname(cur_p), f".mac-agent-undo-{stamp}-{idx}")
-                os.rename(cur_p, tmp_p)
-                tmp_moves.append((tmp_p, orig_p))
-            for tmp_p, orig_p in tmp_moves:
-                os.rename(tmp_p, orig_p)
+            final_moves = []
+            try:
+                for idx, (orig_p, cur_p) in enumerate(pairs):
+                    tmp_p = os.path.join(os.path.dirname(cur_p), f".mac-agent-undo-{stamp}-{idx}")
+                    os.rename(cur_p, tmp_p)
+                    tmp_moves.append((tmp_p, orig_p, cur_p))
+                for tmp_p, orig_p, cur_p in tmp_moves:
+                    os.rename(tmp_p, orig_p)
+                    final_moves.append((orig_p, cur_p))
+            except OSError as exc:
+                # 事务回滚：中途任一步失败时将已重命名项恢复到撤销前状态，避免目录半成品
+                for orig_p, cur_p in reversed(final_moves):
+                    try:
+                        if os.path.exists(orig_p) and not os.path.exists(cur_p):
+                            os.rename(orig_p, cur_p)
+                    except OSError:
+                        pass
+                for tmp_p, _orig_p, cur_p in reversed(tmp_moves):
+                    try:
+                        if os.path.exists(tmp_p) and not os.path.exists(cur_p):
+                            os.rename(tmp_p, cur_p)
+                    except OSError:
+                        pass
+                return {"error": f"批量重命名撤销失败（已回滚全部变更）：{exc}"}
             res = {"ok": True, "action": f"已撤销批量重命名，恢复 {len(pairs)} 项"}
+            self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
+            return res
+
+        if kind == "write_file":
+            path = undo.get("path")
+            existed = bool(undo.get("existed"))
+            backup = undo.get("backup")
+            if not path:
+                return {"error": "审计记录不完整，无法撤销"}
+            if existed:
+                if not backup or not os.path.isfile(backup):
+                    return {"error": f"找不到备份文件，无法恢复：{self._display(path)}"}
+                if confirm and not self._ask([f"撤销 write_file：恢复 {self._display(path)} 到覆盖前内容"]):
+                    return {"error": "用户取消", "cancelled": True}
+                os.makedirs(os.path.dirname(path) or self.root, exist_ok=True)
+                shutil.copy2(backup, path)
+                res = {"ok": True, "action": f"已撤销 write_file 并恢复 {self._display(path)}"}
+            else:
+                if not os.path.exists(path):
+                    return {"error": f"文件已不存在，无需撤销：{self._display(path)}"}
+                if confirm and not self._ask([f"撤销 write_file：将新建文件 {self._display(path)} 移入废纸篓"]):
+                    return {"error": "用户取消", "cancelled": True}
+                self._move_to_trash(path)
+                res = {"ok": True, "action": f"已撤销新建文件并移入废纸篓：{self._display(path)}"}
+            self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
+            return res
+
+        if kind == "regex_content":
+            backups = undo.get("backups") or []
+            if not backups:
+                return {"error": "缺少备份记录，无法撤销正则内容替换"}
+            for item in backups:
+                if not os.path.isfile(item.get("backup") or ""):
+                    return {"error": f"找不到备份文件，无法完整恢复：{self._display(item.get('path') or '')}"}
+            steps = [f"撤销正则内容替换（恢复 {len(backups)} 个文件）："] + [
+                f"  {self._display(it['path'])}" for it in backups[:20]
+            ]
+            if confirm and not self._ask(steps):
+                return {"error": "用户取消", "cancelled": True}
+            for item in backups:
+                shutil.copy2(item["backup"], item["path"])
+            res = {"ok": True, "action": f"已撤销正则内容替换，恢复 {len(backups)} 个文件"}
+            self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
+            return res
+
+        if kind == "copy":
+            dst = undo.get("dst")
+            if not dst or not os.path.exists(dst):
+                return {"error": f"复制目标不存在，无法撤销：{self._display(dst or '')}"}
+            if confirm and not self._ask([f"撤销 copy_file：将副本 {self._display(dst)} 移入废纸篓"]):
+                return {"error": "用户取消", "cancelled": True}
+            self._move_to_trash(dst)
+            res = {"ok": True, "action": f"已撤销复制并将副本移入废纸篓：{self._display(dst)}"}
             self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
             return res
 

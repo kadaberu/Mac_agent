@@ -23,6 +23,52 @@ from ..config import (
 
 _EXCLUDE_SET = set(SEARCH_EXCLUDE_DIRS) | SKIP_DIRS
 
+_SENSITIVE_DIR_PARTS = (".ssh", ".aws", ".gnupg", ".kube")
+_SENSITIVE_EXACT_NAMES = frozenset({
+    ".env", ".netrc", ".git-credentials", ".npmrc", ".pypirc",
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+    "credentials", "credentials.json", "cookies.binarycookies", "login data",
+})
+_SENSITIVE_SAFE_ENV_NAMES = frozenset({".env.example", ".env.sample", ".env.template", ".env.dist"})
+_SENSITIVE_EXTS = frozenset({"pem", "key", "p12", "pfx", "kdbx", "keychain", "keychain-db"})
+
+
+def _is_sensitive_path(real_path):
+    """Detect credential/key/secret files that must require explicit user confirmation before reading."""
+    real = os.path.realpath(real_path)
+    base = os.path.basename(real).lower()
+    ext = os.path.splitext(base)[1].lstrip(".")
+    if base.endswith(".pub"):
+        return False
+    if base in _SENSITIVE_EXACT_NAMES or ext in _SENSITIVE_EXTS:
+        return True
+    if base.startswith(".env.") and base not in _SENSITIVE_SAFE_ENV_NAMES:
+        return True
+    if base.startswith("id_") and (not ext or ext in ("pem", "key")):
+        return True
+    if base.startswith("service-account") and ext == "json":
+        return True
+    norm_parts = [p.lower() for p in real.split(os.sep) if p]
+    if any(part in _SENSITIVE_DIR_PARTS for part in norm_parts):
+        return True
+    if ".docker" in norm_parts and base == "config.json":
+        return True
+    if "keychains" in norm_parts and "library" in norm_parts:
+        return True
+    return False
+
+
+def _decode_text_preserving_encoding(raw_bytes):
+    """Strictly decode text bytes without silent lossy replacement; returns (text, encoding) or (None, None)."""
+    if b"\x00" in raw_bytes[:8192]:
+        return None, None
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "cp932"):
+        try:
+            return raw_bytes.decode(enc, errors="strict"), enc
+        except UnicodeDecodeError:
+            continue
+    return None, None
+
 
 class FileToolsMixin:
     def _tool_scan(self, args):
@@ -89,33 +135,37 @@ class FileToolsMixin:
         if os.path.islink(real):
             return {"error": f"不支持符号链接文件：{path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
-        if ext not in TEXT_EXTS:
+        base_low = os.path.basename(real).lower()
+        if ext not in TEXT_EXTS and base_low not in _SENSITIVE_SAFE_ENV_NAMES and not base_low.startswith(".env."):
             allow_no_ext = False
             if ext == "" and os.path.getsize(real) <= MAX_NO_EXT_BYTES:
                 with open(real, "rb") as fh:
                     allow_no_ext = b"\x00" not in fh.read(8192)
             if not allow_no_ext:
-                if ext == "pdf":
-                    return {"error": "read_file 不能读取 PDF，请改用 read_pdf 工具"}
-                if ext in ("docx", "doc"):
-                    return {"error": "read_file 不能读取 Word 文件，请改用 read_word 工具"}
-                if ext == "rtf":
-                    return {"error": "read_file 不能读取 RTF 文件，请改用 read_rtf 工具"}
-                if ext in ("pptx", "ppt"):
-                    return {"error": "read_file 不能读取 PPT 课件，请改用 read_slides 工具"}
-                if ext == "xlsx":
-                    return {"error": "read_file 不能读取 Excel 表格，请改用 read_excel 工具"}
+                if ext in ("pdf", "docx", "doc", "rtf", "pptx", "ppt", "xlsx"):
+                    return {"error": f"read_file 不能读取 .{ext} 文档，请改用 read_document 工具"}
                 if ext in ("png", "jpg", "jpeg", "heic", "tiff", "tif", "bmp", "webp"):
                     return {"error": "read_file 不能读取图片，如需识别图中文字请改用 ocr_image 工具"}
-                return {"error": f"不支持读取 .{ext} 文件（如确为文本，可换用 read_file 读取无扩展名或常见文本格式）"}
+                return {"error": f"不支持读取 .{ext} 文件（纯文本请用 read_file，文档请用 read_document）"}
         size = os.path.getsize(real)
         if size > MAX_READ_BYTES:
             return {"error": f"文件超过 {MAX_READ_BYTES // 1024} KB 限制：{path}"}
+        disp = self._display(real)
+        is_sensitive = _is_sensitive_path(real)
+        if is_sensitive:
+            backend_label = f"{getattr(self, 'profile_name', 'local')} / {getattr(self, 'model', '')}".strip(" /")
+            if not self._ask([f"读取敏感凭证/密钥文件 {disp}（内容将发送至当前模型：{backend_label}）"]):
+                res = {"error": "用户取消读取敏感文件", "cancelled": True}
+                self._audit("read_file", {"path": disp, "sensitive": True}, res, False)
+                return res
+            self._audit("read_file", {"path": disp, "sensitive": True}, {"ok": True, "sensitive": True}, True)
+            self._turn_read_sensitive = True
         with open(real, "r", encoding="utf-8", errors="replace") as fh:
             content = fh.read(MAX_READ_CHARS + 1)
+        self._turn_read_local = True
         truncated = len(content) > MAX_READ_CHARS
         return {
-            "path": self._display(real),
+            "path": disp,
             "content": content[:MAX_READ_CHARS],
             "truncated": truncated,
         }
@@ -129,13 +179,23 @@ class FileToolsMixin:
             return {"error": f"内容超过 {MAX_WRITE_CHARS} 字符限制"}
         dst = self._resolve(path, write=True)
         rel = self._display(dst)
-        if not self._ask([f"写入文件 {rel}（{len(content)} 字符）"]):
-            return {"error": "用户取消", "cancelled": True}
+        existed = os.path.isfile(dst)
+        prompt_desc = f"覆盖写入文件 {rel}（{len(content)} 字符，旧版本将自动备份支持 /undo）" if existed else f"写入新文件 {rel}（{len(content)} 字符）"
+        if not self._ask([prompt_desc]):
+            res = {"error": "用户取消", "cancelled": True}
+            self._audit("write_file", {"path": rel}, res, False)
+            return res
+        backup_path = self._backup_file_for_undo(dst) if existed else None
         os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
         with open(dst, "w", encoding="utf-8") as fh:
             fh.write(content)
         result = {"ok": True, "action": f"已写入 {rel}"}
-        self._audit("write_file", args, result, True)
+        undo_meta = (
+            {"type": "write_file", "path": dst, "existed": True, "backup": backup_path}
+            if existed and backup_path
+            else {"type": "write_file", "path": dst, "existed": False}
+        )
+        self._audit("write_file", {"path": rel, "chars": len(content)}, result, True, undo=undo_meta)
         return result
 
     def _tool_move(self, args):
@@ -166,17 +226,19 @@ class FileToolsMixin:
             return {"error": "源和目标相同"}
         if os.path.isdir(src) and os.path.realpath(dst).startswith(os.path.realpath(src) + os.sep):
             return {"error": "不能将目录复制到其自身子目录中"}
+        if os.path.exists(dst):
+            return {"error": f"目标已存在，为避免覆盖已中止：{self._display(dst)}（请先删除或指定新路径）"}
         rel_src = self._display(src)
         rel_dst = self._display(dst)
         if not self._ask([f"复制 {rel_src} → {rel_dst}"]):
             return {"error": "用户取消", "cancelled": True}
         os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
         if os.path.isdir(src):
-            shutil.copytree(src, dst, dirs_exist_ok=True)
+            shutil.copytree(src, dst, dirs_exist_ok=False)
         else:
             shutil.copy2(src, dst)
         result = {"ok": True, "action": f"已复制 {rel_src} → {rel_dst}"}
-        self._audit("copy_file", args, result, True)
+        self._audit("copy_file", args, result, True, undo={"type": "copy", "dst": dst})
         return result
 
     def _tool_delete(self, args):
@@ -739,6 +801,7 @@ class FileToolsMixin:
                     break
 
         edits = []
+        skipped_encoding = []
         total_subs = 0
         for fpath in candidates:
             try:
@@ -746,9 +809,10 @@ class FileToolsMixin:
                     continue
                 with open(fpath, "rb") as fh:
                     raw = fh.read()
-                if b"\x00" in raw[:8192]:
+                text, enc = _decode_text_preserving_encoding(raw)
+                if text is None:
+                    skipped_encoding.append(self._display(fpath))
                     continue
-                text = raw.decode("utf-8", errors="replace")
             except OSError:
                 continue
             try:
@@ -758,13 +822,20 @@ class FileToolsMixin:
             if count > 0 and new_text != text:
                 if len(new_text) > MAX_WRITE_CHARS:
                     return {"error": f"替换后文件超过长度限制：{self._display(fpath)}"}
-                edits.append((fpath, new_text, count))
+                try:
+                    encoded_new = new_text.encode(enc)
+                except UnicodeEncodeError:
+                    return {"error": f"替换文本无法用原编码 {enc} 无损保存：{self._display(fpath)}（已中止避免损坏编码）"}
+                edits.append((fpath, encoded_new, enc, count))
                 total_subs += count
 
         if not edits:
-            return {"ok": True, "files_changed": 0, "replacements": 0, "action": "未找到匹配的文本内容"}
+            out = {"ok": True, "files_changed": 0, "replacements": 0, "action": "未找到匹配的文本内容"}
+            if skipped_encoding:
+                out["skipped_unknown_encoding"] = skipped_encoding[:20]
+            return out
 
-        summary = [f"{self._display(fp)}（{cnt} 处）" for fp, _, cnt in edits]
+        summary = [f"{self._display(fp)}（{cnt} 处，{enc}）" for fp, _, enc, cnt in edits]
         if dry_run:
             return {
                 "ok": True,
@@ -775,16 +846,20 @@ class FileToolsMixin:
             }
 
         steps = [
-            f"正则替换 {pattern!r} → {replacement!r}（共 {len(edits)} 个文件，{total_subs} 处）："
+            f"正则替换 {pattern!r} → {replacement!r}（共 {len(edits)} 个文件，{total_subs} 处，已自动备份支持 /undo）："
         ] + [f"  {s}" for s in summary[:15]]
         if len(summary) > 15:
             steps.append(f"  ...（另 {len(summary) - 15} 个文件）")
         if not self._ask(steps):
             return {"error": "用户取消", "cancelled": True}
 
-        for fpath, new_text, _ in edits:
-            with open(fpath, "w", encoding="utf-8") as fh:
-                fh.write(new_text)
+        backups = []
+        for fpath, encoded_new, _enc, _cnt in edits:
+            bpath = self._backup_file_for_undo(fpath)
+            if bpath:
+                backups.append({"path": fpath, "backup": bpath})
+            with open(fpath, "wb") as fh:
+                fh.write(encoded_new)
 
         result = {
             "ok": True,
@@ -794,7 +869,12 @@ class FileToolsMixin:
             "files": summary[:30],
             "action": f"已完成正则替换：{len(edits)} 个文件共 {total_subs} 处",
         }
-        self._audit("regex_replace", args, result, True)
+        if skipped_encoding:
+            result["skipped_unknown_encoding"] = skipped_encoding[:20]
+        self._audit(
+            "regex_replace", args, result, True,
+            undo={"type": "regex_content", "backups": backups} if backups else None,
+        )
         return result
 
     def _tool_create_archive(self, args):

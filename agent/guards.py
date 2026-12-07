@@ -43,25 +43,45 @@ class GuardMixin:
         r"(接下来|下一步|稍后|即将|待会).{0,30}(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成|调用|转换)"
         r"|(我们|我)(将|会)继续(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成|调用|转换)"
         r"|(现在|下面)(我将|我会)(执行|调用|运行|转换|删除)"
+        r"|\b(?:next|now|then),?\s+i(?:'ll|\s+will|\s+am\s+going\s+to)\s+(?:run|execute|call|delete|remove|move|copy|create|write|open|search|scan|read|convert|merge|process)\b"
+        r"|\bi(?:'ll|\s+will)\s+now\s+(?:run|execute|call|delete|move|copy|create|write|open|search|read|convert)\b"
+        r"|(?:次に|これから|続いて|今から).{0,24}(?:実行|削除|移動|コピー|作成|書き込|開き|検索|読み込|変換|呼び出|処理)(?:します|いたします|していきます)",
+        re.I,
     )
     _EXPLICIT_REFUSAL_RE = re.compile(
-        r"(不支持|无法执行|不能执行|无法运行|不能运行|无权修改|禁止修改|不能修改|没有.{0,8}(终端|shell|命令行))"
+        r"(不支持|无法执行|不能执行|无法运行|不能运行|无权修改|禁止修改|不能修改|没有.{0,8}(终端|shell|命令行)"
+        r"|\b(?:cannot|can'?t|unable\s+to|not\s+allowed\s+to|do\s+not\s+support|don'?t\s+have\s+shell)\b.{0,30}\b(?:execute|run|modify|write|delete|shell|terminal|sudo|rm)\b"
+        r"|(?:実行できません|対応していません|変更できません|シェル.{0,8}ありません|許可されていません))",
+        re.I,
     )
     _REFUSAL_RE = re.compile(
-        r"(无法(直接)?访问|没有权限|权限不足|不能(访问|读取)|无法读取该(文件|路径)|系统目录(中)?，我)"
+        r"(无法(直接)?访问|没有权限|权限不足|不能(访问|读取)|无法读取该(文件|路径)|系统目录(中)?，我"
+        r"|\b(?:cannot|can'?t|unable\s+to|no\s+permission\s+to|don'?t\s+have\s+(?:access|permission)\s+to)\s+(?:access|read)\b"
+        r"|(?:アクセスできません|読み取れません|読み込み権限がありません|権限が(?:ない|不足)))",
+        re.I,
     )
     _MEDIA_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)|imgur\.com|i\.imgur\.com")
     _OPEN_CLAIM_RE = re.compile(
         r"(打开了|已打开|已经打开|已在浏览器(中|里)?打开|已成功打开|成功打开|"
-        r"跳转至|跳转到|打开该链接|为您打开|已.{0,10}打开)"
+        r"跳转至|跳转到|打开该链接|为您打开|已.{0,10}打开"
+        r"|\b(?:i\s+have|i'?ve)\s+(?:opened|launched|navigated\s+to)\b"
+        r"|\b(?:opened|launched)\s+.{1,40}\s+(?:for\s+you|in\s+(?:your\s+)?(?:safari|browser))\b"
+        r"|(?:ブラウザで)?開きました|起動しました|表示しました)",
+        re.I,
     )
     _FIND_CLAIM_RE = re.compile(
-        r"(最高播放量|播放量最高|搜索完成|这个视频(就是|是)|最新视频|找到了.*(视频|频道|博主|UP主|结果页|网站|网页))"
+        r"(最高播放量|播放量最高|搜索完成|这个视频(就是|是)|最新视频|找到了.*(视频|频道|博主|UP主|结果页|网站|网页)"
+        r"|\b(?:i\s+have|i'?ve)\s+found\s+(?:the\s+)?(?:video|channel|website|page|results?)\b"
+        r"|(?:動画|チャンネル|サイト|ページ)を見つけました)",
+        re.I,
     )
     _PLAY_CLAIM_RE = re.compile(
-        r"(已播放|正在播放|播放了|已开始播放|开始播放|为你播放|已在播放|已放)"
+        r"(已播放|正在播放|播放了|已开始播放|开始播放|为你播放|已在播放|已放"
+        r"|\b(?:now\s+playing|i\s+have\s+started\s+playing|playing\s+.{1,40}\s+(?:on\s+youtube|on\s+bilibili|for\s+you))\b"
+        r"|(?:動画を?)?再生(?:しました|しています|を開始しました))",
+        re.I,
     )
-    _GENERAL_CLAIM_RE = re.compile(r"(已经为你|已为你)")
+    _GENERAL_CLAIM_RE = re.compile(r"(已经为你|已为你|\bi\s+have\s+done\s+that\s+for\s+you\b|完了しました)", re.I)
 
     def _is_chat_turn(self, user_text):
         """纯聊天判定：最近没有工具活动，且本条消息没有工具意图关键词。"""
@@ -315,7 +335,7 @@ class GuardMixin:
         cap = MAX_TOTAL_CHARS if has_tools else CHAT_MAX_TOTAL_CHARS
         while len(self.messages) > 3:
             total = sum(len(json.dumps(m, ensure_ascii=False)) for m in self.messages)
-            over_count = len(self.messages) > 8 and not has_tools
+            over_count = len(self.messages) > 24 and not has_tools
             if total <= cap and not over_count:
                 break
             last_user = max(
