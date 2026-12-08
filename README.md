@@ -1,6 +1,5 @@
 # Mac Agent
 
-[![CI](https://github.com/kadaberu/Mac_agent/actions/workflows/ci.yml/badge.svg)](https://github.com/kadaberu/Mac_agent/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/kadaberu/Mac_agent?sort=semver)](https://github.com/kadaberu/Mac_agent/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS-black?logo=apple)](https://github.com/kadaberu/Mac_agent)
 
