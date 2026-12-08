@@ -29,6 +29,7 @@ Issues = "https://github.com/kadaberu/Mac_agent/issues"
 
 [project.scripts]
 mac-agent = "agent.core:main"
+agent = "agent.core:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "agent.__version__" }

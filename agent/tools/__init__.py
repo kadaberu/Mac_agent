@@ -95,6 +95,8 @@ class ToolDispatcherMixin(
         canon, merged = self._resolve_tool_call(name, args)
         if canon in _ALWAYS_PARALLEL_TOOLS:
             return True
+        if canon == "search_web" and getattr(self, "_turn_read_sensitive", False):
+            return False
         if canon == "read_file":
             raw_p = (merged.get("path") or "").strip()
             if not raw_p:

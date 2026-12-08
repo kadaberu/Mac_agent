@@ -700,6 +700,293 @@ class TestSecurityAuditHardening(unittest.TestCase):
         self.assertTrue(recovered)
         mock_ask.assert_called_once()
 
+    def test_redirect_ssrf_is_blocked_by_curl_and_public_redirects_are_allowed(self):
+        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        blocked_targets = (
+            "http://127.0.0.1:11434/api/tags",
+            "http://169.254.169.254/latest/meta-data/",
+        )
+        with patch("socket.getaddrinfo", return_value=public_dns):
+            for target in blocked_targets:
+                response = (
+                    b"redirect body\n__HTTP_CODE__:302\n__REDIRECT_URL__:"
+                    + target.encode("ascii")
+                )
+                with patch("subprocess.run", return_value=MagicMock(
+                    returncode=0, stdout=response, stderr=b""
+                )) as mock_run:
+                    result = self.a._curl_once("https://example.com/start", 5, 1024, None, "")
+                self.assertIsNone(result)
+                mock_run.assert_called_once()
+
+            empty_location = b"redirect body\n__HTTP_CODE__:302\n__REDIRECT_URL__:"
+            with patch("subprocess.run", return_value=MagicMock(
+                returncode=0, stdout=empty_location, stderr=b""
+            )) as mock_run:
+                result = self.a._curl_once("https://example.com/start", 5, 1024, None, "")
+            self.assertIsNone(result)
+            mock_run.assert_called_once()
+
+            request_urls = []
+
+            def public_redirect_curl(cmd, **_kwargs):
+                request_urls.append(cmd[-1])
+                if len(request_urls) == 1:
+                    output = b"\n__HTTP_CODE__:302\n__REDIRECT_URL__:https://cdn.example.org/page"
+                else:
+                    output = b"<html>Public destination</html>\n__HTTP_CODE__:200"
+                return MagicMock(returncode=0, stdout=output, stderr=b"")
+
+            with patch("subprocess.run", side_effect=public_redirect_curl) as mock_run:
+                result = self.a._curl_once(
+                    "https://example.com/start",
+                    5,
+                    1024,
+                    {"Authorization": "Bearer test-token"},
+                    "",
+                )
+
+        self.assertEqual(result, "<html>Public destination</html>")
+        self.assertEqual(request_urls, ["https://example.com/start", "https://cdn.example.org/page"])
+        self.assertEqual(mock_run.call_count, 2)
+        self.assertIn("-s", mock_run.call_args_list[0].args[0])
+        self.assertNotIn("-sL", mock_run.call_args_list[0].args[0])
+        self.assertIn("Authorization: Bearer test-token", mock_run.call_args_list[0].args[0])
+        self.assertNotIn("Authorization: Bearer test-token", mock_run.call_args_list[1].args[0])
+
+    def test_download_file_blocks_private_redirect_and_cleans_temp_file(self):
+        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        dst = os.path.join(self.tmpdir, "redirected.bin")
+        tmp_dst = dst + f".part.{os.getpid()}"
+
+        def private_redirect_curl(cmd, **_kwargs):
+            with open(cmd[cmd.index("-o") + 1], "wb") as fh:
+                fh.write(b"redirect response")
+            return MagicMock(
+                returncode=0,
+                stdout="\n__HTTP_CODE__:302\n__REDIRECT_URL__:http://127.0.0.1/secret",
+                stderr="",
+            )
+
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch.object(self.a, "_http_proxy", return_value=""), \
+             patch("socket.getaddrinfo", return_value=public_dns), \
+             patch("subprocess.run", side_effect=private_redirect_curl) as mock_run:
+            result = self.a.execute_tool("download_file", {
+                "url": "https://example.com/redirected.bin",
+                "dst": dst,
+            })
+
+        self.assertIn("SSRF", result["error"])
+        self.assertEqual(mock_run.call_count, 1)
+        self.assertFalse(os.path.exists(dst))
+        self.assertFalse(os.path.exists(tmp_dst))
+
+    def test_download_file_allows_public_redirect_and_preserves_empty_stdout_mock(self):
+        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        dst = os.path.join(self.tmpdir, "public-redirect.bin")
+        tmp_dst = dst + f".part.{os.getpid()}"
+        request_urls = []
+
+        def public_redirect_curl(cmd, **_kwargs):
+            request_urls.append(cmd[-1])
+            with open(cmd[cmd.index("-o") + 1], "wb") as fh:
+                fh.write(b"redirect response" if len(request_urls) == 1 else b"final payload")
+            if len(request_urls) == 1:
+                output = "\n__HTTP_CODE__:302\n__REDIRECT_URL__:https://cdn.example.org/final.bin"
+            else:
+                output = ""
+            return MagicMock(returncode=0, stdout=output, stderr="")
+
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch.object(self.a, "_http_proxy", return_value=""), \
+             patch("socket.getaddrinfo", return_value=public_dns), \
+             patch("subprocess.run", side_effect=public_redirect_curl) as mock_run:
+            result = self.a.execute_tool("download_file", {
+                "url": "https://example.com/public-redirect.bin",
+                "dst": dst,
+            })
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(request_urls, [
+            "https://example.com/public-redirect.bin",
+            "https://cdn.example.org/final.bin",
+        ])
+        self.assertEqual(mock_run.call_count, 2)
+        self.assertIn("-fsS", mock_run.call_args_list[0].args[0])
+        self.assertNotIn("-fsSL", mock_run.call_args_list[0].args[0])
+        with open(dst, "rb") as fh:
+            self.assertEqual(fh.read(), b"final payload")
+        self.assertFalse(os.path.exists(tmp_dst))
+
+    def test_download_file_rejects_redirect_without_location_and_cleans_temp_file(self):
+        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        dst = os.path.join(self.tmpdir, "missing-location.bin")
+        tmp_dst = dst + f".part.{os.getpid()}"
+
+        def missing_location_curl(cmd, **_kwargs):
+            with open(cmd[cmd.index("-o") + 1], "wb") as fh:
+                fh.write(b"redirect response body")
+            return MagicMock(
+                returncode=0,
+                stdout="\n__HTTP_CODE__:302\n__REDIRECT_URL__:",
+                stderr="",
+            )
+
+        with patch.object(self.a, "_ask", return_value=True), \
+             patch.object(self.a, "_http_proxy", return_value=""), \
+             patch("socket.getaddrinfo", return_value=public_dns), \
+             patch("subprocess.run", side_effect=missing_location_curl) as mock_run:
+            result = self.a.execute_tool("download_file", {
+                "url": "https://example.com/missing-location.bin",
+                "dst": dst,
+            })
+
+        self.assertIn("redirect URL", result["error"])
+        mock_run.assert_called_once()
+        self.assertFalse(os.path.exists(dst))
+        self.assertFalse(os.path.exists(tmp_dst))
+
+    def test_search_web_confirms_queries_after_sensitive_reads(self):
+        self.a._turn_read_sensitive = False
+        self.assertTrue(self.a._is_parallel_safe("search_web", {"query": "ordinary query"}))
+        self.a._turn_read_sensitive = True
+        self.a._turn_user_text = "Please read my .env file"
+        self.assertFalse(self.a._is_parallel_safe("search_web", {"query": "ordinary query"}))
+        query = "API_SECRET=private-value"
+        with patch.object(self.a, "_ask", return_value=False) as mock_ask, \
+             patch.object(self.a, "_run_search_engines", side_effect=AssertionError("Search must be gated")), \
+             patch.object(self.a, "_try_instant_answer", side_effect=AssertionError("Instant lookup must be gated")), \
+             patch.object(self.a, "_audit") as mock_audit:
+            result = self.a._tool_search_web({"query": query})
+
+        self.assertEqual(result, {
+            "error": "Blocked by security policy: user cancelled external search query",
+            "cancelled": True,
+        })
+        mock_ask.assert_called_once_with([
+            "Security confirmation (exfiltration protection): sensitive local files were read this turn, and search_web is about to send query: API_SECRET=private-value"
+        ])
+        mock_audit.assert_called_once_with("search_web", {"query": query}, result, False)
+
+        self.a._turn_user_text = "Please search for API_SECRET=private-value"
+        with patch.object(self.a, "_ask", side_effect=AssertionError("Literal user query should pass")), \
+             patch.object(self.a, "_try_instant_answer", return_value=None), \
+             patch.object(self.a, "_run_search_engines", return_value=("bing", [
+                 {"title": "Result", "url": "https://example.com/", "snippet": "A result"},
+             ])) as mock_search:
+            result = self.a._tool_search_web({"query": query})
+        self.assertTrue(result["ok"])
+        mock_search.assert_called_once()
+
+        self.a._turn_user_text = f"Please search for {query}"
+        site_filter = "private.example"
+        with patch.object(self.a, "_ask", return_value=False) as mock_ask, \
+             patch.object(self.a, "_run_search_engines", side_effect=AssertionError("Filtered search must be gated")), \
+             patch.object(self.a, "_try_instant_answer", side_effect=AssertionError("Filtered lookup must be gated")), \
+             patch.object(self.a, "_audit") as mock_audit:
+            result = self.a._tool_search_web({"query": query, "site_filter": site_filter})
+        self.assertTrue(result["cancelled"])
+        mock_ask.assert_called_once_with([
+            "Security confirmation (exfiltration protection): sensitive local files were read this turn, and search_web is about to send query: API_SECRET=private-value\nsite_filter: private.example"
+        ])
+        mock_audit.assert_called_once_with(
+            "search_web",
+            {"query": query, "site_filter": site_filter},
+            result,
+            False,
+        )
+
+    def test_accept_language_and_search_engine_order_follow_query_language(self):
+        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        sent_headers = []
+
+        def header_curl(cmd, **_kwargs):
+            sent_headers.append(next(
+                cmd[idx + 1] for idx, token in enumerate(cmd[:-1])
+                if token == "-H" and cmd[idx + 1].lower().startswith("accept-language:")
+            ))
+            return MagicMock(
+                returncode=0,
+                stdout=b"<html>Page</html>\n__HTTP_CODE__:200",
+                stderr=b"",
+            )
+
+        with patch("socket.getaddrinfo", return_value=public_dns), \
+             patch("subprocess.run", side_effect=header_curl):
+            for lang in ("en", "ja", "zh"):
+                self.a.active_lang = lang
+                self.a._curl_once("https://example.com/page", 5, 1024, None, "")
+            self.a._curl_once(
+                "https://example.com/custom-language",
+                5,
+                1024,
+                {"accept-LANGUAGE": "fr-CA,fr;q=0.9"},
+                "",
+            )
+
+        self.assertEqual(sent_headers, [
+            "Accept-Language: en-US,en;q=0.9",
+            "Accept-Language: ja-JP,ja;q=0.9,en;q=0.8",
+            "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8",
+            "accept-LANGUAGE: fr-CA,fr;q=0.9",
+        ])
+
+        self.a.active_lang = "ja"
+        with patch("agent.tools.web_search.native_render_webpage", return_value={
+            "ok": True,
+            "title": "Rendered page",
+            "url": "https://example.com/rendered",
+            "text": "Rendered content",
+            "links": [],
+        }) as mock_renderer:
+            result = self.a._tool_fetch_web({
+                "url": "https://example.com/rendered",
+                "render_js": True,
+            })
+        self.assertIn("Rendered content", result["content"])
+        mock_renderer.assert_called_once_with(
+            "https://example.com/rendered",
+            accept_lang="ja-JP,ja;q=0.9,en;q=0.8",
+        )
+
+        captured_orders = []
+
+        def capture_order(engines):
+            captured_orders.append([name for name, _fn in engines])
+            return "", []
+
+        searches = (
+            ("bing", "macOS local model agent", ["brave", "bing_intl", "duckduckgo", "bing_cn"]),
+            ("brave", "Mac Agentの使い方", ["brave", "bing_intl", "duckduckgo", "bing_cn"]),
+            ("duckduckgo", "local macOS agent", ["duckduckgo", "brave", "bing_intl", "bing_cn"]),
+            ("bing", "本地模型代理", ["brave", "bing_cn", "duckduckgo", "bing_intl"]),
+        )
+        with patch.object(self.a, "_cache_get", return_value=None), \
+             patch.object(self.a, "_race_search", side_effect=capture_order):
+            for site, query, _expected in searches:
+                self.a._run_search_engines(site, query, query, "")
+
+        self.assertEqual(captured_orders, [expected for _site, _query, expected in searches])
+        self.assertFalse(self.a._is_chinese_query("Mac Agentの使い方"))
+        self.assertTrue(self.a._is_chinese_query("本地模型代理"))
+
+    def test_site_resolution_uses_japanese_query_detection_for_fallback(self):
+        raw = "任天堂の公式サイト"
+        with patch.object(self.a, "_cache_get", return_value=None), \
+             patch.object(self.a, "_search_bing", return_value=[]) as mock_bing, \
+             patch.object(self.a, "_search_duckduckgo", return_value=[]):
+            result = self.a._resolve_site_url(raw)
+
+        self.assertEqual(result, (None, "", []))
+        self.assertEqual(
+            [call.kwargs["use_cn"] for call in mock_bing.call_args_list],
+            [False, False, True],
+        )
+        fallback_query = mock_bing.call_args_list[1].args[0]
+        self.assertNotIn("网站", fallback_query)
+        self.assertIn("official website", fallback_query)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -882,10 +882,11 @@ import WebKit
 
 let args = CommandLine.arguments
 guard args.count >= 2, let targetURL = URL(string: args[1]) else {
-    fputs("Usage: webrender <url> [wait_seconds]\n", stderr)
+    fputs("Usage: webrender <url> [wait_seconds] [accept_language]\n", stderr)
     exit(1)
 }
 let waitSec = args.count >= 3 ? (Double(args[2]) ?? 1.8) : 1.8
+let acceptLang = args.count >= 4 ? args[3] : "en-US,en;q=0.9"
 
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
@@ -919,7 +920,7 @@ class PageRenderer: NSObject, WKNavigationDelegate {
             webView.loadFileURL(targetURL, allowingReadAccessTo: targetURL.deletingLastPathComponent())
         } else {
             var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
-            req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+            req.setValue(acceptLang, forHTTPHeaderField: "Accept-Language")
             webView.load(req)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) {
@@ -996,11 +997,14 @@ app.run()
 '''
 
 
-def native_render_webpage(url, wait_sec=1.8, timeout=25):
+def native_render_webpage(url, wait_sec=1.8, timeout=25, accept_lang=""):
     """Render a JS/SPA webpage headlessly via macOS native WKWebView and extract text and links."""
     helper = ensure_swift_helper("mac-agent-webrender", _WEB_RENDER_SWIFT)
+    command = [helper, url, str(wait_sec)]
+    if accept_lang:
+        command.append(accept_lang)
     proc = subprocess.run(
-        [helper, url, str(wait_sec)],
+        command,
         timeout=timeout,
         capture_output=True,
         text=True,

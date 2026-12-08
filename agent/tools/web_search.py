@@ -59,6 +59,12 @@ class WebSearchMixin(HttpClientMixin):
     )
 
     @staticmethod
+    def _is_chinese_query(text):
+        return bool(re.search(r"[\u4e00-\u9fff]", text or "")) and not bool(
+            re.search(r"[\u3040-\u30ff]", text or "")
+        )
+
+    @staticmethod
     def _strip_site_suffix(name):
         s = (name or "").strip()
         s = re.sub(r"(?:官方)?(?:网站|官网|首页|主页|网址|网页|入口)$", "", s).strip()
@@ -191,14 +197,15 @@ class WebSearchMixin(HttpClientMixin):
                     return True
             return False
 
-        results = self._search_bing(search_q, use_cn=True, limit=8)
+        use_cn = self._is_chinese_query(search_q)
+        results = self._search_bing(search_q, use_cn=use_cn, limit=8)
         if not _is_relevant(results):
-            alt_q = f"{search_q} 网站" if re.search(r"[\u4e00-\u9fff]", search_q) else f"{clean} official website"
+            alt_q = f"{search_q} 网站" if self._is_chinese_query(search_q) else f"{clean} official website"
             found_rel = None
             for cand_res in (
-                self._search_bing(alt_q, use_cn=True, limit=8),
+                self._search_bing(alt_q, use_cn=use_cn, limit=8),
                 self._search_duckduckgo(search_q, limit=8),
-                self._search_bing(search_q, use_cn=False, limit=8),
+                self._search_bing(search_q, use_cn=not use_cn, limit=8),
             ):
                 if _is_relevant(cand_res):
                     found_rel = cand_res
@@ -548,14 +555,24 @@ class WebSearchMixin(HttpClientMixin):
                     for v in videos
                 ]
         else:
+            is_chinese = self._is_chinese_query(effective_query)
             if site == "duckduckgo":
+                bing_order = (
+                    [
+                        ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
+                        ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
+                    ]
+                    if is_chinese
+                    else [
+                        ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
+                        ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
+                    ]
+                )
                 order = [
                     ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
                     ("brave", lambda: self._search_brave(effective_query, freshness=freshness)),
-                    ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
-                    ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
-                ]
-            elif site == "brave":
+                ] + bing_order
+            elif is_chinese:
                 order = [
                     ("brave", lambda: self._search_brave(effective_query, freshness=freshness)),
                     ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
@@ -565,9 +582,9 @@ class WebSearchMixin(HttpClientMixin):
             else:
                 order = [
                     ("brave", lambda: self._search_brave(effective_query, freshness=freshness)),
-                    ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
-                    ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
                     ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
+                    ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
+                    ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
                 ]
             engine_used, results = self._race_search(order)
         if results:
@@ -589,6 +606,27 @@ class WebSearchMixin(HttpClientMixin):
             fetch_top = 0
         if not query:
             return {"error": "Search query cannot be empty"}
+
+        user_text = getattr(self, "_turn_user_text", "") or ""
+        query_needs_confirmation = query not in user_text
+        site_filter_needs_confirmation = bool(site_filter_raw and site_filter_raw not in user_text)
+        if getattr(self, "_turn_read_sensitive", False) and (
+            query_needs_confirmation or site_filter_needs_confirmation
+        ):
+            confirmation_text = (
+                "Security confirmation (exfiltration protection): sensitive local files were read this turn, "
+                f"and search_web is about to send query: {query}"
+            )
+            if site_filter_raw:
+                confirmation_text += f"\nsite_filter: {site_filter_raw}"
+            confirmation = [confirmation_text]
+            if not self._ask(confirmation):
+                result = {
+                    "error": "Blocked by security policy: user cancelled external search query",
+                    "cancelled": True,
+                }
+                self._audit("search_web", args, result, False)
+                return result
 
         compiled_rx = None
         if regex_str:
@@ -832,7 +870,7 @@ class WebSearchMixin(HttpClientMixin):
                 )
                 if should_fallback_js:
                     try:
-                        wk = native_render_webpage(target)
+                        wk = native_render_webpage(target, accept_lang=self._accept_language_header())
                         wk_text = (wk.get("text") or "").strip()
                         wk_title = (wk.get("title") or "").strip()
                         if wk_text:
@@ -960,26 +998,77 @@ class WebSearchMixin(HttpClientMixin):
         plans = (["", proxy] if self._is_domestic_url(url) else [proxy, ""]) if proxy else [""]
         last_err = ""
         ok = False
+        max_redirects = 5
+        redirect_codes = (301, 302, 303, 307, 308)
         try:
             for p in plans:
-                cmd = [
-                    "curl", "-fsSL", "--proto", "=http,https", "--proto-redir", "=http,https",
-                    "--connect-timeout", "8", "--max-time", "180",
-                    "--max-filesize", str(_MAX_DOWNLOAD_BYTES),
-                    "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-                    "-o", tmp_dst,
-                ]
-                cmd += ["-x", p] if p else ["--noproxy", "*"]
-                cmd.append(url)
-                try:
-                    proc = subprocess.run(cmd, timeout=190, capture_output=True, text=True)
-                except subprocess.TimeoutExpired:
-                    last_err = "Download timed out (180s)"
-                    continue
-                if proc.returncode == 0 and os.path.isfile(tmp_dst) and os.path.getsize(tmp_dst) > 0:
-                    ok = True
+                cur_url = url
+                for redirect_count in range(max_redirects + 1):
+                    ok_url, url_err = self._validate_public_http_url(cur_url)
+                    if not ok_url:
+                        return {"error": url_err}
+                    if os.path.exists(tmp_dst):
+                        os.remove(tmp_dst)
+                    cmd = [
+                        "curl", "-fsS", "--proto", "=http,https", "--proto-redir", "=http,https",
+                        "--connect-timeout", "8", "--max-time", "180",
+                        "--max-filesize", str(_MAX_DOWNLOAD_BYTES),
+                        "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+                        "-o", tmp_dst,
+                        "-w", "\n__HTTP_CODE__:%{http_code}\n__REDIRECT_URL__:%{redirect_url}",
+                    ]
+                    cmd += ["-x", p] if p else ["--noproxy", "*"]
+                    cmd.append(cur_url)
+                    try:
+                        proc = subprocess.run(cmd, timeout=190, capture_output=True, text=True)
+                    except subprocess.TimeoutExpired:
+                        last_err = "Download timed out (180s)"
+                        break
+
+                    stdout = proc.stdout or ""
+                    if isinstance(stdout, bytes):
+                        stdout = stdout.decode("utf-8", errors="replace")
+                    status_code = None
+                    redirect_url = ""
+                    marker = "\n__HTTP_CODE__:"
+                    marker_idx = stdout.rfind(marker)
+                    if marker_idx != -1:
+                        metadata = stdout[marker_idx + len(marker):]
+                        code_text, has_redirect, redirect_text = metadata.partition("\n__REDIRECT_URL__:")
+                        if code_text.strip().isdigit():
+                            status_code = int(code_text.strip())
+                        if has_redirect:
+                            redirect_url = redirect_text.strip()
+
+                    if status_code is not None and 300 <= status_code < 400:
+                        if status_code not in redirect_codes or not redirect_url:
+                            if os.path.exists(tmp_dst):
+                                os.remove(tmp_dst)
+                            last_err = "HTTP redirect response did not include a valid redirect URL"
+                            break
+                        if os.path.exists(tmp_dst):
+                            os.remove(tmp_dst)
+                        if redirect_count >= max_redirects:
+                            last_err = "Download exceeded maximum redirect count (5)"
+                            break
+                        try:
+                            next_url = urllib.parse.urljoin(cur_url, redirect_url)
+                        except ValueError:
+                            last_err = "HTTP redirect response included an invalid redirect URL"
+                            break
+                        ok_url, url_err = self._validate_public_http_url(next_url)
+                        if not ok_url:
+                            return {"error": url_err}
+                        cur_url = next_url
+                        continue
+
+                    if proc.returncode == 0 and os.path.isfile(tmp_dst) and os.path.getsize(tmp_dst) > 0:
+                        ok = True
+                        break
+                    last_err = (proc.stderr or stdout or f"exit {proc.returncode}").strip()[:240]
                     break
-                last_err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:240]
+                if ok:
+                    break
             if not ok:
                 return {"error": f"Download failed: {last_err}"}
             os.replace(tmp_dst, dst)

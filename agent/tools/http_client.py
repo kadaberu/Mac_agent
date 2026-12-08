@@ -373,42 +373,96 @@ class HttpClientMixin:
                 continue
         return raw_bytes.decode("utf-8", errors="replace")
 
+    def _accept_language_header(self):
+        """Return the preferred response language for the active user interface language."""
+        lang = getattr(self, "active_lang", "en")
+        if lang == "zh":
+            return "zh-CN,zh;q=0.9,en;q=0.8"
+        if lang == "ja":
+            return "ja-JP,ja;q=0.9,en;q=0.8"
+        return "en-US,en;q=0.9"
+
     def _curl_once(self, url, timeout, max_bytes, headers, proxy):
-        ok_url, _err = self._validate_public_http_url(url)
-        if not ok_url:
-            return None
-        marker = b"\n__HTTP_CODE__:"
-        cmd = [
-            "curl", "-sL", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https",
-            "--connect-timeout", "4", "--max-time", str(timeout),
-            "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-            "-H", "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8",
-            "-w", "\n__HTTP_CODE__:%{http_code}",
-        ]
-        if proxy:
-            cmd += ["-x", proxy]
-        else:
-            cmd += ["--noproxy", "*"]
-        if headers:
-            for key, value in headers.items():
-                cmd += ["-H", f"{key}: {value}"]
-        cmd.append(url)
-        try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=timeout + 6)
-        except Exception:
-            return None
-        if proc.returncode != 0 or not proc.stdout:
-            return None
-        raw = proc.stdout
-        idx = raw.rfind(marker)
-        if idx != -1:
-            code_str = raw[idx + len(marker):].strip().decode("ascii", errors="ignore")
-            raw = raw[:idx]
-            if code_str.isdigit() and int(code_str) >= 400:
+        max_redirects = 5
+        cur_url = url
+        redirect_codes = (301, 302, 303, 307, 308)
+        for redirect_count in range(max_redirects + 1):
+            ok_url, _err = self._validate_public_http_url(cur_url)
+            if not ok_url:
                 return None
-        if not raw:
-            return None
-        return self._decode_html_bytes(raw[:max_bytes])
+            cmd = [
+                "curl", "-s", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https",
+                "--connect-timeout", "4", "--max-time", str(timeout),
+                "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+                "-w", "\n__HTTP_CODE__:%{http_code}\n__REDIRECT_URL__:%{redirect_url}",
+            ]
+            request_headers = headers or {}
+            original_parts = urllib.parse.urlsplit(url)
+            current_parts = urllib.parse.urlsplit(cur_url)
+            if (
+                original_parts.scheme.lower(), original_parts.netloc.lower()
+            ) != (
+                current_parts.scheme.lower(), current_parts.netloc.lower()
+            ):
+                request_headers = {
+                    key: value
+                    for key, value in request_headers.items()
+                    if str(key).lower() == "accept-language"
+                }
+            if not any(str(key).lower() == "accept-language" for key in request_headers):
+                cmd += ["-H", f"Accept-Language: {self._accept_language_header()}"]
+            if proxy:
+                cmd += ["-x", proxy]
+            else:
+                cmd += ["--noproxy", "*"]
+            for key, value in request_headers.items():
+                cmd += ["-H", f"{key}: {value}"]
+            cmd.append(cur_url)
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=timeout + 6)
+            except Exception:
+                return None
+            if proc.returncode != 0 or not proc.stdout:
+                return None
+
+            raw = proc.stdout
+            status_code = None
+            redirect_url = ""
+            status_marker = b"\n__HTTP_CODE__:"
+            redirect_marker = b"\n__REDIRECT_URL__:"
+            marker_idx = raw.rfind(status_marker)
+            if marker_idx != -1:
+                metadata = raw[marker_idx + len(status_marker):]
+                code_bytes, has_redirect, redirect_bytes = metadata.partition(redirect_marker)
+                raw = raw[:marker_idx]
+                code_text = code_bytes.strip().decode("ascii", errors="ignore")
+                if code_text.isdigit():
+                    status_code = int(code_text)
+                if has_redirect:
+                    redirect_url = redirect_bytes.strip().decode("utf-8", errors="replace")
+
+            if status_code in redirect_codes:
+                if not redirect_url:
+                    return None
+                if redirect_count >= max_redirects:
+                    return None
+                try:
+                    next_url = urllib.parse.urljoin(cur_url, redirect_url)
+                except ValueError:
+                    return None
+                ok_url, _err = self._validate_public_http_url(next_url)
+                if not ok_url:
+                    return None
+                cur_url = next_url
+                continue
+            if status_code is not None and 300 <= status_code < 400:
+                return None
+            if status_code is not None and status_code >= 400:
+                return None
+            if not raw:
+                return None
+            return self._decode_html_bytes(raw[:max_bytes])
+        return None
 
     def _build_proxy_plans(self, url, use_proxy=None):
         """Build proxy schedule: direct-first for domestic domains, proxy-first for overseas, or explicit override."""
@@ -436,7 +490,11 @@ class HttpClientMixin:
 
     def _fetch_html(self, url, timeout=15, max_bytes=2 * 1024 * 1024, headers=None, use_proxy=None, retries=1):
         """Fetch HTML via curl with compression, thread-safe TTL cache, and unified proxy/retry policy."""
-        cache_key = (url, use_proxy, tuple(sorted((headers or {}).items())))
+        accept_language = next(
+            (value for key, value in (headers or {}).items() if str(key).lower() == "accept-language"),
+            self._accept_language_header(),
+        )
+        cache_key = (url, use_proxy, tuple(sorted((headers or {}).items())), accept_language)
         cached = self._cache_get("_html_cache", cache_key, WEB_CACHE_TTL)
         if cached is not None:
             return cached
