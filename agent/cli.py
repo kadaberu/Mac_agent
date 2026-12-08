@@ -1,8 +1,11 @@
 """Interactive REPL, slash commands (/use, /profile, /model, /root, /lang, /undo), readline history, and CLI."""
 
 import argparse
+import contextlib
 import getpass
+import json
 import os
+import sys
 
 try:
     import readline  # Enable arrow-key navigation, line editing, and persistent history in input()
@@ -41,7 +44,7 @@ class CLIMixin:
 
         if cmd == "/clear":
             self.memory = self._load_memory()
-            self.messages = [{"role": "system", "content": self._system_prompt()}]
+            self._clear_context()
             return t("context_cleared", lang)
 
         if cmd == "/use":
@@ -234,9 +237,12 @@ class CLIMixin:
             while True:
                 try:
                     text = input("You> ").strip()
-                except (EOFError, KeyboardInterrupt):
+                except EOFError:
                     print()
                     break
+                except KeyboardInterrupt:
+                    print()
+                    continue
                 if not text:
                     continue
                 if text.lower() in ("exit", "quit", "退出", "終了"):
@@ -247,6 +253,9 @@ class CLIMixin:
                     continue
                 try:
                     reply = self.run_turn(text, stream=True)
+                    if getattr(self, "_turn_interrupted", False):
+                        print(t("turn_interrupted", self._ui_lang()))
+                        continue
                     if not getattr(self, "_last_streamed", False):
                         print("Agent>", reply)
                 except Exception as exc:
@@ -268,8 +277,35 @@ def run_cli(agent_cls):
     parser.add_argument("--model", default=None, help=f"override model name (default: active profile or {DEFAULT_MODEL})")
     parser.add_argument("--trash-dir", default=None, help="trash dir (default: ~/.Trash)")
     parser.add_argument("--lang", default=DEFAULT_LANG, help="UI & reply language: auto / en / zh / ja (default: auto)")
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="suppress progress and tool diagnostics on stderr (one-shot mode)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit one JSON object on stdout (one-shot mode)",
+    )
     parser.add_argument("instruction", nargs="?", help="one-shot instruction (omit to start interactive REPL)")
     args = parser.parse_args()
+
+    # Reading stdin only when it is not a terminal keeps the normal REPL
+    # responsive while allowing commands such as `git diff | agent "review"`.
+    stdin_is_tty = bool(getattr(sys.stdin, "isatty", lambda: True)())
+    piped_input = ""
+    if not stdin_is_tty:
+        piped_input = sys.stdin.read()
+    has_piped_input = bool(piped_input.strip())
+    one_shot = bool(args.instruction or has_piped_input)
+    instruction = args.instruction
+    if has_piped_input:
+        if instruction:
+            instruction = f"{instruction}\n\nPiped stdin content:\n{piped_input}"
+        else:
+            instruction = f"Process the following piped stdin content:\n{piped_input}"
+    if not stdin_is_tty and not instruction:
+        parser.error("non-interactive stdin requires an instruction or non-empty piped input")
 
     agent = agent_cls(
         args.root,
@@ -281,10 +317,43 @@ def run_cli(agent_cls):
         base_url=args.base_url,
         api_key=args.api_key,
     )
-    agent.check_model()
-    if args.instruction:
-        reply = agent.run_turn(args.instruction, stream=True)
-        if not getattr(agent, "_last_streamed", False):
+    # Tool confirmation prompts must never block a pipeline. The central
+    # PathMixin gate turns these requests into ordinary cancelled results.
+    agent._non_interactive = (not stdin_is_tty) or args.json
+    if args.json and not one_shot:
+        parser.error("--json requires an instruction or piped stdin")
+    @contextlib.contextmanager
+    def _stderr_context():
+        if not args.quiet:
+            yield
+            return
+        with open(os.devnull, "w", encoding="utf-8") as quiet_stderr:
+            with contextlib.redirect_stderr(quiet_stderr):
+                yield
+
+    with _stderr_context():
+        agent.check_model()
+    if one_shot:
+        try:
+            with _stderr_context():
+                reply = agent.run_turn(instruction, stream=not args.json)
+        except KeyboardInterrupt:
+            reply = "Interrupted."
+            if args.json:
+                print(json.dumps({"ok": False, "error": reply}, ensure_ascii=False))
+            else:
+                print(reply, file=sys.stderr)
+            return
+        if getattr(agent, "_turn_interrupted", False):
+            reply = t("turn_interrupted", agent._ui_lang())
+            if args.json:
+                print(json.dumps({"ok": False, "error": reply}, ensure_ascii=False))
+            else:
+                print(reply, file=sys.stderr)
+            return
+        if args.json:
+            print(json.dumps({"ok": True, "reply": reply}, ensure_ascii=False))
+        elif not getattr(agent, "_last_streamed", False):
             print("Agent>", reply)
     else:
         agent.repl()

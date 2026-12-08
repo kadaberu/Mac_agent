@@ -47,12 +47,14 @@ from .core import Agent, main  # noqa: E402
 from .i18n import detect_lang, normalize_lang  # noqa: E402
 from .profiles import PROVIDER_PRESETS, load_profiles, upsert_profile  # noqa: E402
 from .schemas import TOOLS  # noqa: E402
+from .session import SessionState  # noqa: E402
 
 __all__ = [
     "__version__",
     "Agent",
     "main",
     "TOOLS",
+    "SessionState",
     "COMMON_SITES",
     "SEARCH_URLS",
     "TOOL_GROUPS",

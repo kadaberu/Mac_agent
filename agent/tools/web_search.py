@@ -1098,23 +1098,24 @@ class WebSearchMixin(HttpClientMixin):
         if not url:
             return False
         result = self.execute_tool("open_url", {"url": url})
-        self.messages.append({
+        append_message = getattr(self, "_append_message", self.messages.append)
+        append_message({
             "role": "assistant",
             "content": content,
             "tool_calls": [{"function": {"name": "open_url", "arguments": {"url": url}}}],
         })
-        self.messages.append({
+        append_message({
             "role": "tool",
             "content": json.dumps(result, ensure_ascii=False),
         })
         if result.get("ok"):
             evidence_tools.append("open_url")
-            self.messages.append({
+            append_message({
                 "role": "system",
                 "content": "open_url has been executed. Confirm concisely in one sentence in the user's language.",
             })
         else:
-            self.messages.append({
+            append_message({
                 "role": "system",
                 "content": f"open_url failed ({result.get('error', 'unknown error')}). Report the real error honestly.",
             })
@@ -1126,19 +1127,20 @@ class WebSearchMixin(HttpClientMixin):
         result = self.execute_tool("search_web", args)
         if not (result.get("ok") and result.get("results")):
             return False
-        self.messages.append({
+        append_message = getattr(self, "_append_message", self.messages.append)
+        append_message({
             "role": "assistant",
             "content": "",
             "tool_calls": [{"function": {"name": "search_web", "arguments": args}}],
         })
-        self.messages.append({
+        append_message({
             "role": "tool",
             "content": json.dumps(result, ensure_ascii=False)[:MAX_TOOL_RESULT_CHARS],
         })
         evidence_tools.append("search_web")
         if result.get("opened_in_browser"):
             evidence_tools.append("open_url")
-        self.messages.append({
+        append_message({
             "role": "system",
             "content": "The requested file was not found locally, so search_web ran automatically. Summarize the real results concisely with links in the user's language.",
         })

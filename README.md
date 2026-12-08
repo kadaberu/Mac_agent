@@ -56,6 +56,15 @@ agent "tile Safari to the left half and Terminal to the right half"
 agent --profile claude "summarize README.md"
 ```
 
+Pipe text into a one-shot request. Add `--quiet` for clean stdout or `--json` for one JSON response.
+
+```zsh
+pbpaste | agent "summarize this text" --quiet
+git diff | agent --json "review this diff"
+```
+
+Non-interactive input never answers confirmation prompts. Actions that require confirmation, including sensitive reads, writes, and gated external access, are cancelled so a pipeline cannot approve them implicitly.
+
 User prompts and replies automatically adapt to **English, Chinese, and Japanese** (`--lang` / `/lang`).
 
 ## Capabilities

@@ -127,6 +127,7 @@ _MESSAGES = {
         "err_tcc_screen": "Screenshot failed: Terminal may lack macOS Screen Recording permission. Enable it in System Settings -> Privacy & Security -> Screen & System Audio Recording and retry.",
         "max_rounds": "(Max tool rounds reached; task incomplete. Try a simpler phrasing.)",
         "guard_abort": "(Model kept claiming completion without calling a tool; nothing was executed. Please try again.)",
+        "turn_interrupted": "Current turn interrupted. Ready for the next request.",
     },
     "zh": {
         "banner_title": "本地 AI 助手 (mac-agent)",
@@ -203,6 +204,7 @@ _MESSAGES = {
         "err_tcc_screen": "截图失败：终端可能尚未获得 macOS 录屏权限。请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许终端后重试。",
         "max_rounds": "（达到最大工具轮次，任务未完全完成，请尝试换种更简洁的说法。）",
         "guard_abort": "（模型多次声称已完成但未实际调用工具，本次未执行任何操作，请重试。）",
+        "turn_interrupted": "当前轮已中断，可以继续输入下一条请求。",
     },
     "ja": {
         "banner_title": "ローカル AI アシスタント (mac-agent)",
@@ -279,6 +281,7 @@ _MESSAGES = {
         "err_tcc_screen": "スクリーンショットに失敗しました。ターミナルに画面収録権限がない可能性があります。「システム設定 → プライバシーとセキュリティ → 画面収録とシステムオーディオ録音」で許可してから再試行してください。",
         "max_rounds": "（ツール呼び出しの上限に達しました。より簡潔な表現で再試行してください。）",
         "guard_abort": "（モデルがツールを実行せずに完了と主張し続けたため中断しました。再試行してください。）",
+        "turn_interrupted": "現在のターンを中断しました。次のリクエストを入力できます。",
     },
 }
 

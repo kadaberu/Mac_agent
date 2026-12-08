@@ -387,3 +387,6 @@ class GuardMixin:
             if popped.get("tool_calls"):
                 while target < len(self.messages) and self.messages[target].get("role") == "tool":
                     self.messages.pop(target)
+        recompute = getattr(self, "_recompute_sensitive_taint", None)
+        if recompute:
+            recompute()

@@ -1,6 +1,7 @@
 """Core Agent state machine, compact prompt builder, and streaming tool-calling turn loop."""
 
 import datetime as _dt
+import copy
 import json
 import os
 import sys
@@ -34,6 +35,7 @@ from .profiles import (
     sanitize_profile_name,
 )
 from .schemas import TOOLS
+from .session import SessionState
 from .tools import ToolDispatcherMixin, _LEGACY_TOOL_ALIASES
 
 _KNOWN_TOOL_NAMES = frozenset({t["function"]["name"] for t in TOOLS} | set(_LEGACY_TOOL_ALIASES))
@@ -52,6 +54,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
         api_key=None,
         profiles_file=None,
     ):
+        self.session = SessionState()
         self.root = os.path.realpath(os.path.expanduser(root))
         if not os.path.isdir(self.root):
             raise SystemExit(f"Invalid root directory: {root}")
@@ -74,12 +77,114 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
         self.messages = [{"role": "system", "content": self._system_prompt()}]
         self._reset_turn_security_state("")
 
+    @property
+    def messages(self):
+        return self.session.messages
+
+    @messages.setter
+    def messages(self, value):
+        self.session.messages = value
+        self.session.recompute_sensitive_taint()
+
+    @property
+    def lang_pref(self):
+        return self.session.lang_pref
+
+    @lang_pref.setter
+    def lang_pref(self, value):
+        self.session.lang_pref = value
+
+    @property
+    def active_lang(self):
+        return self.session.active_lang
+
+    @active_lang.setter
+    def active_lang(self, value):
+        self.session.active_lang = value
+
+    @property
+    def _turn_user_text(self):
+        return self.session.turn_user_text
+
+    @_turn_user_text.setter
+    def _turn_user_text(self, value):
+        self.session.turn_user_text = value or ""
+
+    @property
+    def _turn_read_local(self):
+        return self.session.turn_read_local
+
+    @_turn_read_local.setter
+    def _turn_read_local(self, value):
+        self.session.turn_read_local = bool(value)
+
+    @property
+    def _turn_read_sensitive(self):
+        return self.session.turn_read_sensitive
+
+    @_turn_read_sensitive.setter
+    def _turn_read_sensitive(self, value):
+        self.session.turn_read_sensitive = bool(value)
+
+    @property
+    def _turn_saw_untrusted(self):
+        return self.session.turn_saw_untrusted
+
+    @_turn_saw_untrusted.setter
+    def _turn_saw_untrusted(self, value):
+        self.session.turn_saw_untrusted = bool(value)
+
+    @property
+    def _turn_interrupted(self):
+        return self.session.turn_interrupted
+
+    @_turn_interrupted.setter
+    def _turn_interrupted(self, value):
+        self.session.turn_interrupted = bool(value)
+
+    @property
+    def _non_interactive(self):
+        return self.session.non_interactive
+
+    @_non_interactive.setter
+    def _non_interactive(self, value):
+        self.session.non_interactive = bool(value)
+
+    def _mark_sensitive_read(self):
+        self.session.mark_sensitive_read()
+
+    def _recompute_sensitive_taint(self):
+        return self.session.recompute_sensitive_taint()
+
+    def _clear_context(self):
+        self.session.clear_context([{"role": "system", "content": self._system_prompt()}])
+
+    @staticmethod
+    def _messages_for_model(messages):
+        """Return protocol messages without runtime-only security metadata."""
+        return [
+            {
+                key: value
+                for key, value in message.items()
+                if key not in ("_sensitive_read", "_sensitive_context")
+            }
+            for message in messages
+        ]
+
+    def _append_message(self, message):
+        """Append a message and retain a private marker for sensitive turn output."""
+        if (
+            self.session.current_turn_sensitive
+            and isinstance(message, dict)
+            and message.get("role") == "assistant"
+        ):
+            message = dict(message)
+            message["_sensitive_context"] = True
+        self.messages.append(message)
+
     def _reset_turn_security_state(self, user_text=""):
-        """Reset per-turn taint flags used by the anti-exfiltration gate."""
-        self._turn_user_text = user_text or ""
-        self._turn_read_local = False
-        self._turn_read_sensitive = False
-        self._turn_saw_untrusted = False
+        """Start a turn while retaining taint from sensitive records in context."""
+        self.session.begin_turn(user_text)
 
     def _init_provider(self, profile=None, backend=None, base_url=None, model=None, api_key=None):
         store = load_profiles(self.profiles_file)
@@ -197,6 +302,21 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
             parsed.append((name, args))
         return call_ids, normalized_calls, parsed
 
+    def _stream_prefix_safe(self, prefix, evidence_tools):
+        """Reject obvious tool-call or hallucination prefixes before printing them."""
+        probe = (prefix or "").lstrip()
+        if not probe:
+            return False
+        if probe.startswith(("{", "[", "<tool_call", "```json")):
+            return False
+        if '"name"' in probe[:160] and '"arguments"' in probe[:240]:
+            return False
+        if self._looks_fabricated(probe) or self._looks_fabricated_media(probe):
+            return False
+        if self._looks_claim_without_evidence(probe, evidence_tools):
+            return False
+        return not self._looks_incomplete(probe)
+
     def _run_response_guards(self, user_text, content, evidence_tools, tools, guard_hits, lang):
         """Evaluate anti-hallucination guards on a plain-text reply.
 
@@ -214,28 +334,48 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                 tools = self._merge_tool_names(tools, CORE_TOOL_NAMES)
             if self._recover_guard_claim(label, user_text, content, evidence_tools):
                 return "retry", tools, guard_hits, None
-            self.messages.append({"role": "assistant", "content": content})
-            self.messages.append({"role": "system", "content": message})
+            self._append_message({"role": "assistant", "content": content})
+            self._append_message({"role": "system", "content": message})
             return "retry", tools, guard_hits, None
         return "pass", tools, guard_hits, None
 
     def run_turn(self, user_text, stream=False):
+        """Run one turn and roll back partial protocol state when interrupted.
+
+        Tool calls append an assistant message before executing and tool messages as
+        each call completes. A keyboard interrupt can arrive after history trimming,
+        so the public entry point restores a deep snapshot of the pre-turn history.
+        """
+        snapshot = copy.deepcopy(self.messages)
+        self._turn_interrupted = False
+        try:
+            return self._run_turn(user_text, stream=stream)
+        except KeyboardInterrupt:
+            if stream:
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+            self.session.rollback(snapshot)
+            self._last_streamed = False
+            return ""
+
+    def _run_turn(self, user_text, stream=False):
         """Run one conversation turn; when stream=True, stream final text output in real time to reduce TTFT."""
         self._last_streamed = False
         self._reset_turn_security_state(user_text)
         fast_reply = self._try_fast_path(user_text)
         if fast_reply is not None:
-            self.messages.append({"role": "user", "content": user_text})
-            self.messages.append({"role": "assistant", "content": fast_reply})
+            self._append_message({"role": "user", "content": user_text})
+            self._append_message({"role": "assistant", "content": fast_reply})
             self._trim()
             return fast_reply
 
-        self.messages.append({"role": "user", "content": user_text})
+        self._append_message({"role": "user", "content": user_text})
         lang = detect_lang(user_text, self.lang_pref)
         self.active_lang = lang
         chat_turn = self._is_chat_turn(user_text)
         lang_hint = {"role": "system", "content": lang_system_hint(lang)}
         evidence_tools = []
+        tool_completed = False
         guard_hits = 0
         repeat_error_counts = {}
         tools = None if chat_turn else self._with_load_tools(self._select_tools(user_text) or self._fallback_core_tools())
@@ -249,21 +389,46 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
             streamed_any = [False]
 
             def _chat_stream_cb(piece):
+                """Stream only user-visible final text.
+
+                A provider can return text alongside a tool call.  Until at least
+                one tool has completed, keep that text buffered so a planning
+                preamble never appears as the final answer.  Once tool evidence is
+                available, the same callback is used for the final response on
+                Ollama, OpenAI-compatible, and Anthropic backends.
+                """
+                if not piece:
+                    return
+                # Keep planning text hidden until a tool has completed. Once
+                # evidence exists, stream ordinary final text after a short
+                # prefix check. The completed response still passes the guards.
+                if not chat_turn and not tool_completed:
+                    stream_buf.append(piece)
+                    return
+                if not chat_turn and not streamed_any[0]:
+                    stream_buf.append(piece)
+                    joined = "".join(stream_buf)
+                    if not self._stream_prefix_safe(joined, evidence_tools):
+                        return
+                    streamed_any[0] = True
+                    sys.stdout.write("Agent> " + joined)
+                    sys.stdout.flush()
+                    return
                 if streamed_any[0]:
                     sys.stdout.write(piece)
                     sys.stdout.flush()
                     return
                 stream_buf.append(piece)
                 joined = "".join(stream_buf)
-                if "TOOL_NEEDED" in joined:
+                if chat_turn and "TOOL_NEEDED" in joined:
                     return
                 if len(joined) >= 16 or "\n" in joined:
                     streamed_any[0] = True
                     sys.stdout.write("Agent> " + joined)
                     sys.stdout.flush()
 
-            cb = _chat_stream_cb if (stream and chat_turn) else None
-            resp = self._chat(msgs + [lang_hint], tools=tools, stream_cb=cb)
+            cb = _chat_stream_cb if stream else None
+            resp = self._chat(self._messages_for_model(msgs + [lang_hint]), tools=tools, stream_cb=cb)
             if "error" in resp:
                 return resp["error"]
             msg = resp.get("message", {})
@@ -286,7 +451,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                 ]
                 if missing_names:
                     tools, recovery_hint = self._recover_unloaded_tools(tools, missing_names)
-                    self.messages.append({"role": "system", "content": recovery_hint})
+                    self._append_message({"role": "system", "content": recovery_hint})
                     continue
 
             if not tool_calls:
@@ -299,7 +464,7 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                         sys.stdout.write("\n")
                         sys.stdout.flush()
                         self._last_streamed = True
-                    self.messages.append({"role": "assistant", "content": content})
+                    self._append_message({"role": "assistant", "content": content})
                     self._trim()
                     return content
 
@@ -310,17 +475,26 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                     return abort_reply
                 if status == "retry":
                     continue
-                self.messages.append({"role": "assistant", "content": content})
+                if stream and content:
+                    if streamed_any[0]:
+                        sys.stdout.write("\n")
+                    else:
+                        output = "".join(stream_buf) or content
+                        sys.stdout.write("Agent> " + output + "\n")
+                    sys.stdout.flush()
+                    self._last_streamed = True
+                self._append_message({"role": "assistant", "content": content})
                 self._trim()
                 return content
 
             call_ids, normalized_calls, parsed = self._normalize_tool_calls(tool_calls, round_idx, user_text)
-            self.messages.append({"role": "assistant", "content": content, "tool_calls": normalized_calls})
+            self._append_message({"role": "assistant", "content": content, "tool_calls": normalized_calls})
 
             executions = []
             repeated_err_notice = None
             abort_err_msg = None
             for cid, (name, args), result in zip(call_ids, parsed, self._execute_tools(parsed)):
+                tool_completed = True
                 canon = self._canonical_tool_name(name) or name
                 executions.append((canon, args, result))
                 self._record_tool_evidence(canon, result, evidence_tools)
@@ -335,17 +509,23 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
                         )
                     elif cnt >= 3:
                         abort_err_msg = f"Stopped retrying {name} after repeated identical failures: {result['error']}"
-                result_text = json.dumps(result, ensure_ascii=False)
+                sensitive_read = bool(result.get("_sensitive_read"))
+                result_for_model = dict(result)
+                result_for_model.pop("_sensitive_read", None)
+                result_text = json.dumps(result_for_model, ensure_ascii=False)
                 if len(result_text) > MAX_TOOL_RESULT_CHARS:
                     result_text = result_text[:MAX_TOOL_RESULT_CHARS] + " (truncated)"
-                self.messages.append({"role": "tool", "tool_call_id": cid, "name": name, "content": result_text})
+                tool_message = {"role": "tool", "tool_call_id": cid, "name": name, "content": result_text}
+                if sensitive_read:
+                    tool_message["_sensitive_read"] = True
+                self.messages.append(tool_message)
 
             if abort_err_msg:
-                self.messages.append({"role": "assistant", "content": abort_err_msg})
+                self._append_message({"role": "assistant", "content": abort_err_msg})
                 self._trim()
                 return abort_err_msg
             if repeated_err_notice:
-                self.messages.append({"role": "system", "content": repeated_err_notice})
+                self._append_message({"role": "system", "content": repeated_err_notice})
 
             tools, did_followup = self._post_tool_hooks(user_text, executions, tools, evidence_tools)
             self._trim()

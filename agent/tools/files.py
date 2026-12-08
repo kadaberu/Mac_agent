@@ -159,16 +159,25 @@ class FileToolsMixin:
                 self._audit("read_file", {"path": disp, "sensitive": True}, res, False)
                 return res
             self._audit("read_file", {"path": disp, "sensitive": True}, {"ok": True, "sensitive": True}, True)
-            self._turn_read_sensitive = True
+            mark_sensitive = getattr(self, "_mark_sensitive_read", None)
+            if mark_sensitive:
+                mark_sensitive()
+            else:
+                self._turn_read_sensitive = True
         with open(real, "r", encoding="utf-8", errors="replace") as fh:
             content = fh.read(MAX_READ_CHARS + 1)
         self._turn_read_local = True
         truncated = len(content) > MAX_READ_CHARS
-        return {
+        result = {
             "path": disp,
             "content": content[:MAX_READ_CHARS],
             "truncated": truncated,
         }
+        if is_sensitive:
+            # The dispatcher strips this private marker before sending the
+            # result to the model, while retaining it in session history.
+            result["_sensitive_read"] = True
+        return result
 
     def _tool_write(self, args):
         path = args.get("path", "")

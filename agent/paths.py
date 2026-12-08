@@ -94,6 +94,12 @@ class PathMixin:
 
     def _ask(self, steps):
         lang = getattr(self, "active_lang", "en")
+        # A piped or otherwise non-interactive invocation cannot answer a
+        # confirmation prompt safely. Callers already turn a false answer
+        # into a cancelled operation and, where applicable, write an audit
+        # record, so return the same result without ever blocking on input().
+        if getattr(self, "_non_interactive", False):
+            return False
         print(t("plan_header", lang))
         for step in steps:
             print(f"  - {step}")
