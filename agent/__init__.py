@@ -51,6 +51,7 @@ from .profiles import PROVIDER_PRESETS, load_profiles, upsert_profile  # noqa: E
 from .schemas import TOOLS  # noqa: E402
 from .session import SessionState  # noqa: E402
 from .tools.http_client import HttpClient  # noqa: E402
+from .tools import ToolContext, ToolRegistry  # noqa: E402
 
 __all__ = [
     "__version__",
@@ -61,6 +62,8 @@ __all__ = [
     "HttpClient",
     "LLMClient",
     "SessionState",
+    "ToolContext",
+    "ToolRegistry",
     "COMMON_SITES",
     "SEARCH_URLS",
     "TOOL_GROUPS",

@@ -15,29 +15,6 @@ from .config import (
 from .schemas import TOOLS
 
 _TOOL_BY_NAME = {t["function"]["name"]: t for t in TOOLS}
-_PACK_ALIASES = {
-    "file": "files", "fs": "files", "folder": "files", "dir": "files",
-    "archive": "files", "backup": "files", "spotlight": "files", "regex": "files",
-    "doc": "documents", "docs": "documents", "document": "documents",
-    "pdf": "documents", "office": "documents", "ocr": "documents",
-    "image": "documents", "convert": "documents", "slides": "documents", "excel": "documents",
-    "browser": "safari", "tab": "safari", "tabs": "safari",
-    "history": "safari", "bookmark": "safari", "bookmarks": "safari",
-    "search": "web", "internet": "web", "network": "web", "download": "web",
-    "media": "video", "bilibili": "video", "youtube": "video", "creator": "video",
-    "app": "system", "apps": "system", "clipboard": "system",
-    "memory": "system", "remember": "system", "mac": "system",
-    "window": "system", "windows": "system", "layout": "system",
-    "volume": "system", "audio": "system", "sound": "system", "darkmode": "system",
-    "battery": "system", "status": "system", "cpu": "system", "disk": "system", "wifi": "system",
-    "screen": "system", "screenshot": "system", "capture": "system", "sleep": "system", "notify": "system",
-    "finder": "apple", "notes": "apple", "note": "apple",
-    "reminders": "apple", "reminder": "apple", "todo": "apple", "todos": "apple",
-    "calendar": "apple", "schedule": "apple", "events": "apple", "event": "apple",
-    "shortcuts": "apple", "shortcut": "apple", "productivity": "apple", "macos": "apple",
-}
-
-
 class GuardMixin:
     _INCOMPLETE_RE = re.compile(
         r"(接下来|下一步|稍后|即将|待会).{0,30}(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成|调用|转换)"
@@ -105,13 +82,6 @@ class GuardMixin:
         return [t for t in TOOLS if t["function"]["name"] in names]
 
     @staticmethod
-    def _normalize_pack_name(raw):
-        key = re.sub(r"[^a-z]", "", (raw or "").strip().lower())
-        if key in TOOL_PACKS:
-            return key
-        return _PACK_ALIASES.get(key, "")
-
-    @staticmethod
     def _merge_tool_names(tools, names):
         """Merge tool names into the active tool list in schema order without duplicates."""
         existing = [t["function"]["name"] for t in (tools or [])]
@@ -128,37 +98,6 @@ class GuardMixin:
         if tools is None:
             return None
         return cls._merge_tool_names(tools, ("load_tools",))
-
-    @classmethod
-    def _tool_load_tools(cls, args):
-        raw = (args.get("pack") or "").strip()
-        if not raw:
-            return {"error": f"Tool pack name is required. Available: {', '.join(TOOL_PACKS)}"}
-        parts = [p.strip() for p in re.split(r"[,，\s/|]+", raw) if p.strip()]
-        packs = []
-        loaded = []
-        unknown = []
-        for part in parts:
-            pk = cls._normalize_pack_name(part)
-            if pk:
-                if pk not in packs:
-                    packs.append(pk)
-                    for name in TOOL_PACKS[pk]:
-                        if name not in loaded:
-                            loaded.append(name)
-            else:
-                unknown.append(part)
-        if not packs:
-            return {"error": f"Unknown tool pack: {raw}. Available: {', '.join(TOOL_PACKS)}"}
-        res = {
-            "ok": True,
-            "pack": packs[0] if len(packs) == 1 else packs,
-            "loaded_tools": loaded,
-            "action": f"Loaded tool pack(s) {', '.join(packs)} ({', '.join(loaded)}). You can call them now.",
-        }
-        if unknown:
-            res["ignored"] = unknown
-        return res
 
     @classmethod
     def _recover_unloaded_tools(cls, tools, requested_names):

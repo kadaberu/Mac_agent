@@ -13,6 +13,7 @@ class RuntimeConfig:
     trash_dir: str = ""
     audit_log: Optional[str] = None
     profiles_file: str = ""
+    memory: str = ""
     profile_name: str = "ollama"
     backend: str = "ollama"
     base_url: str = ""

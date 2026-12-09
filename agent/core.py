@@ -38,12 +38,12 @@ from .profiles import (
 from .schemas import TOOLS
 from .runtime import RuntimeConfig
 from .session import SessionState
-from .tools import ToolDispatcherMixin, _LEGACY_TOOL_ALIASES
+from .tools import ToolContext, ToolRegistry, _LEGACY_TOOL_ALIASES
 
 _KNOWN_TOOL_NAMES = frozenset({t["function"]["name"] for t in TOOLS} | set(_LEGACY_TOOL_ALIASES))
 
 
-class Agent(GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
+class Agent(GuardMixin, FastPathMixin, CLIMixin):
     def __init__(
         self,
         root,
@@ -61,6 +61,15 @@ class Agent(GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
         self.workspace = Workspace(self.session, self.runtime, self)
         self.http = HttpClient(self.session, self.workspace, self.runtime, self)
         self.llm = LLMClient(self.runtime, self.http, self)
+        self.tool_context = ToolContext(
+            self.session,
+            self.runtime,
+            self.workspace,
+            self.http,
+            compatibility_owner=self,
+            message_appender=self._append_message,
+        )
+        self.tools = ToolRegistry(self.tool_context)
         self.root = os.path.realpath(os.path.expanduser(root))
         if not os.path.isdir(self.root):
             raise SystemExit(f"Invalid root directory: {root}")
@@ -100,8 +109,9 @@ class Agent(GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
             (Workspace, "workspace"),
             (HttpClient, "http"),
             (LLMClient, "llm"),
+            (ToolRegistry, "tools"),
         ):
-            if name in component_type.__dict__:
+            if component_type is ToolRegistry or name in component_type.__dict__:
                 component = self.__dict__.get(component_name)
                 if component is not None:
                     return getattr(component, name)
