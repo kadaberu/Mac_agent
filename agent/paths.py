@@ -5,12 +5,43 @@ import json
 import os
 import shutil
 import sys
+from typing import Any, Optional, Tuple
 
 from .config import AUDIT_LOG, USER_FOLDER_NAMES
 from .i18n import t
+from .runtime import RuntimeConfig
+from .session import SessionState
 
 
-class PathMixin:
+class Workspace:
+    """Own path safety, confirmations, audit records, trash, and undo behavior."""
+
+    def __init__(
+        self,
+        session: SessionState,
+        config: RuntimeConfig,
+        compatibility_owner: Optional[Any] = None,
+    ) -> None:
+        self.session = session
+        self.config = config
+        self._compatibility_owner = compatibility_owner
+
+    def __getattr__(self, name: str) -> Any:
+        if hasattr(self.config, name):
+            return getattr(self.config, name)
+        if hasattr(self.session, name):
+            return getattr(self.session, name)
+        raise AttributeError(name)
+
+    def _compatibility_override(
+        self, name: str, *args: Any, **kwargs: Any
+    ) -> Tuple[bool, Any]:
+        owner = self._compatibility_owner
+        override = getattr(owner, "__dict__", {}).get(name) if owner is not None else None
+        if override is not None:
+            return True, override(*args, **kwargs)
+        return False, None
+
     _LOOSE_EXT_PREF = [
         "", "txt", "md", "markdown", "log", "csv", "json",
         "pdf", "docx", "doc", "pptx", "ppt", "xlsx", "rtf", "html", "py", "sh", "xml",
@@ -93,12 +124,15 @@ class PathMixin:
         return real
 
     def _ask(self, steps):
-        lang = getattr(self, "active_lang", "en")
+        has_override, result = self._compatibility_override("_ask", steps)
+        if has_override:
+            return result
+        lang = self.session.active_lang or "en"
         # A piped or otherwise non-interactive invocation cannot answer a
         # confirmation prompt safely. Callers already turn a false answer
         # into a cancelled operation and, where applicable, write an audit
         # record, so return the same result without ever blocking on input().
-        if getattr(self, "_non_interactive", False):
+        if self.session.non_interactive:
             return False
         print(t("plan_header", lang))
         for step in steps:
@@ -108,6 +142,11 @@ class PathMixin:
         return answer in ("y", "yes", "はい")
 
     def _audit(self, tool, args, result, confirmed, undo=None):
+        has_override, override_result = self._compatibility_override(
+            "_audit", tool, args, result, confirmed, undo=undo
+        )
+        if has_override:
+            return override_result
         try:
             audit_path = self._audit_log_path()
             os.makedirs(os.path.dirname(audit_path), exist_ok=True)
@@ -309,3 +348,7 @@ class PathMixin:
             return res
 
         return {"error": f"Unsupported undo operation type: {kind}"}
+
+
+# Backward-compatible import name for callers that used the former mixin directly.
+PathMixin = Workspace

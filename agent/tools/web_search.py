@@ -13,7 +13,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..config import MAX_READ_CHARS, MAX_TOOL_RESULT_CHARS, SEARCH_URLS, TOOL_GROUPS, WEB_CACHE_TTL
 from .browser import is_current_page_ref
-from .http_client import HttpClientMixin
 from .instant_data import fetch_instant_answer
 from .macos_native import native_render_webpage
 
@@ -25,7 +24,7 @@ _BRAVE_RESULT_MARKER = 'data-type="web"'         # Brave Search web result block
 _DDG_RESULT_MARKER = 'class="result__a"'         # DuckDuckGo HTML result link marker (html.duckduckgo.com/html/)
 
 
-class WebSearchMixin(HttpClientMixin):
+class WebSearchMixin:
     # Aggregator / encyclopedia / Q&A / media domains down-ranked when resolving official sites
     _AGGREGATOR_HOSTS = (
         "baike.baidu.com",

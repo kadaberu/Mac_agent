@@ -10,9 +10,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Any, Callable, Optional, Tuple
 
 from .config import OLLAMA_KEEP_ALIVE, OLLAMA_URL
 from .schemas import TOOLS
+from .runtime import RuntimeConfig
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 _DIRECT_API_DOMAINS = (
@@ -56,8 +58,38 @@ def _build_macos_ssl_context():
     return ctx
 
 
-class OllamaMixin:
-    """Unified LLM transport mixin supporting `ollama`, `openai` (DeepSeek/OpenAI/Gemini/OpenRouter/LM Studio/llama.cpp), and `anthropic` (Claude)."""
+class LLMClient:
+    """Own Ollama, OpenAI-compatible, and Anthropic protocol communication."""
+
+    def __init__(
+        self,
+        config: RuntimeConfig,
+        http: Any,
+        compatibility_owner: Optional[Any] = None,
+    ) -> None:
+        self.config = config
+        self.http = http
+        self._compatibility_owner = compatibility_owner
+
+    def __getattr__(self, name: str) -> Any:
+        if hasattr(self.config, name):
+            return getattr(self.config, name)
+        raise AttributeError(name)
+
+    def _compatibility_override(
+        self, name: str, *args: Any, **kwargs: Any
+    ) -> Tuple[bool, Any]:
+        owner = self._compatibility_owner
+        override = getattr(owner, "__dict__", {}).get(name) if owner is not None else None
+        if override is not None:
+            return True, override(*args, **kwargs)
+        return False, None
+
+    def _call_compatibility_override(
+        self, name: str, fallback: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        has_override, result = self._compatibility_override(name, *args, **kwargs)
+        return result if has_override else fallback(*args, **kwargs)
 
     def _current_backend(self):
         return (getattr(self, "backend", None) or "ollama").strip().lower()
@@ -77,7 +109,9 @@ class OllamaMixin:
         if is_direct:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), https_handler)
             return opener.open(req, timeout=timeout)
-        proxy = self._http_proxy() if hasattr(self, "_http_proxy") else ""
+        proxy = self.http._call_compatibility_override(
+            "_http_proxy", self.http._http_proxy
+        )
         if proxy:
             opener = urllib.request.build_opener(
                 urllib.request.ProxyHandler({"http": proxy, "https": proxy}),
@@ -86,6 +120,11 @@ class OllamaMixin:
             return opener.open(req, timeout=timeout)
         opener = urllib.request.build_opener(https_handler)
         return opener.open(req, timeout=timeout)
+
+    def _open_api(self, req, timeout=180):
+        return self._call_compatibility_override(
+            "_urlopen_api", self._urlopen_api, req, timeout=timeout
+        )
 
     @staticmethod
     def _parse_http_error(exc, label):
@@ -134,7 +173,7 @@ class OllamaMixin:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with self._urlopen_api(req, timeout=300) as resp:
+            with self._open_api(req, timeout=300) as resp:
                 if not use_stream:
                     return json.loads(resp.read().decode("utf-8"))
                 content_parts = []
@@ -277,7 +316,7 @@ class OllamaMixin:
             headers=headers,
         )
         try:
-            with self._urlopen_api(req, timeout=180) as resp:
+            with self._open_api(req, timeout=180) as resp:
                 if not use_stream:
                     data = json.loads(resp.read().decode("utf-8"))
                     if "error" in data:
@@ -447,7 +486,7 @@ class OllamaMixin:
             headers=headers,
         )
         try:
-            with self._urlopen_api(req, timeout=180) as resp:
+            with self._open_api(req, timeout=180) as resp:
                 if not use_stream:
                     data = json.loads(resp.read().decode("utf-8"))
                     if data.get("type") == "error":
@@ -553,7 +592,7 @@ class OllamaMixin:
             return
 
         for attempt in range(2):
-            models = self._list_models()
+            models = self._call_compatibility_override("_list_models", self._list_models)
             if models is not None:
                 if self.model in models or any(m.startswith(self.model.split(":")[0]) for m in models):
                     return
@@ -571,7 +610,7 @@ class OllamaMixin:
         if backend == "ollama":
             try:
                 req = urllib.request.Request(base_url + "/api/tags", method="GET")
-                with self._urlopen_api(req, timeout=10) as resp:
+                with self._open_api(req, timeout=10) as resp:
                     return [m["name"] for m in json.loads(resp.read().decode("utf-8")).get("models", [])]
             except Exception:
                 return None
@@ -583,7 +622,7 @@ class OllamaMixin:
                 if key:
                     headers["Authorization"] = f"Bearer {key}"
                 req = urllib.request.Request(endpoint, headers=headers, method="GET")
-                with self._urlopen_api(req, timeout=10) as resp:
+                with self._open_api(req, timeout=10) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     return [m["id"] for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
             except Exception:
@@ -606,4 +645,5 @@ class OllamaMixin:
             pass
 
 
-LLMClientMixin = OllamaMixin
+OllamaMixin = LLMClient
+LLMClientMixin = LLMClient

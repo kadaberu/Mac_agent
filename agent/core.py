@@ -22,11 +22,12 @@ from .config import (
     TRASH_DEFAULT,
     USER_FOLDER_NAMES,
 )
+from .tools.http_client import HttpClient
+from .ollama_client import LLMClient
+from .paths import Workspace
 from .fast_path import FastPathMixin
 from .guards import GuardMixin
 from .i18n import detect_lang, lang_system_hint, normalize_lang, t
-from .ollama_client import OllamaMixin
-from .paths import PathMixin
 from .profiles import (
     PROVIDER_PRESETS,
     infer_backend_from_url,
@@ -35,13 +36,14 @@ from .profiles import (
     sanitize_profile_name,
 )
 from .schemas import TOOLS
+from .runtime import RuntimeConfig
 from .session import SessionState
 from .tools import ToolDispatcherMixin, _LEGACY_TOOL_ALIASES
 
 _KNOWN_TOOL_NAMES = frozenset({t["function"]["name"] for t in TOOLS} | set(_LEGACY_TOOL_ALIASES))
 
 
-class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
+class Agent(GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
     def __init__(
         self,
         root,
@@ -55,6 +57,10 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
         profiles_file=None,
     ):
         self.session = SessionState()
+        self.runtime = RuntimeConfig()
+        self.workspace = Workspace(self.session, self.runtime, self)
+        self.http = HttpClient(self.session, self.workspace, self.runtime, self)
+        self.llm = LLMClient(self.runtime, self.http, self)
         self.root = os.path.realpath(os.path.expanduser(root))
         if not os.path.isdir(self.root):
             raise SystemExit(f"Invalid root directory: {root}")
@@ -76,6 +82,30 @@ class Agent(PathMixin, OllamaMixin, GuardMixin, ToolDispatcherMixin, FastPathMix
         self.memory = self._load_memory()
         self.messages = [{"role": "system", "content": self._system_prompt()}]
         self._reset_turn_security_state("")
+
+    _CONFIG_FIELDS = frozenset(RuntimeConfig.__dataclass_fields__)
+
+    def __setattr__(self, name, value):
+        runtime = self.__dict__.get("runtime")
+        if runtime is not None and name in self._CONFIG_FIELDS:
+            setattr(runtime, name, value)
+            return
+        object.__setattr__(self, name, value)
+
+    def __getattr__(self, name):
+        runtime = self.__dict__.get("runtime")
+        if runtime is not None and name in self._CONFIG_FIELDS:
+            return getattr(runtime, name)
+        for component_type, component_name in (
+            (Workspace, "workspace"),
+            (HttpClient, "http"),
+            (LLMClient, "llm"),
+        ):
+            if name in component_type.__dict__:
+                component = self.__dict__.get(component_name)
+                if component is not None:
+                    return getattr(component, name)
+        raise AttributeError(name)
 
     @property
     def messages(self):

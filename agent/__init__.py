@@ -45,15 +45,21 @@ from .config import (  # noqa: E402
 )
 from .core import Agent, main  # noqa: E402
 from .i18n import detect_lang, normalize_lang  # noqa: E402
+from .ollama_client import LLMClient  # noqa: E402
+from .paths import Workspace  # noqa: E402
 from .profiles import PROVIDER_PRESETS, load_profiles, upsert_profile  # noqa: E402
 from .schemas import TOOLS  # noqa: E402
 from .session import SessionState  # noqa: E402
+from .tools.http_client import HttpClient  # noqa: E402
 
 __all__ = [
     "__version__",
     "Agent",
     "main",
     "TOOLS",
+    "Workspace",
+    "HttpClient",
+    "LLMClient",
     "SessionState",
     "COMMON_SITES",
     "SEARCH_URLS",
