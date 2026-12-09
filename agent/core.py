@@ -339,6 +339,8 @@ class Agent(GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
             return False
         if probe.startswith(("{", "[", "<tool_call", "```json")):
             return False
+        if "<tool_call".startswith(probe) or "```json".startswith(probe):
+            return False
         if '"name"' in probe[:160] and '"arguments"' in probe[:240]:
             return False
         if self._looks_fabricated(probe) or self._looks_fabricated_media(probe):
@@ -473,6 +475,9 @@ class Agent(GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
 
             available = {t["function"]["name"] for t in tools} if tools else set()
             if tool_calls:
+                if streamed_any[0]:
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
                 missing_names = [
                     self._canonical_tool_name(c.get("function", {}).get("name", "")) or c.get("function", {}).get("name", "")
                     for c in tool_calls
@@ -502,8 +507,14 @@ class Agent(GuardMixin, ToolDispatcherMixin, FastPathMixin, CLIMixin):
                     user_text, content, evidence_tools, tools, guard_hits, lang
                 )
                 if status == "abort":
+                    if streamed_any[0]:
+                        sys.stdout.write("\n")
+                        sys.stdout.flush()
                     return abort_reply
                 if status == "retry":
+                    if streamed_any[0]:
+                        sys.stdout.write("\n")
+                        sys.stdout.flush()
                     continue
                 if stream and content:
                     if streamed_any[0]:

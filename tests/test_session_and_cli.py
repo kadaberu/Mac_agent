@@ -249,5 +249,33 @@ class TestScriptCLI(unittest.TestCase):
         self.assertFalse(created[0].stream)
 
 
+class TestLocaleAndStreamingPolish(unittest.TestCase):
+    def test_traditional_chinese_and_shared_kanji_detection(self):
+        for text in ("保存文件", "保存檔案", "幫我設定一下翻譯", "匯率換算", "現在時刻", "開啟下載資料夾"):
+            self.assertEqual(ag.detect_lang(text), "zh", msg=text)
+        for text in ("東京天気", "日経株価", "書類検索", "履歴削除", "翻訳", "東京の今の天気は？"):
+            self.assertEqual(ag.detect_lang(text), "ja", msg=text)
+        self.assertEqual(ag.normalize_lang("zh-hk"), "zh")
+        self.assertEqual(ag.normalize_lang("繁體中文"), "zh")
+        self.assertIn("繁體", ag.i18n.lang_system_hint("zh"))
+
+    def test_traditional_chinese_user_folder_aliases(self):
+        with tempfile.TemporaryDirectory(prefix="mac-agent-trad-") as tmpdir:
+            agent = ag.Agent(tmpdir, profiles_file=os.path.join(tmpdir, "profiles.json"))
+            home = os.path.realpath(os.path.expanduser("~"))
+            self.assertEqual(agent._resolve("下載/demo.txt"), os.path.join(home, "Downloads", "demo.txt"))
+            self.assertEqual(agent._resolve("文檔/demo.txt"), os.path.join(home, "Documents", "demo.txt"))
+            self.assertEqual(agent._resolve("圖片/demo.png"), os.path.join(home, "Pictures", "demo.png"))
+
+    def test_stream_prefix_holds_partial_tool_call_tag_and_json_fence(self):
+        with tempfile.TemporaryDirectory(prefix="mac-agent-stream-") as tmpdir:
+            agent = ag.Agent(tmpdir, profiles_file=os.path.join(tmpdir, "profiles.json"))
+            self.assertFalse(agent._stream_prefix_safe("<", ["fetch_web"]))
+            self.assertFalse(agent._stream_prefix_safe("<tool_", ["fetch_web"]))
+            self.assertFalse(agent._stream_prefix_safe("`", ["fetch_web"]))
+            self.assertFalse(agent._stream_prefix_safe("```", ["fetch_web"]))
+            self.assertTrue(agent._stream_prefix_safe("Verified ", ["fetch_web"]))
+
+
 if __name__ == "__main__":
     unittest.main()

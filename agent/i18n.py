@@ -7,15 +7,20 @@ SUPPORTED_LANGS = ("auto", "en", "zh", "ja")
 _KANA_RE = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _JA_KANJI_RE = re.compile(
-    r"天気|為替|検索|書類|株価|日経|円|駅|両替|換算|設定|翻訳|履歴|削除|保存|新規|現在時刻|現地時間|"
+    r"天気|為替|検索|書類|株価|日経|円|駅|両替|翻訳|履歴|削除|新規|"
     r"[気検円駅広転絵図読売買払届戻]"
 )
-_ZH_SIMP_RE = re.compile(r"[气检开书为这们么个现时户网视评图语说请帮查找打关]")
+_ZH_CHAR_RE = re.compile(
+    r"[气检开书为这们么个现时户网视评图语说请帮查找打关"
+    r"這們麼幫檔說體讀賣圖轉廣氣檢關點寫發譯歷刪匯國學經讓從將會來對實當應傳顯雙歸區號價條總臺萬與裡沒]"
+)
 
 _LANG_ALIASES = {
     "auto": "auto", "自动": "auto", "自動": "auto",
     "en": "en", "en-us": "en", "en-gb": "en", "english": "en", "英文": "en", "英语": "en", "英語": "en",
-    "zh": "zh", "zh-cn": "zh", "zh-hans": "zh", "zh-tw": "zh", "cn": "zh", "chinese": "zh", "中文": "zh", "汉语": "zh", "中国語": "zh",
+    "zh": "zh", "zh-cn": "zh", "zh-hans": "zh", "zh-tw": "zh", "zh-hk": "zh", "zh-hant": "zh",
+    "cn": "zh", "chinese": "zh", "中文": "zh", "汉语": "zh", "中国語": "zh",
+    "繁体": "zh", "繁体中文": "zh", "繁體": "zh", "繁體中文": "zh",
     "ja": "ja", "ja-jp": "ja", "jp": "ja", "japanese": "ja", "日语": "ja", "日文": "ja", "日本語": "ja",
 }
 
@@ -37,7 +42,7 @@ def detect_lang(text, pref="auto"):
     if _KANA_RE.search(s):
         return "ja"
     if _CJK_RE.search(s):
-        if _JA_KANJI_RE.search(s) and not _ZH_SIMP_RE.search(s):
+        if _JA_KANJI_RE.search(s) and not _ZH_CHAR_RE.search(s):
             return "ja"
         return "zh"
     return "en"
@@ -47,7 +52,7 @@ def lang_system_hint(lang):
     if lang == "ja":
         return "ユーザーの入力は日本語です。必ず自然な日本語のみで回答してください（中国語や英語に切り替えないでください）。"
     if lang == "zh":
-        return "用户本条消息是中文，请全程用中文回复。"
+        return "用户本条消息是中文，请全程用中文回复（用户使用简体中文就用简体回复，使用繁體中文就用繁體回复）。"
     return "The user's message is in English. Reply in English only; never switch to Chinese or Japanese."
 
 

@@ -54,8 +54,11 @@ TEXT_EXTS = {
 USER_FOLDER_NAMES = {
     "桌面": "Desktop",
     "下载": "Downloads",
+    "下載": "Downloads",
     "文档": "Documents",
+    "文檔": "Documents",
     "图片": "Pictures",
+    "圖片": "Pictures",
     "影片": "Movies",
     "デスクトップ": "Desktop",
     "ダウンロード": "Downloads",

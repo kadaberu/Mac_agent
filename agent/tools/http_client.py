@@ -78,7 +78,7 @@ class HttpClient:
         if not key:
             return
         with cls._cache_lock:
-            cur = dict(HttpClientMixin._drift_notes)
+            cur = dict(HttpClient._drift_notes)
             if len(cur) > 64:
                 cur = {}
             entries = list(cur.get(key) or [])
@@ -86,7 +86,7 @@ class HttpClient:
             if note not in entries:
                 entries.append(note)
             cur[key] = entries
-            HttpClientMixin._drift_notes = cur
+            HttpClient._drift_notes = cur
 
     @classmethod
     def _clear_structure_drift(cls, query):
@@ -94,16 +94,16 @@ class HttpClient:
         if not key:
             return
         with cls._cache_lock:
-            if key in HttpClientMixin._drift_notes:
-                cur = dict(HttpClientMixin._drift_notes)
+            if key in HttpClient._drift_notes:
+                cur = dict(HttpClient._drift_notes)
                 cur.pop(key, None)
-                HttpClientMixin._drift_notes = cur
+                HttpClient._drift_notes = cur
 
     @classmethod
     def _pop_structure_drift(cls, *queries):
         notes = []
         with cls._cache_lock:
-            cur = dict(HttpClientMixin._drift_notes)
+            cur = dict(HttpClient._drift_notes)
             changed = False
             for q in queries:
                 key = (q or "").strip().casefold()
@@ -113,7 +113,7 @@ class HttpClient:
                             notes.append(item)
                     changed = True
             if changed:
-                HttpClientMixin._drift_notes = cur
+                HttpClient._drift_notes = cur
         return notes
 
     @classmethod
@@ -121,7 +121,7 @@ class HttpClient:
         """Thread-safe TTL cache read (atomic snapshot under lock)."""
         now = time.monotonic()
         with cls._cache_lock:
-            cache = getattr(HttpClientMixin, attr)
+            cache = getattr(HttpClient, attr)
             entry = cache.get(key)
         if entry and (now - entry[0]) < ttl:
             return entry[1]
@@ -132,16 +132,16 @@ class HttpClient:
         """Thread-safe TTL cache write using atomic dict replacement on eviction."""
         now = time.monotonic()
         with cls._cache_lock:
-            cur = getattr(HttpClientMixin, attr)
+            cur = getattr(HttpClient, attr)
             if len(cur) >= max_size:
                 pruned = {k: v for k, v in cur.items() if (now - v[0]) < ttl}
                 new_cache = {} if len(pruned) >= max_size else pruned
                 new_cache[key] = (now, value)
-                setattr(HttpClientMixin, attr, new_cache)
+                setattr(HttpClient, attr, new_cache)
             else:
                 new_cache = dict(cur)
                 new_cache[key] = (now, value)
-                setattr(HttpClientMixin, attr, new_cache)
+                setattr(HttpClient, attr, new_cache)
 
     # ---------- Proxy Auto-Probing ----------
 
