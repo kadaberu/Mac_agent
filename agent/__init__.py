@@ -5,7 +5,7 @@ import sys
 import types
 import typing
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 _VENDOR_DIR = os.path.join(_PKG_ROOT, "vendor")
@@ -52,6 +52,9 @@ from .schemas import TOOLS  # noqa: E402
 from .session import SessionState  # noqa: E402
 from .tools.http_client import HttpClient  # noqa: E402
 from .tools import ToolContext, ToolRegistry  # noqa: E402
+from .guards import GuardRouter  # noqa: E402
+from .fast_path import FastPath  # noqa: E402
+from .cli import CLIController  # noqa: E402
 
 __all__ = [
     "__version__",
@@ -64,6 +67,9 @@ __all__ = [
     "SessionState",
     "ToolContext",
     "ToolRegistry",
+    "GuardRouter",
+    "FastPath",
+    "CLIController",
     "COMMON_SITES",
     "SEARCH_URLS",
     "TOOL_GROUPS",

@@ -2,6 +2,8 @@
 
 import json
 import re
+import sys
+from typing import Any, Callable, List, Optional
 
 from .config import (
     CHAT_MAX_TOTAL_CHARS,
@@ -13,9 +15,44 @@ from .config import (
     TOOL_PACKS,
 )
 from .schemas import TOOLS
+from .i18n import t
+
+try:
+    from .session import SessionState
+except ImportError:  # pragma: no cover - keeps isolated static tooling importable
+    SessionState = Any
 
 _TOOL_BY_NAME = {t["function"]["name"]: t for t in TOOLS}
-class GuardMixin:
+
+
+class GuardRouter:
+    """Intent routing, anti-hallucination guards, and pair-safe history coordinator."""
+
+    def __init__(
+        self,
+        session: "SessionState",
+        registry: Any,
+        append_message: Optional[Callable[[dict], None]] = None,
+        recover_guard_claim: Optional[Callable[[str, str, str, List[str]], bool]] = None,
+    ) -> None:
+        self.session = session
+        self.registry = registry
+        self._append_message_callback = append_message
+        self._recover_guard_claim_callback = recover_guard_claim
+
+    @property
+    def messages(self) -> List[dict]:
+        return self.session.messages
+
+    def _append_message(self, message: dict) -> None:
+        if self._append_message_callback is not None:
+            self._append_message_callback(message)
+            return
+        if self.session.current_turn_sensitive and message.get("role") == "assistant":
+            message = dict(message)
+            message["_sensitive_context"] = True
+        self.session.messages.append(message)
+
     _INCOMPLETE_RE = re.compile(
         r"(接下来|下一步|稍后|即将|待会).{0,30}(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成|调用|转换)"
         r"|(我们|我)(将|会)继续(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成|调用|转换)"
@@ -81,31 +118,18 @@ class GuardMixin:
             names.update(CORE_TOOL_NAMES)
         return [t for t in TOOLS if t["function"]["name"] in names]
 
-    @staticmethod
-    def _merge_tool_names(tools, names):
-        """Merge tool names into the active tool list in schema order without duplicates."""
-        existing = [t["function"]["name"] for t in (tools or [])]
-        merged = list(existing)
-        seen = set(existing)
-        for n in names:
-            if n in _TOOL_BY_NAME and n not in seen:
-                merged.append(n)
-                seen.add(n)
-        return [_TOOL_BY_NAME[n] for n in merged]
+    def _merge_tool_names(self, tools, names):
+        return self.registry._merge_tool_names(tools, names)
 
-    @classmethod
-    def _with_load_tools(cls, tools):
-        if tools is None:
-            return None
-        return cls._merge_tool_names(tools, ("load_tools",))
+    def _with_load_tools(self, tools):
+        return self.registry._with_load_tools(tools)
 
-    @classmethod
-    def _recover_unloaded_tools(cls, tools, requested_names):
+    def _recover_unloaded_tools(self, tools, requested_names):
         """Load only the matching domain pack(s) when the model invokes an unmounted tool."""
         real_missing = [n for n in requested_names if n in _TOOL_BY_NAME]
         unknown = [n for n in requested_names if n and n not in _TOOL_BY_NAME]
         if not real_missing:
-            base = cls._merge_tool_names(tools, CORE_TOOL_NAMES)
+            base = self.registry._merge_tool_names(tools, CORE_TOOL_NAMES)
             avail = ", ".join(t["function"]["name"] for t in base)
             hint = (
                 f"Tool(s) {', '.join(unknown) or '(empty)'} do not exist. "
@@ -120,7 +144,7 @@ class GuardMixin:
                 matched_packs.append(pack_name)
                 to_add.extend(members)
         to_add.append("load_tools")
-        updated = cls._merge_tool_names(tools, to_add)
+        updated = self.registry._merge_tool_names(tools, to_add)
         pack_label = f" (pack: {', '.join(matched_packs)})" if matched_packs else ""
         hint = f"Loaded requested tool(s): {', '.join(real_missing)}{pack_label}. Please call the tool again to continue."
         return updated, hint
@@ -299,33 +323,98 @@ class GuardMixin:
             )),
         ]
 
-    def _trim(self):
-        """Trim conversation history within character/count budgets while keeping assistant/tool call pairs intact."""
-        recent = self.messages[-6:]
+    def _trim(self) -> None:
+        """Trim conversation history while preserving tool pairs and session taint."""
+        recent = self.session.messages[-6:]
         has_tools = any(
-            m.get("tool_calls") or m.get("role") == "tool"
-            for m in recent
+            message.get("tool_calls") or message.get("role") == "tool"
+            for message in recent
         )
         cap = MAX_TOTAL_CHARS if has_tools else CHAT_MAX_TOTAL_CHARS
-        while len(self.messages) > 3:
-            total = sum(len(json.dumps(m, ensure_ascii=False)) for m in self.messages)
-            over_count = len(self.messages) > 24 and not has_tools
+        while len(self.session.messages) > 3:
+            total = sum(
+                len(json.dumps(message, ensure_ascii=False))
+                for message in self.session.messages
+            )
+            over_count = len(self.session.messages) > 24 and not has_tools
             if total <= cap and not over_count:
                 break
             last_user = max(
-                (i for i, m in enumerate(self.messages) if m.get("role") == "user"),
+                (
+                    index
+                    for index, message in enumerate(self.session.messages)
+                    if message.get("role") == "user"
+                ),
                 default=1,
             )
             target = next(
-                (i for i in range(1, len(self.messages)) if i != last_user),
+                (
+                    index
+                    for index in range(1, len(self.session.messages))
+                    if index != last_user
+                ),
                 None,
             )
             if target is None:
                 break
-            popped = self.messages.pop(target)
+            popped = self.session.messages.pop(target)
             if popped.get("tool_calls"):
-                while target < len(self.messages) and self.messages[target].get("role") == "tool":
-                    self.messages.pop(target)
-        recompute = getattr(self, "_recompute_sensitive_taint", None)
-        if recompute:
-            recompute()
+                while (
+                    target < len(self.session.messages)
+                    and self.session.messages[target].get("role") == "tool"
+                ):
+                    self.session.messages.pop(target)
+        self.session.recompute_sensitive_taint()
+
+    def _recover_guard_claim(self, label, user_text, content, evidence_tools):
+        callback = self._recover_guard_claim_callback
+        if callback is None:
+            return False
+        return bool(callback(label, user_text, content, evidence_tools))
+
+    def _stream_prefix_safe(self, prefix: str, evidence_tools: List[str]) -> bool:
+        """Reject obvious tool-call or hallucination prefixes before printing them."""
+        probe = (prefix or "").lstrip()
+        if not probe:
+            return False
+        if probe.startswith(("{", "[", "<tool_call", "```json")):
+            return False
+        if "<tool_call".startswith(probe) or "```json".startswith(probe):
+            return False
+        if '"name"' in probe[:160] and '"arguments"' in probe[:240]:
+            return False
+        if self._looks_fabricated(probe) or self._looks_fabricated_media(probe):
+            return False
+        if self._looks_claim_without_evidence(probe, evidence_tools):
+            return False
+        return not self._looks_incomplete(probe)
+
+    def _run_response_guards(
+        self,
+        user_text: str,
+        content: str,
+        evidence_tools: List[str],
+        tools: Any,
+        guard_hits: int,
+        lang: str,
+    ):
+        """Evaluate anti-hallucination guards for a plain-text assistant reply."""
+        for label, check, message in self._build_response_guards(user_text, evidence_tools):
+            if not check(content):
+                continue
+            guard_hits += 1
+            print(f"[guard] {label} ({guard_hits}/3), retrying...", file=sys.stderr)
+            if guard_hits >= 3:
+                return "abort", tools, guard_hits, t("guard_abort", lang)
+            if guard_hits >= 2:
+                tools = self._merge_tool_names(tools, CORE_TOOL_NAMES)
+            if self._recover_guard_claim(label, user_text, content, evidence_tools):
+                return "retry", tools, guard_hits, None
+            self._append_message({"role": "assistant", "content": content})
+            self._append_message({"role": "system", "content": message})
+            return "retry", tools, guard_hits, None
+        return "pass", tools, guard_hits, None
+
+
+Guards = GuardRouter
+GuardMixin = GuardRouter

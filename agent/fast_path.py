@@ -2,6 +2,7 @@
 
 import os
 import re
+from typing import Any, Optional
 
 from .config import APP_ALIASES, COMMON_SITES, USER_FOLDER_NAMES
 from .i18n import detect_lang, t
@@ -324,3 +325,53 @@ class FastPathMixin:
             return t(key, lang, vol=vol)
 
         return None
+
+
+class FastPath(FastPathMixin):
+    """Explicit fast-path coordinator backed by shared runtime services."""
+
+    def __init__(
+        self,
+        session: Any,
+        runtime: Any,
+        http: Any,
+        tools: Any,
+        compatibility_owner: Optional[Any] = None,
+    ) -> None:
+        self.session = session
+        self.runtime = runtime
+        self.http = http
+        self.tools = tools
+        self.compatibility_owner = compatibility_owner
+
+    def __getattr__(self, name: str) -> Any:
+        owner = self.__dict__.get("compatibility_owner")
+        if owner is not None:
+            override = getattr(owner, "__dict__", {}).get(name)
+            if override is not None:
+                return override
+        if name == "lang_pref":
+            return self.session.lang_pref
+        if name == "active_lang":
+            return self.session.active_lang
+        if name == "root":
+            return self.runtime.root
+        if name == "execute_tool":
+            return self.tools.execute_tool
+        if name == "_normalize_url":
+            return self.http._normalize_url
+        handlers = getattr(self.tools, "handlers", None)
+        if handlers is not None and name in {
+            "_strip_site_suffix", "_find_app", "_resolve_app_alias",
+        }:
+            return getattr(handlers, name)
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "active_lang" and "session" in self.__dict__:
+            self.session.active_lang = value
+            return
+        object.__setattr__(self, name, value)
+
+
+__all__ = ["FastPath", "FastPathMixin"]

@@ -6,7 +6,7 @@ import json
 import os
 import sys
 
-from .cli import CLIMixin, run_cli
+from .cli import CLIController, run_cli
 from .config import (
     CORE_TOOL_NAMES,
     DEFAULT_API_KEY,
@@ -25,8 +25,8 @@ from .config import (
 from .tools.http_client import HttpClient
 from .ollama_client import LLMClient
 from .paths import Workspace
-from .fast_path import FastPathMixin
-from .guards import GuardMixin
+from .fast_path import FastPath
+from .guards import GuardRouter
 from .i18n import detect_lang, lang_system_hint, normalize_lang, t
 from .profiles import (
     PROVIDER_PRESETS,
@@ -43,7 +43,7 @@ from .tools import ToolContext, ToolRegistry, _LEGACY_TOOL_ALIASES
 _KNOWN_TOOL_NAMES = frozenset({t["function"]["name"] for t in TOOLS} | set(_LEGACY_TOOL_ALIASES))
 
 
-class Agent(GuardMixin, FastPathMixin, CLIMixin):
+class Agent:
     def __init__(
         self,
         root,
@@ -70,6 +70,24 @@ class Agent(GuardMixin, FastPathMixin, CLIMixin):
             message_appender=self._append_message,
         )
         self.tools = ToolRegistry(self.tool_context)
+        self.guards = GuardRouter(
+            self.session,
+            self.tools,
+            append_message=self._append_message,
+            recover_guard_claim=self.tools._recover_guard_claim,
+        )
+        self.fast_path = FastPath(
+            self.session,
+            self.runtime,
+            self.http,
+            self.tools,
+            compatibility_owner=self,
+        )
+        self.cli = CLIController(
+            self.session,
+            self.runtime,
+            compatibility_owner=self,
+        )
         self.root = os.path.realpath(os.path.expanduser(root))
         if not os.path.isdir(self.root):
             raise SystemExit(f"Invalid root directory: {root}")
@@ -105,16 +123,22 @@ class Agent(GuardMixin, FastPathMixin, CLIMixin):
         runtime = self.__dict__.get("runtime")
         if runtime is not None and name in self._CONFIG_FIELDS:
             return getattr(runtime, name)
-        for component_type, component_name in (
-            (Workspace, "workspace"),
-            (HttpClient, "http"),
-            (LLMClient, "llm"),
-            (ToolRegistry, "tools"),
+        for component_name in (
+            "workspace",
+            "http",
+            "llm",
+            "tools",
+            "guards",
+            "fast_path",
+            "cli",
         ):
-            if component_type is ToolRegistry or name in component_type.__dict__:
-                component = self.__dict__.get(component_name)
-                if component is not None:
-                    return getattr(component, name)
+            component = self.__dict__.get(component_name)
+            if component is None:
+                continue
+            try:
+                return getattr(component, name)
+            except AttributeError:
+                continue
         raise AttributeError(name)
 
     @property
@@ -342,45 +366,6 @@ class Agent(GuardMixin, FastPathMixin, CLIMixin):
             parsed.append((name, args))
         return call_ids, normalized_calls, parsed
 
-    def _stream_prefix_safe(self, prefix, evidence_tools):
-        """Reject obvious tool-call or hallucination prefixes before printing them."""
-        probe = (prefix or "").lstrip()
-        if not probe:
-            return False
-        if probe.startswith(("{", "[", "<tool_call", "```json")):
-            return False
-        if "<tool_call".startswith(probe) or "```json".startswith(probe):
-            return False
-        if '"name"' in probe[:160] and '"arguments"' in probe[:240]:
-            return False
-        if self._looks_fabricated(probe) or self._looks_fabricated_media(probe):
-            return False
-        if self._looks_claim_without_evidence(probe, evidence_tools):
-            return False
-        return not self._looks_incomplete(probe)
-
-    def _run_response_guards(self, user_text, content, evidence_tools, tools, guard_hits, lang):
-        """Evaluate anti-hallucination guards on a plain-text reply.
-
-        Returns (status, updated_tools, updated_guard_hits, abort_reply) where status is
-        'pass', 'retry', or 'abort'.
-        """
-        for label, check, message in self._build_response_guards(user_text, evidence_tools):
-            if not check(content):
-                continue
-            guard_hits += 1
-            print(f"[guard] {label} ({guard_hits}/3), retrying...", file=sys.stderr)
-            if guard_hits >= 3:
-                return "abort", tools, guard_hits, t("guard_abort", lang)
-            if guard_hits >= 2:
-                tools = self._merge_tool_names(tools, CORE_TOOL_NAMES)
-            if self._recover_guard_claim(label, user_text, content, evidence_tools):
-                return "retry", tools, guard_hits, None
-            self._append_message({"role": "assistant", "content": content})
-            self._append_message({"role": "system", "content": message})
-            return "retry", tools, guard_hits, None
-        return "pass", tools, guard_hits, None
-
     def run_turn(self, user_text, stream=False):
         """Run one turn and roll back partial protocol state when interrupted.
 
@@ -414,13 +399,13 @@ class Agent(GuardMixin, FastPathMixin, CLIMixin):
         self._append_message({"role": "user", "content": user_text})
         lang = detect_lang(user_text, self.lang_pref)
         self.active_lang = lang
-        chat_turn = self._is_chat_turn(user_text)
+        chat_turn = self.guards._is_chat_turn(user_text)
         lang_hint = {"role": "system", "content": lang_system_hint(lang)}
         evidence_tools = []
         tool_completed = False
         guard_hits = 0
         repeat_error_counts = {}
-        tools = None if chat_turn else self._with_load_tools(self._select_tools(user_text) or self._fallback_core_tools())
+        tools = None if chat_turn else self.guards._with_load_tools(self.guards._select_tools(user_text) or self._fallback_core_tools())
 
         for round_idx in range(MAX_TOOL_ROUNDS):
             msgs = [{"role": "system", "content": self._chat_system_prompt()}] + self.messages[1:] if chat_turn else self.messages
@@ -450,7 +435,7 @@ class Agent(GuardMixin, FastPathMixin, CLIMixin):
                 if not chat_turn and not streamed_any[0]:
                     stream_buf.append(piece)
                     joined = "".join(stream_buf)
-                    if not self._stream_prefix_safe(joined, evidence_tools):
+                    if not self.guards._stream_prefix_safe(joined, evidence_tools):
                         return
                     streamed_any[0] = True
                     sys.stdout.write("Agent> " + joined)
@@ -495,7 +480,7 @@ class Agent(GuardMixin, FastPathMixin, CLIMixin):
                     and self._canonical_tool_name(c.get("function", {}).get("name", "")) not in available
                 ]
                 if missing_names:
-                    tools, recovery_hint = self._recover_unloaded_tools(tools, missing_names)
+                    tools, recovery_hint = self.guards._recover_unloaded_tools(tools, missing_names)
                     self._append_message({"role": "system", "content": recovery_hint})
                     continue
 
@@ -503,17 +488,17 @@ class Agent(GuardMixin, FastPathMixin, CLIMixin):
                 if chat_turn:
                     if "TOOL_NEEDED" in content:
                         chat_turn = False
-                        tools = self._with_load_tools(self._select_tools(user_text) or self._fallback_core_tools())
+                        tools = self.guards._with_load_tools(self.guards._select_tools(user_text) or self._fallback_core_tools())
                         continue
                     if streamed_any[0]:
                         sys.stdout.write("\n")
                         sys.stdout.flush()
                         self._last_streamed = True
                     self._append_message({"role": "assistant", "content": content})
-                    self._trim()
+                    self.guards._trim()
                     return content
 
-                status, tools, guard_hits, abort_reply = self._run_response_guards(
+                status, tools, guard_hits, abort_reply = self.guards._run_response_guards(
                     user_text, content, evidence_tools, tools, guard_hits, lang
                 )
                 if status == "abort":
@@ -535,7 +520,7 @@ class Agent(GuardMixin, FastPathMixin, CLIMixin):
                     sys.stdout.flush()
                     self._last_streamed = True
                 self._append_message({"role": "assistant", "content": content})
-                self._trim()
+                self.guards._trim()
                 return content
 
             call_ids, normalized_calls, parsed = self._normalize_tool_calls(tool_calls, round_idx, user_text)
@@ -573,13 +558,13 @@ class Agent(GuardMixin, FastPathMixin, CLIMixin):
 
             if abort_err_msg:
                 self._append_message({"role": "assistant", "content": abort_err_msg})
-                self._trim()
+                self.guards._trim()
                 return abort_err_msg
             if repeated_err_notice:
                 self._append_message({"role": "system", "content": repeated_err_notice})
 
             tools, did_followup = self._post_tool_hooks(user_text, executions, tools, evidence_tools)
-            self._trim()
+            self.guards._trim()
             if did_followup:
                 continue
 

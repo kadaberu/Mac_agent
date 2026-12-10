@@ -6,6 +6,7 @@ import getpass
 import json
 import os
 import sys
+from typing import Any, Callable, Dict, Optional
 
 try:
     import readline  # Enable arrow-key navigation, line editing, and persistent history in input()
@@ -262,6 +263,104 @@ class CLIMixin:
                     print(f"Error: {exc}")
         finally:
             self._save_history()
+
+
+class CLIController:
+    """Explicit REPL controller backed by shared session and runtime state.
+
+    The legacy mixin remains available for callers that still import it.  The
+    composed agent uses this controller instead, so its mutable configuration
+    and conversation state have one owner.  ``compatibility_owner`` is a
+    temporary bridge for existing integrations that patch Agent methods.
+    """
+
+    _SESSION_FIELDS = frozenset({
+        "lang_pref", "active_lang", "messages", "turn_user_text",
+        "turn_read_local", "turn_read_sensitive", "current_turn_sensitive",
+        "turn_saw_untrusted", "turn_interrupted", "non_interactive",
+    })
+    _RUNTIME_FIELDS = frozenset({
+        "root", "allowed_roots", "trash_dir", "audit_log", "profiles_file",
+        "memory", "profile_name", "backend", "base_url", "model", "api_key",
+        "api_key_source",
+    })
+
+    def __init__(
+        self,
+        session: Any,
+        runtime: Any,
+        compatibility_owner: Optional[Any] = None,
+        callbacks: Optional[Dict[str, Callable[..., Any]]] = None,
+    ) -> None:
+        object.__setattr__(self, "session", session)
+        object.__setattr__(self, "runtime", runtime)
+        object.__setattr__(self, "compatibility_owner", compatibility_owner)
+        object.__setattr__(self, "callbacks", dict(callbacks or {}))
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "_turn_interrupted":
+            return self.session.turn_interrupted
+        if name in self._SESSION_FIELDS and hasattr(self.session, name):
+            return getattr(self.session, name)
+        if name in self._RUNTIME_FIELDS and hasattr(self.runtime, name):
+            return getattr(self.runtime, name)
+        owner = object.__getattribute__(self, "compatibility_owner")
+        callbacks = object.__getattribute__(self, "callbacks")
+        callback = callbacks.get(name)
+        if callback is not None:
+            return callback
+        if owner is not None:
+            override = getattr(owner, "__dict__", {}).get(name)
+            if override is not None:
+                return override
+            class_value = getattr(type(owner), "__dict__", {}).get(name)
+            if class_value is not None:
+                if hasattr(class_value, "__get__"):
+                    return class_value.__get__(owner, type(owner))
+                return class_value
+            for component_name in ("tools", "workspace", "http", "llm", "guards", "fast_path"):
+                component = getattr(owner, "__dict__", {}).get(component_name)
+                if component is None:
+                    continue
+                try:
+                    return getattr(component, name)
+                except AttributeError:
+                    continue
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "_turn_interrupted":
+            self.session.turn_interrupted = bool(value)
+            return
+        if name in self._SESSION_FIELDS and hasattr(self.session, name):
+            setattr(self.session, name, value)
+            return
+        if name in self._RUNTIME_FIELDS and hasattr(self.runtime, name):
+            setattr(self.runtime, name, value)
+            return
+        object.__setattr__(self, name, value)
+
+    # These small wrappers keep the implementation in one place during the
+    # migration while making the composed boundary independently instantiable.
+    def _ui_lang(self):
+        return CLIMixin._ui_lang(self)
+
+    def _handle_slash_command(self, text):
+        return CLIMixin._handle_slash_command(self, text)
+
+    def _handle_profile_command(self, arg):
+        return CLIMixin._handle_profile_command(self, arg)
+
+    @staticmethod
+    def _load_history():
+        return CLIMixin._load_history()
+
+    @staticmethod
+    def _save_history():
+        return CLIMixin._save_history()
+
+    def repl(self):
+        return CLIMixin.repl(self)
 
 
 def run_cli(agent_cls):
