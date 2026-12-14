@@ -10,7 +10,6 @@ from agent import Agent
 from agent.cli import CLIController
 from agent.fast_path import FastPath
 from agent.guards import GuardRouter
-from agent.runtime import RuntimeConfig
 from agent.session import SessionState
 
 
@@ -64,7 +63,7 @@ class TestStep4Composition(unittest.TestCase):
             agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"))
             fast = FastPath(agent.session, agent.runtime, agent.http, agent.tools)
             with patch.object(
-                fast,
+                fast.tools,
                 "execute_tool",
                 return_value={"ok": True, "url": "https://example.com"},
             ) as execute:
@@ -76,20 +75,12 @@ class TestStep4Composition(unittest.TestCase):
         execute.assert_called_once_with("open_url", {"url": "https://example.com"})
 
     def test_cli_controller_slash_commands_update_shared_state(self):
-        session = SessionState()
         with tempfile.TemporaryDirectory(prefix="mac-agent-step4-cli-") as root:
             target = os.path.join(root, "nested")
             os.mkdir(target)
-            runtime = RuntimeConfig(
-                root=root,
-                allowed_roots=[root, os.path.expanduser("~")],
-                profiles_file=os.path.join(root, "profiles.json"),
-            )
-            controller = CLIController(
-                session,
-                runtime,
-                callbacks={"_system_prompt": lambda: "system prompt"},
-            )
+            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"))
+            controller = agent.cli
+            runtime, session = agent.runtime, agent.session
 
             self.assertTrue(controller._handle_slash_command("/lang ja"))
             self.assertEqual(session.lang_pref, "ja")
@@ -101,18 +92,11 @@ class TestStep4Composition(unittest.TestCase):
 
             session.messages = [{"role": "system", "content": "old"}]
             session.mark_sensitive_read()
-            controller.callbacks["_load_memory"] = lambda: ""
-            controller.callbacks["_clear_context"] = lambda: session.clear_context(
-                [{"role": "system", "content": "system prompt"}]
-            )
             controller._handle_slash_command("/clear")
             self.assertFalse(session.sensitive_taint)
             self.assertEqual(len(session.messages), 1)
 
-            session.turn_interrupted = True
-            self.assertTrue(controller._turn_interrupted)
-            controller._turn_interrupted = False
-            self.assertFalse(session.turn_interrupted)
+            self.assertIs(controller.session, session)
 
 
 if __name__ == "__main__":

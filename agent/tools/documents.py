@@ -299,7 +299,7 @@ class DocumentToolsMixin:
     def _read_document(self, args, kind):
         path = args.get("path", "")
         doc_exts = {"pdf"} if kind == "pdf" else {"docx", "doc"}
-        real = self._resolve(path, must_exist=True, exts=doc_exts)
+        real = self.context.workspace._resolve(path, must_exist=True, exts=doc_exts)
         if not os.path.isfile(real):
             return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
@@ -352,7 +352,7 @@ class DocumentToolsMixin:
             return {"error": "No text extracted (the file may be blank)"}
         truncated = len(content) > MAX_READ_CHARS
         result = {
-            "path": self._display(real),
+            "path": self.context.workspace._display(real),
             "content": content[:MAX_READ_CHARS],
             "truncated": truncated,
         }
@@ -362,7 +362,7 @@ class DocumentToolsMixin:
             result["ocr_used"] = True
             if ocr_pages is not None:
                 result["ocr_pages"] = ocr_pages
-        self._turn_saw_untrusted = True
+        self.context.session.turn_saw_untrusted = True
         return result
 
     def _tool_read_document(self, args):
@@ -371,7 +371,7 @@ class DocumentToolsMixin:
         if not path:
             return {"error": "Document path cannot be empty"}
         doc_exts = {"pdf", "docx", "doc", "rtf", "pptx", "ppt", "xlsx"}
-        real = self._resolve(path, must_exist=True, exts=doc_exts)
+        real = self.context.workspace._resolve(path, must_exist=True, exts=doc_exts)
         if not os.path.isfile(real):
             return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
@@ -398,7 +398,7 @@ class DocumentToolsMixin:
 
     def _tool_read_slides(self, args):
         path = args.get("path", "")
-        real = self._resolve(path, must_exist=True, exts={"pptx", "ppt"})
+        real = self.context.workspace._resolve(path, must_exist=True, exts={"pptx", "ppt"})
         if not os.path.isfile(real):
             return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
@@ -418,18 +418,18 @@ class DocumentToolsMixin:
         if not (content or "").strip():
             return {"error": "No text extracted (slides may be image-only; convert to PDF first and read with OCR)"}
         res = {
-            "path": self._display(real),
+            "path": self.context.workspace._display(real),
             "content": content[:MAX_READ_CHARS],
             "truncated": len(content) > MAX_READ_CHARS,
         }
         if total_slides is not None:
             res["total_slides"] = total_slides
-        self._turn_saw_untrusted = True
+        self.context.session.turn_saw_untrusted = True
         return res
 
     def _tool_read_excel(self, args):
         path = args.get("path", "")
-        real = self._resolve(path, must_exist=True, exts={"xlsx"})
+        real = self.context.workspace._resolve(path, must_exist=True, exts={"xlsx"})
         if not os.path.isfile(real):
             return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
@@ -448,9 +448,9 @@ class DocumentToolsMixin:
             return {"error": f"Failed to read spreadsheet: {exc}"}
         if not content.strip():
             return {"error": "Worksheet is empty; no data extracted", "sheets": sheet_names}
-        self._turn_saw_untrusted = True
+        self.context.session.turn_saw_untrusted = True
         return {
-            "path": self._display(real),
+            "path": self.context.workspace._display(real),
             "sheets": sheet_names,
             "content": content[:MAX_READ_CHARS],
             "truncated": len(content) > MAX_READ_CHARS,
@@ -458,7 +458,7 @@ class DocumentToolsMixin:
 
     def _tool_ocr_image(self, args):
         path = args.get("path", "")
-        real = self._resolve(path, must_exist=True, exts=IMAGE_EXTS | {"pdf"})
+        real = self.context.workspace._resolve(path, must_exist=True, exts=IMAGE_EXTS | {"pdf"})
         if not os.path.isfile(real):
             return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
@@ -474,7 +474,7 @@ class DocumentToolsMixin:
             return {"error": "No text recognized in the image/pages"}
         res = {
             "ok": True,
-            "path": self._display(real),
+            "path": self.context.workspace._display(real),
             "engine": "apple_vision",
             "content": content[:MAX_READ_CHARS],
             "truncated": len(content) > MAX_READ_CHARS,
@@ -482,7 +482,7 @@ class DocumentToolsMixin:
         if "total_pages" in ocr_res:
             res["total_pages"] = ocr_res["total_pages"]
             res["ocr_pages"] = ocr_res.get("ocr_pages")
-        self._turn_saw_untrusted = True
+        self.context.session.turn_saw_untrusted = True
         return res
 
     def _extract_rtf_text(self, path):
@@ -494,7 +494,7 @@ class DocumentToolsMixin:
 
     def _tool_read_rtf(self, args):
         path = args.get("path", "")
-        real = self._resolve(path, must_exist=True, exts={"rtf"})
+        real = self.context.workspace._resolve(path, must_exist=True, exts={"rtf"})
         if not os.path.isfile(real):
             return {"error": f"Not a file: {path}"}
         if os.path.splitext(real)[1].lstrip(".").lower() != "rtf":
@@ -509,9 +509,9 @@ class DocumentToolsMixin:
         if not content.strip():
             return {"error": "No text extracted"}
         truncated = len(content) > MAX_READ_CHARS
-        self._turn_saw_untrusted = True
+        self.context.session.turn_saw_untrusted = True
         return {
-            "path": self._display(real),
+            "path": self.context.workspace._display(real),
             "content": content[:MAX_READ_CHARS],
             "truncated": truncated,
         }
@@ -535,15 +535,15 @@ class DocumentToolsMixin:
             if not os.path.exists(out):
                 tail = (proc.stderr or proc.stdout or "")[-300:]
                 raise RuntimeError(f"LibreOffice conversion failed: {tail}")
-            os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+            os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
             shutil.move(out, dst)
             return {"ok": True, "engine": "libreoffice"}
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
     def _tool_convert(self, args):
-        src = self._resolve(args.get("src", ""), must_exist=True)
-        dst = self._resolve(args.get("dst", ""), write=True)
+        src = self.context.workspace._resolve(args.get("src", ""), must_exist=True)
+        dst = self.context.workspace._resolve(args.get("dst", ""), write=True)
         if not os.path.isfile(src):
             return {"error": "Source file does not exist"}
         src_ext = os.path.splitext(src)[1].lstrip(".").lower()
@@ -558,9 +558,9 @@ class DocumentToolsMixin:
             return {"error": "Source and target formats are identical"}
         if os.path.getsize(src) > MAX_CONVERT_BYTES:
             return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
-        rel_src = self._display(src)
-        rel_dst = self._display(dst)
-        if not self._ask([f"Convert {rel_src} → {rel_dst}"]):
+        rel_src = self.context.workspace._display(src)
+        rel_dst = self.context.workspace._display(dst)
+        if not self.context.workspace._ask([f"Convert {rel_src} → {rel_dst}"]):
             return {"error": "Cancelled by user", "cancelled": True}
 
         meta = None
@@ -580,14 +580,14 @@ class DocumentToolsMixin:
             elif src_ext in ("md", "markdown") and dst_ext == "html":
                 with open(src, "r", encoding="utf-8", errors="replace") as fh:
                     md_text = fh.read()
-                os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+                os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
                 with open(dst, "w", encoding="utf-8") as fh:
                     fh.write(markdown_to_html(md_text, title=os.path.splitext(os.path.basename(src))[0]))
                 meta = {"ok": True, "engine": "native_markdown"}
             elif src_ext in ("md", "markdown") and dst_ext == "txt":
                 with open(src, "r", encoding="utf-8", errors="replace") as fh:
                     md_text = fh.read()
-                os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+                os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
                 with open(dst, "w", encoding="utf-8") as fh:
                     fh.write(md_text)
                 meta = {"ok": True, "engine": "native_markdown"}
@@ -617,7 +617,7 @@ class DocumentToolsMixin:
                 text, _ = self._extract_pdf_text(src)
                 if not text.strip():
                     text = native_vision_ocr(src).get("text") or ""
-                os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+                os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
                 with open(dst, "w", encoding="utf-8") as fh:
                     fh.write(text)
                 meta = {"ok": True, "engine": "pypdf"}
@@ -627,7 +627,7 @@ class DocumentToolsMixin:
                     text, _ = self._extract_pptx_text(src)
                 else:
                     text = self._extract_ppt_text(src)
-                os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+                os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
                 with open(dst, "w", encoding="utf-8") as fh:
                     fh.write(text)
                 meta = {"ok": True, "engine": "native_slides"}
@@ -647,7 +647,7 @@ class DocumentToolsMixin:
         }
         if isinstance(meta, dict) and meta.get("pages"):
             result["pages"] = meta["pages"]
-        self._audit("convert_file", args, result, True)
+        self.context.workspace._audit("convert_file", args, result, True)
         return result
 
     def _tool_pdf_tools(self, args):
@@ -660,7 +660,7 @@ class DocumentToolsMixin:
 
         if action == "info":
             raw_path = args.get("path") or args.get("src") or ((args.get("inputs") or [""])[0])
-            real = self._resolve(raw_path, must_exist=True, exts={"pdf"})
+            real = self.context.workspace._resolve(raw_path, must_exist=True, exts={"pdf"})
             if not os.path.isfile(real) or not real.lower().endswith(".pdf"):
                 return {"error": f"Not a valid PDF file: {raw_path}"}
             from pypdf import PdfReader
@@ -673,7 +673,7 @@ class DocumentToolsMixin:
             meta = reader.metadata or {}
             return {
                 "ok": True,
-                "path": self._display(real),
+                "path": self.context.workspace._display(real),
                 "pages": pages,
                 "size_bytes": os.path.getsize(real),
                 "first_page_size": dims,
@@ -681,7 +681,7 @@ class DocumentToolsMixin:
                 "author": str(meta.get("/Author") or ""),
             }
 
-        output = self._resolve(args.get("output") or args.get("dst") or "", write=True)
+        output = self.context.workspace._resolve(args.get("output") or args.get("dst") or "", write=True)
         if os.path.isdir(output) or not output.lower().endswith(".pdf"):
             return {"error": "output must be a specific .pdf file path (e.g., ~/Desktop/merged.pdf)"}
 
@@ -700,14 +700,14 @@ class DocumentToolsMixin:
                     return {"error": "merge requires an inputs list with at least 2 PDF files"}
                 pdfs = []
                 for item in raw_inputs:
-                    r = self._resolve(item, must_exist=True, exts={"pdf"})
+                    r = self.context.workspace._resolve(item, must_exist=True, exts={"pdf"})
                     ext_i = os.path.splitext(r)[1].lstrip(".").lower()
                     if not os.path.isfile(r) or ext_i != "pdf":
                         if ext_i in IMAGE_EXTS:
                             return {"error": f"'{item}' is an image, not a PDF; use action='images_to_pdf' to combine images into a PDF"}
                         return {"error": f"Not a valid PDF file: {item}"}
                     pdfs.append(r)
-                if not self._ask([f"Merge {len(pdfs)} PDFs → {self._display(output)}"]):
+                if not self.context.workspace._ask([f"Merge {len(pdfs)} PDFs → {self.context.workspace._display(output)}"]):
                     return {"error": "Cancelled by user", "cancelled": True}
                 from pypdf import PdfReader, PdfWriter
                 writer = PdfWriter()
@@ -717,20 +717,20 @@ class DocumentToolsMixin:
                     for page in reader.pages:
                         writer.add_page(page)
                         total_pages += 1
-                os.makedirs(os.path.dirname(output) or self.root, exist_ok=True)
+                os.makedirs(os.path.dirname(output) or self.context.runtime.root, exist_ok=True)
                 with open(output, "wb") as fh:
                     writer.write(fh)
                 result = {
                     "ok": True,
                     "pages": total_pages,
-                    "action": f"Merged {len(pdfs)} PDFs ({total_pages} pages total) → {self._display(output)}",
+                    "action": f"Merged {len(pdfs)} PDFs ({total_pages} pages total) → {self.context.workspace._display(output)}",
                 }
-                self._audit("pdf_tools", args, result, True)
+                self.context.workspace._audit("pdf_tools", args, result, True)
                 return result
 
         if action == "split":
             raw_src = args.get("src") or args.get("path") or ((args.get("inputs") or [""])[0])
-            src = self._resolve(raw_src, must_exist=True, exts={"pdf"})
+            src = self.context.workspace._resolve(raw_src, must_exist=True, exts={"pdf"})
             if not os.path.isfile(src) or not src.lower().endswith(".pdf"):
                 return {"error": f"Not a valid PDF file: {raw_src}"}
             page_spec = str(args.get("pages") or "").strip()
@@ -742,20 +742,20 @@ class DocumentToolsMixin:
             idxs = _parse_page_spec(page_spec, total)
             if not idxs:
                 return {"error": f"Invalid page range: {page_spec} (source PDF has {total} pages)"}
-            if not self._ask([f"Extract pages {page_spec} ({len(idxs)} pages) from {self._display(src)} → {self._display(output)}"]):
+            if not self.context.workspace._ask([f"Extract pages {page_spec} ({len(idxs)} pages) from {self.context.workspace._display(src)} → {self.context.workspace._display(output)}"]):
                 return {"error": "Cancelled by user", "cancelled": True}
             writer = PdfWriter()
             for i in idxs:
                 writer.add_page(reader.pages[i])
-            os.makedirs(os.path.dirname(output) or self.root, exist_ok=True)
+            os.makedirs(os.path.dirname(output) or self.context.runtime.root, exist_ok=True)
             with open(output, "wb") as fh:
                 writer.write(fh)
             result = {
                 "ok": True,
                 "pages": len(idxs),
-                "action": f"Extracted {len(idxs)} pages → {self._display(output)}",
+                "action": f"Extracted {len(idxs)} pages → {self.context.workspace._display(output)}",
             }
-            self._audit("pdf_tools", args, result, True)
+            self.context.workspace._audit("pdf_tools", args, result, True)
             return result
 
         # images_to_pdf
@@ -768,7 +768,7 @@ class DocumentToolsMixin:
             return {"error": "images_to_pdf requires a list of image paths or a folder containing images"}
         images = []
         for item in raw_inputs:
-            r = self._resolve(item, must_exist=True)
+            r = self.context.workspace._resolve(item, must_exist=True)
             if os.path.isdir(r):
                 entries = sorted(os.listdir(r), key=_natural_sort_key)
                 for e in entries:
@@ -785,7 +785,7 @@ class DocumentToolsMixin:
                 images.append(r)
         if not images:
             return {"error": "No image files found to combine"}
-        if not self._ask([f"Combine {len(images)} images into PDF → {self._display(output)}"]):
+        if not self.context.workspace._ask([f"Combine {len(images)} images into PDF → {self.context.workspace._display(output)}"]):
             return {"error": "Cancelled by user", "cancelled": True}
         try:
             meta = native_images_to_pdf(images, output)
@@ -794,14 +794,14 @@ class DocumentToolsMixin:
         result = {
             "ok": True,
             "pages": meta.get("pages", len(images)),
-            "action": f"Combined {len(images)} images into PDF → {self._display(output)}",
+            "action": f"Combined {len(images)} images into PDF → {self.context.workspace._display(output)}",
         }
-        self._audit("pdf_tools", args, result, True)
+        self.context.workspace._audit("pdf_tools", args, result, True)
         return result
 
     def _tool_process_image(self, args):
-        src = self._resolve(args.get("src", ""), must_exist=True)
-        dst = self._resolve(args.get("dst", ""), write=True)
+        src = self.context.workspace._resolve(args.get("src", ""), must_exist=True)
+        dst = self.context.workspace._resolve(args.get("dst", ""), write=True)
         if not os.path.isfile(src):
             return {"error": "Source file does not exist"}
         size = args.get("size") if args.get("size") is not None else args.get("resize")
@@ -831,12 +831,12 @@ class DocumentToolsMixin:
                 cmd += ["-s", "formatOptions", str(int(quality))]
         except (ValueError, AttributeError):
             return {"error": "Invalid size format (use e.g. '50%' or '1024')"}
-        if not self._ask([f"Process image {self._display(src)} → {self._display(dst)}"]):
+        if not self.context.workspace._ask([f"Process image {self.context.workspace._display(src)} → {self.context.workspace._display(dst)}"]):
             return {"error": "Cancelled by user", "cancelled": True}
-        os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+        os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
         proc = subprocess.run(cmd + [src, "--out", dst], timeout=120, capture_output=True, text=True)
         if proc.returncode != 0 or not os.path.exists(dst):
             return {"error": f"Image processing failed: {(proc.stderr or '').strip()[:300]}"}
-        result = {"ok": True, "action": f"Generated {self._display(dst)}"}
-        self._audit("process_image", args, result, True)
+        result = {"ok": True, "action": f"Generated {self.context.workspace._display(dst)}"}
+        self.context.workspace._audit("process_image", args, result, True)
         return result

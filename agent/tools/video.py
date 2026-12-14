@@ -32,7 +32,7 @@ class VideoToolsMixin:
         modes = [(False, 90)] if full_only else [(True, 45), (False, 90)]
         for flat, timeout in modes:
             cmd = [yt, "--ignore-errors", "--no-warnings", "--dump-json"]
-            proxy = self._http_proxy()
+            proxy = self.context.http._http_proxy()
             if proxy and "bilisearch" not in prefix:
                 cmd += ["--proxy", proxy]
             if flat:
@@ -61,7 +61,7 @@ class VideoToolsMixin:
                         raw_url = f"https://www.bilibili.com/video/{vid}"
                 if not raw_url or "http" not in raw_url:
                     continue
-                url = self._normalize_media_url(raw_url)
+                url = self.context.http._normalize_media_url(raw_url)
                 if "ytsearch" in prefix:
                     url = self._add_youtube_autoplay(url)
                 entries.append({
@@ -97,13 +97,13 @@ class VideoToolsMixin:
             url += "&sp=CAMSAhAB"
         elif sort == "newest":
             url += "&sp=CAISAhAB"
-        raw = self._fetch_html(url, timeout=12)
+        raw = self.context.http._fetch_html(url, timeout=12)
         entries = []
         seen = set()
         if raw:
             if _YT_VIDEO_RENDERER_MARKER not in raw:
-                if hasattr(self, "_note_structure_drift"):
-                    self._note_structure_drift(query, "youtube_web", f"missing {_YT_VIDEO_RENDERER_MARKER}")
+                if hasattr(self.context.http, "_note_structure_drift"):
+                    self.context.http._note_structure_drift(query, "youtube_web", f"missing {_YT_VIDEO_RENDERER_MARKER}")
             else:
                 for chunk in raw.split(_YT_VIDEO_RENDERER_MARKER)[1:]:
                     vid_m = re.match(r'"videoId":"([A-Za-z0-9_-]{11})"', chunk)
@@ -134,8 +134,8 @@ class VideoToolsMixin:
                     })
                     if len(entries) >= count:
                         break
-                if not entries and hasattr(self, "_note_structure_drift"):
-                    self._note_structure_drift(query, "youtube_web", "parsed 0 videos from non-empty HTML")
+                if not entries and hasattr(self.context.http, "_note_structure_drift"):
+                    self.context.http._note_structure_drift(query, "youtube_web", "parsed 0 videos from non-empty HTML")
         if not entries and hasattr(self, "_search_brave"):
             for it in self._search_brave(f"site:youtube.com/watch {query}", limit=count * 2):
                 u = it.get("url") or ""
@@ -151,7 +151,7 @@ class VideoToolsMixin:
         return entries
 
     def _tool_search_video(self, args):
-        site = self._normalize_site(args.get("site") or "")
+        site = self.context.http._normalize_site(args.get("site") or "")
         query = (args.get("query") or "").strip()
         try:
             index = max(1, int(args.get("index") or 1))
@@ -200,7 +200,7 @@ class VideoToolsMixin:
         if index > len(results):
             return {"error": f"Only found {len(results)} result(s); result #{index} does not exist"}
         target = results[index - 1]
-        ok, open_err = self._open_url_in_browser(target["url"])
+        ok, open_err = self.context.http._open_url_in_browser(target["url"])
         if not ok:
             return {"error": f"Failed to open video: {open_err}"}
         result = {
@@ -209,11 +209,11 @@ class VideoToolsMixin:
             "top": results[:5],
             "opened": target,
         }
-        self._audit("search_video", args, result, True)
+        self.context.workspace._audit("search_video", args, result, True)
         return result
 
     def _tool_search_creator(self, args):
-        site = self._normalize_site(args.get("site") or "")
+        site = self.context.http._normalize_site(args.get("site") or "")
         name = (args.get("name") or "").strip()
         if not name:
             return {"error": "Creator name cannot be empty"}
@@ -221,12 +221,12 @@ class VideoToolsMixin:
         if not template:
             return {"error": f"Unsupported site: {site} (supported: youtube / bilibili)"}
         url = template.format(urllib.parse.quote(name))
-        return self._open_and_audit(url, "search_creator", args, f"Opened {site} creator search for: {name}")
+        return self.context.http._open_and_audit(url, "search_creator", args, f"Opened {site} creator search for: {name}")
 
     # ---------- Verified Creator Channel / UID Lookup ----------
 
     def _tool_lookup_creator(self, args):
-        site = self._normalize_site(args.get("site") or "")
+        site = self.context.http._normalize_site(args.get("site") or "")
         name = (args.get("name") or "").strip()
         if not name:
             return {"error": "Creator name cannot be empty"}
@@ -236,7 +236,7 @@ class VideoToolsMixin:
             search_url = "https://www.youtube.com/results?search_query={}&sp=EgIQAg%3D%3D".format(
                 urllib.parse.quote(name)
             )
-            html_text = self._fetch_html(search_url)
+            html_text = self.context.http._fetch_html(search_url)
             handles = re.findall(r'"canonicalBaseUrl":"(/@[^"]+)"', html_text) if html_text else []
             if not handles:
                 handles = re.findall(r'"url":"(/@[\w.\-]+)"', html_text) if html_text else []
@@ -272,7 +272,7 @@ class VideoToolsMixin:
             search_url = "https://search.bilibili.com/upuser?keyword={}".format(urllib.parse.quote(name))
             users = self._bili_search_users(name)
             if not users:
-                html_text = self._fetch_html(search_url, headers={"Referer": "https://search.bilibili.com/"})
+                html_text = self.context.http._fetch_html(search_url, headers={"Referer": "https://search.bilibili.com/"})
                 mids = []
                 if html_text:
                     mids = re.findall(r'"mid"\s*:\s*"?(\d{3,})"?', html_text)
@@ -311,7 +311,7 @@ class VideoToolsMixin:
             "https://api.bilibili.com/x/web-interface/search/type"
             "?search_type=bili_user&keyword=" + urllib.parse.quote(name)
         )
-        raw = self._fetch_html(
+        raw = self.context.http._fetch_html(
             api_url, timeout=15, max_bytes=500000,
             headers={"Referer": "https://search.bilibili.com/"},
         )
@@ -336,7 +336,7 @@ class VideoToolsMixin:
         if order:
             params += f"&order={order}"
         url = f"https://api.bilibili.com/x/web-interface/search/type?{params}"
-        raw = self._fetch_html(
+        raw = self.context.http._fetch_html(
             url, timeout=15, max_bytes=1000000,
             headers={"Referer": "https://search.bilibili.com/"},
         )
@@ -367,7 +367,7 @@ class VideoToolsMixin:
         if not yt:
             return []
         try:
-            proxy = self._http_proxy()
+            proxy = self.context.http._http_proxy()
             proc = subprocess.run(
                 [yt, "--ignore-errors", "--no-warnings", "--dump-json"]
                 + (["--proxy", proxy] if proxy else [])
@@ -393,7 +393,7 @@ class VideoToolsMixin:
         return channels
 
     def _yt_bing_channels(self, name):
-        results = self._search_bing(f'youtube channel "{name}"', use_cn=not bool(self._http_proxy()), limit=8)
+        results = self._search_bing(f'youtube channel "{name}"', use_cn=not bool(self.context.http._http_proxy()), limit=8)
         channels = []
         seen = set()
         for item in results:
@@ -407,7 +407,7 @@ class VideoToolsMixin:
     def _resolve_bili_bvid(self, vid):
         """Resolve numeric Bilibili aid -> real BV id via official API; returns None on failure."""
         try:
-            raw = self._fetch_html(
+            raw = self.context.http._fetch_html(
                 f"https://api.bilibili.com/x/web-interface/view?aid={vid}",
                 timeout=8, max_bytes=300000,
             )
@@ -423,7 +423,7 @@ class VideoToolsMixin:
     def _resolve_bili_view(self, bvid):
         """Fetch Bilibili title and view count by BV id (fills titles missing from yt-dlp flat listings)."""
         try:
-            raw = self._fetch_html(
+            raw = self.context.http._fetch_html(
                 f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}",
                 timeout=8, max_bytes=300000,
             )
@@ -450,7 +450,7 @@ class VideoToolsMixin:
             page = target.rstrip("/")
             if "youtube.com" in page and not page.endswith("/videos"):
                 page += "/videos"
-            proxy = self._http_proxy()
+            proxy = self.context.http._http_proxy()
             cmd = [
                 yt, "--ignore-errors", "--no-warnings", "--flat-playlist",
                 "--playlist-items", "1-10", "--dump-json",
@@ -489,7 +489,7 @@ class VideoToolsMixin:
             lines = [f"- {it['title'] or 'Untitled'}  {it['url']}" for it in items]
             return "Recent channel/space videos:\n" + "\n".join(lines) if lines else ""
 
-        proxy = self._http_proxy()
+        proxy = self.context.http._http_proxy()
         proc = subprocess.run(
             [yt, "--ignore-errors", "--no-warnings", "--dump-json"]
             + (["--proxy", proxy] if (proxy and "bilibili.com" not in target) else [])

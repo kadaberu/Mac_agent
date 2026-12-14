@@ -42,7 +42,7 @@ class BrowserToolsMixin:
         return run_applescript(
             script,
             app_name="Safari",
-            lang=getattr(self, "active_lang", "en"),
+            lang=self.context.session.active_lang,
             timeout=timeout,
         )
 
@@ -220,7 +220,7 @@ class BrowserToolsMixin:
                 "tab": target,
                 "action": f"Switched to Safari tab: {target['title'] or target['url']}",
             }
-            self._audit("browser_tabs", args, res, True)
+            self.context.workspace._audit("browser_tabs", args, res, True)
             return res
 
         # close / close_duplicates
@@ -263,7 +263,7 @@ class BrowserToolsMixin:
         ]
         if len(to_close) > 15:
             steps.append(f"  ... ({len(to_close) - 15} more tab(s))")
-        if not self._ask(steps):
+        if not self.context.workspace._ask(steps):
             return {"error": "Cancelled by user", "cancelled": True}
 
         ordered = sorted(to_close, key=lambda t: (int(t["window"]), int(t["tab"])), reverse=True)
@@ -278,7 +278,7 @@ class BrowserToolsMixin:
             "closed": len(ordered),
             "action": f"Closed {len(ordered)} Safari tab(s)",
         }
-        self._audit("browser_tabs", args, res, True)
+        self.context.workspace._audit("browser_tabs", args, res, True)
         return res
 
     # ---------- Read-Only Safari Local History Search ----------
@@ -392,7 +392,7 @@ class BrowserToolsMixin:
 
         opened_url = ""
         if open_first and deduped:
-            ok, _ = self._open_url_in_browser(deduped[0]["url"])
+            ok, _ = self.context.http._open_url_in_browser(deduped[0]["url"])
             if ok:
                 opened_url = deduped[0]["url"]
 
@@ -406,7 +406,7 @@ class BrowserToolsMixin:
         }
         if opened_url:
             res["action"] = f"Opened from Safari history: {deduped[0]['title']} ({opened_url})"
-            self._audit("browser_history", args, {"ok": True, "opened_url": opened_url}, True)
+            self.context.workspace._audit("browser_history", args, {"ok": True, "opened_url": opened_url}, True)
         return res
 
     # ---- Local Bookmarks (unified bookmarks tool) ----
@@ -472,12 +472,12 @@ class BrowserToolsMixin:
                     b["updated_at"] = now
                     self._save_bookmarks(bookmarks)
                     result = {"ok": True, "action": f"Updated bookmark: {name} → {target}", "name": name, "url": target}
-                    self._audit("bookmarks", args, result, True)
+                    self.context.workspace._audit("bookmarks", args, result, True)
                     return result
             bookmarks.append({"name": name, "url": target, "added_at": now})
             self._save_bookmarks(bookmarks)
             result = {"ok": True, "action": f"Saved bookmark: {name} → {target}", "name": name, "url": target}
-            self._audit("bookmarks", args, result, True)
+            self.context.workspace._audit("bookmarks", args, result, True)
             return result
 
         if action == "open":
@@ -495,7 +495,7 @@ class BrowserToolsMixin:
                     "candidates": matched[:6],
                 }
             found = matched[0]
-            return self._open_and_audit(
+            return self.context.http._open_and_audit(
                 found["url"], "bookmarks", args,
                 f"Opened bookmark {found['name']} → {found['url']}",
             )
@@ -515,12 +515,12 @@ class BrowserToolsMixin:
                     "candidates": matched[:6],
                 }
             target = matched[0]
-            if not self._ask([f"Delete local bookmark: {target['name']} ({target['url']})"]):
+            if not self.context.workspace._ask([f"Delete local bookmark: {target['name']} ({target['url']})"]):
                 return {"error": "Cancelled by user", "cancelled": True}
             remaining = [b for b in bookmarks if b is not target]
             self._save_bookmarks(remaining)
             result = {"ok": True, "action": f"Deleted bookmark: {target['name']}"}
-            self._audit("bookmarks", args, result, True)
+            self.context.workspace._audit("bookmarks", args, result, True)
             return result
 
         return {"error": f"Unsupported bookmarks action: {action} (valid: list / add / open / delete)"}

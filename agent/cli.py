@@ -6,7 +6,6 @@ import getpass
 import json
 import os
 import sys
-from typing import Any, Callable, Dict, Optional
 
 try:
     import readline  # Enable arrow-key navigation, line editing, and persistent history in input()
@@ -27,9 +26,14 @@ from .profiles import (
 )
 
 
-class CLIMixin:
+class CLIController:
+    def __init__(self, agent):
+        self.agent = agent
+        self.session = agent.session
+        self.runtime = agent.runtime
+
     def _ui_lang(self):
-        return self.lang_pref if self.lang_pref != "auto" else self.active_lang
+        return self.session.lang_pref if self.session.lang_pref != "auto" else self.session.active_lang
 
     def _handle_slash_command(self, text):
         """Handle built-in REPL slash commands; return a reply string, or None if not a slash command."""
@@ -44,77 +48,77 @@ class CLIMixin:
             return t("help", lang)
 
         if cmd == "/clear":
-            self.memory = self._load_memory()
-            self._clear_context()
+            self.runtime.memory = self.agent.tools.handlers._load_memory()
+            self.agent._clear_context()
             return t("context_cleared", lang)
 
         if cmd == "/use":
             if not arg:
                 return f"Usage: /use <profile> (presets: {', '.join(PROVIDER_PRESETS)})"
-            ok, entry = set_active_profile(arg, path=self.profiles_file)
+            ok, entry = set_active_profile(arg, path=self.runtime.profiles_file)
             if not ok:
                 return f"Profile not found: {arg}. Run /profile to view saved profiles or presets."
             pname = sanitize_profile_name(arg)
-            self._apply_profile_entry(pname, entry)
-            key_info = f", key: {self.api_key_source}" if self.backend != "ollama" else ""
-            return f"Switched profile to `{self.profile_name}` ({self.backend} / {self.model}{key_info})"
+            self.agent._apply_profile_entry(pname, entry)
+            key_info = f", key: {self.runtime.api_key_source}" if self.runtime.backend != "ollama" else ""
+            return f"Switched profile to `{self.runtime.profile_name}` ({self.runtime.backend} / {self.runtime.model}{key_info})"
 
         if cmd in ("/profile", "/provider", "/profiles"):
             return self._handle_profile_command(arg)
 
         if cmd == "/model":
-            models = self._list_models()
+            models = self.agent.llm._list_models()
             if not arg:
-                lines = [t("model_current", lang, model=self.model)]
+                lines = [t("model_current", lang, model=self.runtime.model)]
                 if models:
                     lines.append(t("model_avail", lang, models=", ".join(models[:20])))
                 return "\n".join(lines)
-            if self.backend == "ollama" and models is not None and arg not in models and not any(m.startswith(arg + ":") for m in models):
+            if self.runtime.backend == "ollama" and models is not None and arg not in models and not any(m.startswith(arg + ":") for m in models):
                 avail = ", ".join(models) if models else "(none)"
                 return t("model_not_found", lang, arg=arg, avail=avail)
-            self.model = arg
-            store = load_profiles(self.profiles_file)
-            if self.profile_name in store["profiles"]:
-                entry = store["profiles"][self.profile_name]
+            self.runtime.model = arg
+            store = load_profiles(self.runtime.profiles_file)
+            if self.runtime.profile_name in store["profiles"]:
+                entry = store["profiles"][self.runtime.profile_name]
                 upsert_profile(
-                    self.profile_name,
+                    self.runtime.profile_name,
                     entry["backend"],
                     entry["base_url"],
-                    self.model,
+                    self.runtime.model,
                     env_key=entry.get("env_key", ""),
-                    path=self.profiles_file,
+                    path=self.runtime.profiles_file,
                 )
-            return t("model_switched", lang, model=self.model)
+            return t("model_switched", lang, model=self.runtime.model)
 
         if cmd == "/root":
             if not arg:
-                return t("root_current", lang, root=self.root)
+                return t("root_current", lang, root=self.runtime.root)
             new_root = os.path.realpath(os.path.expanduser(arg))
             if not os.path.isdir(new_root):
                 return t("root_not_found", lang, arg=arg)
-            self.root = new_root
-            self.allowed_roots = [self.root, os.path.realpath(os.path.expanduser("~"))]
-            if self.messages and self.messages[0].get("role") == "system":
-                self.messages[0]["content"] = self._system_prompt()
-            return t("root_changed", lang, root=self.root)
+            self.runtime.root = new_root
+            self.runtime.allowed_roots = [self.runtime.root, os.path.realpath(os.path.expanduser("~"))]
+            if self.session.messages and self.session.messages[0].get("role") == "system":
+                self.session.messages[0]["content"] = self.agent._system_prompt()
+            return t("root_changed", lang, root=self.runtime.root)
 
         if cmd == "/lang":
             if not arg:
-                return t("lang_status", lang, pref=self.lang_pref, active=self.active_lang)
+                return t("lang_status", lang, pref=self.session.lang_pref, active=self.session.active_lang)
             new_lang = normalize_lang(arg, default=None)
             if not new_lang:
                 return t("lang_invalid", lang, arg=arg)
-            self.lang_pref = new_lang
+            self.session.lang_pref = new_lang
             if new_lang != "auto":
-                self.active_lang = new_lang
-            return t("lang_switched", self._ui_lang(), pref=self.lang_pref)
+                self.session.active_lang = new_lang
+            return t("lang_switched", self._ui_lang(), pref=self.session.lang_pref)
 
         if cmd == "/memory":
-            self.memory = self._load_memory()
-            return self.memory if self.memory else t("memory_empty", lang)
+            self.runtime.memory = self.agent.tools.handlers._load_memory()
+            return self.runtime.memory if self.runtime.memory else t("memory_empty", lang)
 
         if cmd == "/undo":
-            res = self._undo_last(confirm=True)
+            res = self.agent.workspace._undo_last(confirm=True)
             return res.get("action") or res.get("error") or t("nothing_to_undo", lang)
 
         return t("unknown_cmd", lang, cmd=cmd)
@@ -125,10 +129,10 @@ class CLIMixin:
         sub = tokens[0].lower() if tokens else "list"
 
         if sub in ("list", "ls"):
-            store = load_profiles(self.profiles_file)
+            store = load_profiles(self.runtime.profiles_file)
             lines = ["Saved profiles (* active):"]
             for name, entry in store["profiles"].items():
-                mark = "*" if name == self.profile_name else " "
+                mark = "*" if name == self.runtime.profile_name else " "
                 _, src = resolve_api_key(name, entry=entry, env_override=DEFAULT_API_KEY)
                 key_label = "local" if entry["backend"] == "ollama" or "127.0.0.1" in entry["base_url"] or "localhost" in entry["base_url"] else src
                 lines.append(f"  {mark} {name:12s} [{entry['backend']:9s}] {entry['model']} ({entry['base_url']}, key: {key_label})")
@@ -145,12 +149,12 @@ class CLIMixin:
             if len(tokens) < 2:
                 return "Usage: /profile rm <name>"
             target = sanitize_profile_name(tokens[1])
-            ok, err = remove_profile(target, path=self.profiles_file)
+            ok, err = remove_profile(target, path=self.runtime.profiles_file)
             if not ok:
                 return err
-            if self.profile_name == target:
-                store = load_profiles(self.profiles_file)
-                self._apply_profile_entry("ollama", store["profiles"]["ollama"])
+            if self.runtime.profile_name == target:
+                store = load_profiles(self.runtime.profiles_file)
+                self.agent._apply_profile_entry("ollama", store["profiles"]["ollama"])
             return f"Removed profile `{target}` (and cleared its Keychain entry)."
 
         if sub == "add":
@@ -159,7 +163,7 @@ class CLIMixin:
             raw_name = tokens[1]
             pname = sanitize_profile_name(raw_name)
             preset = PROVIDER_PRESETS.get(pname) or {}
-            store = load_profiles(self.profiles_file)
+            store = load_profiles(self.runtime.profiles_file)
             existing = store["profiles"].get(pname) or {}
 
             if len(tokens) >= 5 and tokens[2].lower() in SUPPORTED_BACKENDS:
@@ -191,16 +195,16 @@ class CLIMixin:
                 api_key=api_key or None,
                 env_key=preset.get("env_key", ""),
                 activate=True,
-                path=self.profiles_file,
+                path=self.runtime.profiles_file,
             )
             if not ok:
                 return info
-            store = load_profiles(self.profiles_file)
-            self._apply_profile_entry(pname, store["profiles"][pname])
-            key_msg = " (API key saved to macOS Keychain)" if info == "keychain" else f" (key: {self.api_key_source})"
-            return f"Saved & switched to profile `{pname}` ({self.backend} / {self.model}){key_msg}."
+            store = load_profiles(self.runtime.profiles_file)
+            self.agent._apply_profile_entry(pname, store["profiles"][pname])
+            key_msg = " (API key saved to macOS Keychain)" if info == "keychain" else f" (key: {self.runtime.api_key_source})"
+            return f"Saved & switched to profile `{pname}` ({self.runtime.backend} / {self.runtime.model}){key_msg}."
 
-        if sub in load_profiles(self.profiles_file)["profiles"] or sub in PROVIDER_PRESETS:
+        if sub in load_profiles(self.runtime.profiles_file)["profiles"] or sub in PROVIDER_PRESETS:
             return self._handle_slash_command(f"/use {sub}")
         return "Usage: /profile [list | add <name> | use <name> | rm <name>]"
 
@@ -229,10 +233,10 @@ class CLIMixin:
         self._load_history()
         lang = self._ui_lang()
         print(t("banner_title", lang))
-        print(t("banner_profile", lang, profile=self.profile_name, backend=self.backend))
-        print(t("banner_model", lang, model=self.model))
-        print(t("banner_root", lang, root=self.root))
-        print(t("banner_lang", lang, mode=self.lang_pref))
+        print(t("banner_profile", lang, profile=self.runtime.profile_name, backend=self.runtime.backend))
+        print(t("banner_model", lang, model=self.runtime.model))
+        print(t("banner_root", lang, root=self.runtime.root))
+        print(t("banner_lang", lang, mode=self.session.lang_pref))
         print(t("banner_hint", lang))
         try:
             while True:
@@ -253,114 +257,16 @@ class CLIMixin:
                     print(slash_reply)
                     continue
                 try:
-                    reply = self.run_turn(text, stream=True)
-                    if getattr(self, "_turn_interrupted", False):
+                    reply = self.agent.run_turn(text, stream=True)
+                    if self.session.turn_interrupted:
                         print(t("turn_interrupted", self._ui_lang()))
                         continue
-                    if not getattr(self, "_last_streamed", False):
+                    if not self.session.last_streamed:
                         print("Agent>", reply)
                 except Exception as exc:
                     print(f"Error: {exc}")
         finally:
             self._save_history()
-
-
-class CLIController:
-    """Explicit REPL controller backed by shared session and runtime state.
-
-    The legacy mixin remains available for callers that still import it.  The
-    composed agent uses this controller instead, so its mutable configuration
-    and conversation state have one owner.  ``compatibility_owner`` is a
-    temporary bridge for existing integrations that patch Agent methods.
-    """
-
-    _SESSION_FIELDS = frozenset({
-        "lang_pref", "active_lang", "messages", "turn_user_text",
-        "turn_read_local", "turn_read_sensitive", "current_turn_sensitive",
-        "turn_saw_untrusted", "turn_interrupted", "non_interactive",
-    })
-    _RUNTIME_FIELDS = frozenset({
-        "root", "allowed_roots", "trash_dir", "audit_log", "profiles_file",
-        "memory", "profile_name", "backend", "base_url", "model", "api_key",
-        "api_key_source",
-    })
-
-    def __init__(
-        self,
-        session: Any,
-        runtime: Any,
-        compatibility_owner: Optional[Any] = None,
-        callbacks: Optional[Dict[str, Callable[..., Any]]] = None,
-    ) -> None:
-        object.__setattr__(self, "session", session)
-        object.__setattr__(self, "runtime", runtime)
-        object.__setattr__(self, "compatibility_owner", compatibility_owner)
-        object.__setattr__(self, "callbacks", dict(callbacks or {}))
-
-    def __getattr__(self, name: str) -> Any:
-        if name == "_turn_interrupted":
-            return self.session.turn_interrupted
-        if name in self._SESSION_FIELDS and hasattr(self.session, name):
-            return getattr(self.session, name)
-        if name in self._RUNTIME_FIELDS and hasattr(self.runtime, name):
-            return getattr(self.runtime, name)
-        owner = object.__getattribute__(self, "compatibility_owner")
-        callbacks = object.__getattribute__(self, "callbacks")
-        callback = callbacks.get(name)
-        if callback is not None:
-            return callback
-        if owner is not None:
-            override = getattr(owner, "__dict__", {}).get(name)
-            if override is not None:
-                return override
-            class_value = getattr(type(owner), "__dict__", {}).get(name)
-            if class_value is not None:
-                if hasattr(class_value, "__get__"):
-                    return class_value.__get__(owner, type(owner))
-                return class_value
-            for component_name in ("tools", "workspace", "http", "llm", "guards", "fast_path"):
-                component = getattr(owner, "__dict__", {}).get(component_name)
-                if component is None:
-                    continue
-                try:
-                    return getattr(component, name)
-                except AttributeError:
-                    continue
-        raise AttributeError(name)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name == "_turn_interrupted":
-            self.session.turn_interrupted = bool(value)
-            return
-        if name in self._SESSION_FIELDS and hasattr(self.session, name):
-            setattr(self.session, name, value)
-            return
-        if name in self._RUNTIME_FIELDS and hasattr(self.runtime, name):
-            setattr(self.runtime, name, value)
-            return
-        object.__setattr__(self, name, value)
-
-    # These small wrappers keep the implementation in one place during the
-    # migration while making the composed boundary independently instantiable.
-    def _ui_lang(self):
-        return CLIMixin._ui_lang(self)
-
-    def _handle_slash_command(self, text):
-        return CLIMixin._handle_slash_command(self, text)
-
-    def _handle_profile_command(self, arg):
-        return CLIMixin._handle_profile_command(self, arg)
-
-    @staticmethod
-    def _load_history():
-        return CLIMixin._load_history()
-
-    @staticmethod
-    def _save_history():
-        return CLIMixin._save_history()
-
-    def repl(self):
-        return CLIMixin.repl(self)
 
 
 def run_cli(agent_cls):
@@ -417,8 +323,8 @@ def run_cli(agent_cls):
         api_key=args.api_key,
     )
     # Tool confirmation prompts must never block a pipeline. The central
-    # PathMixin gate turns these requests into ordinary cancelled results.
-    agent._non_interactive = (not stdin_is_tty) or args.json
+    # workspace gate turns these requests into ordinary cancelled results.
+    agent.session.non_interactive = (not stdin_is_tty) or args.json
     if args.json and not one_shot:
         parser.error("--json requires an instruction or piped stdin")
     @contextlib.contextmanager
@@ -431,7 +337,7 @@ def run_cli(agent_cls):
                 yield
 
     with _stderr_context():
-        agent.check_model()
+        agent.llm.check_model()
     if one_shot:
         try:
             with _stderr_context():
@@ -443,8 +349,8 @@ def run_cli(agent_cls):
             else:
                 print(reply, file=sys.stderr)
             return
-        if getattr(agent, "_turn_interrupted", False):
-            reply = t("turn_interrupted", agent._ui_lang())
+        if agent.session.turn_interrupted:
+            reply = t("turn_interrupted", agent.cli._ui_lang())
             if args.json:
                 print(json.dumps({"ok": False, "error": reply}, ensure_ascii=False))
             else:
@@ -452,7 +358,7 @@ def run_cli(agent_cls):
             return
         if args.json:
             print(json.dumps({"ok": True, "reply": reply}, ensure_ascii=False))
-        elif not getattr(agent, "_last_streamed", False):
+        elif not agent.session.last_streamed:
             print("Agent>", reply)
     else:
-        agent.repl()
+        agent.cli.repl()

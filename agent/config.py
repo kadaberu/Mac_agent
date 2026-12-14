@@ -4,12 +4,7 @@ import os
 import re
 
 def _env(suffix, default):
-    """Prefer MAC_AGENT_* env vars while staying backward-compatible with QWEN_AGENT_*."""
-    for prefix in ("MAC_AGENT_", "QWEN_AGENT_"):
-        val = os.environ.get(prefix + suffix)
-        if val is not None and val != "":
-            return val
-    return default
+    return os.environ.get("MAC_AGENT_" + suffix) or default
 
 
 DEFAULT_MODEL = _env("MODEL", "qwen2.5:7b-instruct-q4_K_M")
@@ -21,7 +16,6 @@ DEFAULT_API_KEY = _env("API_KEY", "")
 OLLAMA_URL = _env("OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_KEEP_ALIVE = _env("KEEP_ALIVE", "15m")
 MAC_AGENT_PROXY = _env("PROXY", "")
-QWEN_AGENT_PROXY = MAC_AGENT_PROXY
 AUDIT_LOG = _env("AUDIT", os.path.expanduser("~/.local-file-agent/audit.log"))
 MEMORY_FILE = _env("MEMORY", os.path.expanduser("~/.local-file-agent/memory.md"))
 BOOKMARKS_FILE = _env("BOOKMARKS", os.path.expanduser("~/.local-file-agent/bookmarks.json"))

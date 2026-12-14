@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Optional, Tuple
+from typing import Any
 
 from .config import OLLAMA_KEEP_ALIVE, OLLAMA_URL
 from .schemas import TOOLS
@@ -65,41 +65,19 @@ class LLMClient:
         self,
         config: RuntimeConfig,
         http: Any,
-        compatibility_owner: Optional[Any] = None,
     ) -> None:
         self.config = config
         self.http = http
-        self._compatibility_owner = compatibility_owner
-
-    def __getattr__(self, name: str) -> Any:
-        if hasattr(self.config, name):
-            return getattr(self.config, name)
-        raise AttributeError(name)
-
-    def _compatibility_override(
-        self, name: str, *args: Any, **kwargs: Any
-    ) -> Tuple[bool, Any]:
-        owner = self._compatibility_owner
-        override = getattr(owner, "__dict__", {}).get(name) if owner is not None else None
-        if override is not None:
-            return True, override(*args, **kwargs)
-        return False, None
-
-    def _call_compatibility_override(
-        self, name: str, fallback: Callable[..., Any], *args: Any, **kwargs: Any
-    ) -> Any:
-        has_override, result = self._compatibility_override(name, *args, **kwargs)
-        return result if has_override else fallback(*args, **kwargs)
 
     def _current_backend(self):
-        return (getattr(self, "backend", None) or "ollama").strip().lower()
+        return (self.config.backend or "ollama").strip().lower()
 
     def _current_base_url(self):
-        url = (getattr(self, "base_url", None) or OLLAMA_URL).strip().rstrip("/")
+        url = (self.config.base_url or OLLAMA_URL).strip().rstrip("/")
         return url or OLLAMA_URL
 
     def _current_api_key(self):
-        return (getattr(self, "api_key", None) or "").strip()
+        return (self.config.api_key or "").strip()
 
     def _urlopen_api(self, req, timeout=180):
         """Open API HTTP request with smart proxy routing and macOS system root certificates."""
@@ -109,9 +87,7 @@ class LLMClient:
         if is_direct:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), https_handler)
             return opener.open(req, timeout=timeout)
-        proxy = self.http._call_compatibility_override(
-            "_http_proxy", self.http._http_proxy
-        )
+        proxy = self.http._http_proxy()
         if proxy:
             opener = urllib.request.build_opener(
                 urllib.request.ProxyHandler({"http": proxy, "https": proxy}),
@@ -120,11 +96,6 @@ class LLMClient:
             return opener.open(req, timeout=timeout)
         opener = urllib.request.build_opener(https_handler)
         return opener.open(req, timeout=timeout)
-
-    def _open_api(self, req, timeout=180):
-        return self._call_compatibility_override(
-            "_urlopen_api", self._urlopen_api, req, timeout=timeout
-        )
 
     @staticmethod
     def _parse_http_error(exc, label):
@@ -159,7 +130,7 @@ class LLMClient:
         use_stream = stream_cb is not None
         base_url = self._current_base_url()
         payload = {
-            "model": self.model,
+            "model": self.config.model,
             "messages": messages,
             "stream": use_stream,
             "keep_alive": OLLAMA_KEEP_ALIVE,
@@ -173,7 +144,7 @@ class LLMClient:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with self._open_api(req, timeout=300) as resp:
+            with self._urlopen_api(req, timeout=300) as resp:
                 if not use_stream:
                     return json.loads(resp.read().decode("utf-8"))
                 content_parts = []
@@ -291,11 +262,11 @@ class LLMClient:
         api_key = self._current_api_key()
         host = (urllib.parse.urlparse(endpoint).hostname or "").lower()
         if not api_key and host not in _LOCAL_HOSTS:
-            return {"error": f"Missing API key for `{getattr(self, 'profile_name', 'openai')}`. Run `/profile add {getattr(self, 'profile_name', 'openai')}` or set MAC_AGENT_API_KEY."}
+            return {"error": f"Missing API key for `{self.config.profile_name}`. Run `/profile add {self.config.profile_name}` or set MAC_AGENT_API_KEY."}
 
         use_stream = stream_cb is not None
         payload = {
-            "model": self.model,
+            "model": self.config.model,
             "messages": self._to_openai_messages(messages),
             "temperature": 0.2,
             "stream": use_stream,
@@ -316,7 +287,7 @@ class LLMClient:
             headers=headers,
         )
         try:
-            with self._open_api(req, timeout=180) as resp:
+            with self._urlopen_api(req, timeout=180) as resp:
                 if not use_stream:
                     data = json.loads(resp.read().decode("utf-8"))
                     if "error" in data:
@@ -458,13 +429,13 @@ class LLMClient:
 
         api_key = self._current_api_key()
         if not api_key:
-            pname = getattr(self, "profile_name", "claude")
+            pname = self.config.profile_name
             return {"error": f"Missing Anthropic API key for `{pname}`. Run `/profile add {pname}` or set ANTHROPIC_API_KEY."}
 
         sys_text, anth_messages, anth_tools = self._to_anthropic_payload(messages, tools)
         use_stream = stream_cb is not None
         payload = {
-            "model": self.model,
+            "model": self.config.model,
             "max_tokens": 4096,
             "temperature": 0.2,
             "messages": anth_messages,
@@ -486,7 +457,7 @@ class LLMClient:
             headers=headers,
         )
         try:
-            with self._open_api(req, timeout=180) as resp:
+            with self._urlopen_api(req, timeout=180) as resp:
                 if not use_stream:
                     data = json.loads(resp.read().decode("utf-8"))
                     if data.get("type") == "error":
@@ -583,7 +554,7 @@ class LLMClient:
         if backend != "ollama":
             host = (urllib.parse.urlparse(base_url).hostname or "").lower()
             if host not in _LOCAL_HOSTS and not self._current_api_key():
-                pname = getattr(self, "profile_name", backend)
+                pname = self.config.profile_name
                 print(
                     f"Warning: No API key configured for `{pname}` ({backend}). "
                     f"Run `/profile add {pname}` inside the REPL or set MAC_AGENT_API_KEY.",
@@ -592,16 +563,16 @@ class LLMClient:
             return
 
         for attempt in range(2):
-            models = self._call_compatibility_override("_list_models", self._list_models)
+            models = self._list_models()
             if models is not None:
-                if self.model in models or any(m.startswith(self.model.split(":")[0]) for m in models):
+                if self.config.model in models or any(m.startswith(self.config.model.split(":")[0]) for m in models):
                     return
             if attempt == 0:
                 print("Ollama not running, starting it...", file=sys.stderr)
                 self._start_ollama()
         raise SystemExit(
-            f"Cannot connect to Ollama ({base_url}) or find model {self.model}. "
-            f"Install Ollama and run: ollama pull {self.model}"
+            f"Cannot connect to Ollama ({base_url}) or find model {self.config.model}. "
+            f"Install Ollama and run: ollama pull {self.config.model}"
         )
 
     def _list_models(self):
@@ -610,7 +581,7 @@ class LLMClient:
         if backend == "ollama":
             try:
                 req = urllib.request.Request(base_url + "/api/tags", method="GET")
-                with self._open_api(req, timeout=10) as resp:
+                with self._urlopen_api(req, timeout=10) as resp:
                     return [m["name"] for m in json.loads(resp.read().decode("utf-8")).get("models", [])]
             except Exception:
                 return None
@@ -622,7 +593,7 @@ class LLMClient:
                 if key:
                     headers["Authorization"] = f"Bearer {key}"
                 req = urllib.request.Request(endpoint, headers=headers, method="GET")
-                with self._open_api(req, timeout=10) as resp:
+                with self._urlopen_api(req, timeout=10) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     return [m["id"] for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
             except Exception:
@@ -643,7 +614,3 @@ class LLMClient:
             time.sleep(3)
         except Exception:
             pass
-
-
-OllamaMixin = LLMClient
-LLMClientMixin = LLMClient

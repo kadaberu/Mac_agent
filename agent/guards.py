@@ -32,26 +32,11 @@ class GuardRouter:
         self,
         session: "SessionState",
         registry: Any,
-        append_message: Optional[Callable[[dict], None]] = None,
         recover_guard_claim: Optional[Callable[[str, str, str, List[str]], bool]] = None,
     ) -> None:
         self.session = session
         self.registry = registry
-        self._append_message_callback = append_message
         self._recover_guard_claim_callback = recover_guard_claim
-
-    @property
-    def messages(self) -> List[dict]:
-        return self.session.messages
-
-    def _append_message(self, message: dict) -> None:
-        if self._append_message_callback is not None:
-            self._append_message_callback(message)
-            return
-        if self.session.current_turn_sensitive and message.get("role") == "assistant":
-            message = dict(message)
-            message["_sensitive_context"] = True
-        self.session.messages.append(message)
 
     _INCOMPLETE_RE = re.compile(
         r"(接下来|下一步|稍后|即将|待会).{0,30}(执行|删除|移动|复制|创建|写入|打开|搜索|扫描|读取|整理|处理|完成|调用|转换)"
@@ -99,7 +84,7 @@ class GuardRouter:
 
     def _is_chat_turn(self, user_text):
         """Pure-chat heuristic: no recent tool activity and no tool-intent keyword in the message."""
-        recent = self.messages[-6:]
+        recent = self.session.messages[-6:]
         has_tools = any(
             m.get("tool_calls") or m.get("role") == "tool"
             for m in recent
@@ -410,11 +395,7 @@ class GuardRouter:
                 tools = self._merge_tool_names(tools, CORE_TOOL_NAMES)
             if self._recover_guard_claim(label, user_text, content, evidence_tools):
                 return "retry", tools, guard_hits, None
-            self._append_message({"role": "assistant", "content": content})
-            self._append_message({"role": "system", "content": message})
+            self.session.append_message({"role": "assistant", "content": content})
+            self.session.append_message({"role": "system", "content": message})
             return "retry", tools, guard_hits, None
         return "pass", tools, guard_hits, None
-
-
-Guards = GuardRouter
-GuardMixin = GuardRouter

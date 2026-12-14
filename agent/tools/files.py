@@ -73,7 +73,7 @@ def _decode_text_preserving_encoding(raw_bytes):
 class FileToolsMixin:
     def _tool_scan(self, args):
         path = args.get("path") or "."
-        target = self._resolve(path, must_exist=True)
+        target = self.context.workspace._resolve(path, must_exist=True)
         if not os.path.isdir(target):
             return {"error": f"Not a directory: {path}"}
         dirs, files = [], []
@@ -95,7 +95,7 @@ class FileToolsMixin:
                         continue
                     if entry.is_dir(follow_symlinks=False):
                         if name not in SKIP_DIRS:
-                            dirs.append(self._display(entry.path))
+                            dirs.append(self.context.workspace._display(entry.path))
                             sub_dirs.append(entry.path)
                         continue
                     if not entry.is_file(follow_symlinks=False):
@@ -105,7 +105,7 @@ class FileToolsMixin:
                     continue
                 ext = os.path.splitext(name)[1].lstrip(".").lower()
                 files.append({
-                    "path": self._display(entry.path),
+                    "path": self.context.workspace._display(entry.path),
                     "size": size,
                     "readable": ext in TEXT_EXTS and size <= MAX_READ_BYTES,
                 })
@@ -115,7 +115,7 @@ class FileToolsMixin:
             for d in reversed(sub_dirs):
                 stack.append(d)
         result = {
-            "root": self._display(self.root),
+            "root": self.context.workspace._display(self.context.runtime.root),
             "dirs": dirs,
             "files": files,
             "truncated": truncated,
@@ -129,7 +129,7 @@ class FileToolsMixin:
 
     def _tool_read(self, args):
         path = args.get("path", "")
-        real = self._resolve(path, must_exist=True, exts=TEXT_EXTS | {""})
+        real = self.context.workspace._resolve(path, must_exist=True, exts=TEXT_EXTS | {""})
         if not os.path.isfile(real):
             return {"error": f"Not a file: {path}"}
         if os.path.islink(real):
@@ -150,23 +150,19 @@ class FileToolsMixin:
         size = os.path.getsize(real)
         if size > MAX_READ_BYTES:
             return {"error": f"File exceeds {MAX_READ_BYTES // 1024} KB limit: {path}"}
-        disp = self._display(real)
+        disp = self.context.workspace._display(real)
         is_sensitive = _is_sensitive_path(real)
         if is_sensitive:
-            backend_label = f"{getattr(self, 'profile_name', 'local')} / {getattr(self, 'model', '')}".strip(" /")
-            if not self._ask([f"Read sensitive credential/key file {disp} (contents will be sent to active model: {backend_label})"]):
+            backend_label = f"{self.context.runtime.profile_name} / {self.context.runtime.model}".strip(" /")
+            if not self.context.workspace._ask([f"Read sensitive credential/key file {disp} (contents will be sent to active model: {backend_label})"]):
                 res = {"error": "Cancelled reading sensitive file", "cancelled": True}
-                self._audit("read_file", {"path": disp, "sensitive": True}, res, False)
+                self.context.workspace._audit("read_file", {"path": disp, "sensitive": True}, res, False)
                 return res
-            self._audit("read_file", {"path": disp, "sensitive": True}, {"ok": True, "sensitive": True}, True)
-            mark_sensitive = getattr(self, "_mark_sensitive_read", None)
-            if mark_sensitive:
-                mark_sensitive()
-            else:
-                self._turn_read_sensitive = True
+            self.context.workspace._audit("read_file", {"path": disp, "sensitive": True}, {"ok": True, "sensitive": True}, True)
+            self.context.session.mark_sensitive_read()
         with open(real, "r", encoding="utf-8", errors="replace") as fh:
             content = fh.read(MAX_READ_CHARS + 1)
-        self._turn_read_local = True
+        self.context.session.turn_read_local = True
         truncated = len(content) > MAX_READ_CHARS
         result = {
             "path": disp,
@@ -186,19 +182,19 @@ class FileToolsMixin:
             return {"error": "content must be a string"}
         if len(content) > MAX_WRITE_CHARS:
             return {"error": f"Content exceeds {MAX_WRITE_CHARS} character limit"}
-        dst = self._resolve(path, write=True)
-        rel = self._display(dst)
+        dst = self.context.workspace._resolve(path, write=True)
+        rel = self.context.workspace._display(dst)
         existed = os.path.isfile(dst)
         prompt_desc = (
             f"Overwrite file {rel} ({len(content)} chars; previous version backed up for /undo)"
             if existed else f"Write new file {rel} ({len(content)} chars)"
         )
-        if not self._ask([prompt_desc]):
+        if not self.context.workspace._ask([prompt_desc]):
             res = {"error": "Cancelled by user", "cancelled": True}
-            self._audit("write_file", {"path": rel}, res, False)
+            self.context.workspace._audit("write_file", {"path": rel}, res, False)
             return res
-        backup_path = self._backup_file_for_undo(dst) if existed else None
-        os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+        backup_path = self.context.workspace._backup_file_for_undo(dst) if existed else None
+        os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
         with open(dst, "w", encoding="utf-8") as fh:
             fh.write(content)
         result = {"ok": True, "action": f"Wrote {rel}"}
@@ -207,31 +203,31 @@ class FileToolsMixin:
             if existed and backup_path
             else {"type": "write_file", "path": dst, "existed": False}
         )
-        self._audit("write_file", {"path": rel, "chars": len(content)}, result, True, undo=undo_meta)
+        self.context.workspace._audit("write_file", {"path": rel, "chars": len(content)}, result, True, undo=undo_meta)
         return result
 
     def _tool_move(self, args):
-        src = self._resolve(args.get("src", ""), must_exist=True, write=True)
-        dst = self._resolve(args.get("dst", ""), write=True)
+        src = self.context.workspace._resolve(args.get("src", ""), must_exist=True, write=True)
+        dst = self.context.workspace._resolve(args.get("dst", ""), write=True)
         if os.path.isdir(dst):
             dst = os.path.join(dst, os.path.basename(src))
         if os.path.realpath(src) == os.path.realpath(dst):
             return {"error": "Source and destination are identical"}
         if os.path.isdir(src) and os.path.realpath(dst).startswith(os.path.realpath(src) + os.sep):
             return {"error": "Cannot move a directory into its own subdirectory"}
-        rel_src = self._display(src)
-        rel_dst = self._display(dst)
-        if not self._ask([f"Move {rel_src} -> {rel_dst}"]):
+        rel_src = self.context.workspace._display(src)
+        rel_dst = self.context.workspace._display(dst)
+        if not self.context.workspace._ask([f"Move {rel_src} -> {rel_dst}"]):
             return {"error": "Cancelled by user", "cancelled": True}
-        os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+        os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
         shutil.move(src, dst)
         result = {"ok": True, "action": f"Moved {rel_src} -> {rel_dst}"}
-        self._audit("move_file", args, result, True, undo={"type": "move", "from": src, "to": dst})
+        self.context.workspace._audit("move_file", args, result, True, undo={"type": "move", "from": src, "to": dst})
         return result
 
     def _tool_copy(self, args):
-        src = self._resolve(args.get("src", ""), must_exist=True, write=False)
-        dst = self._resolve(args.get("dst", ""), write=True)
+        src = self.context.workspace._resolve(args.get("src", ""), must_exist=True, write=False)
+        dst = self.context.workspace._resolve(args.get("dst", ""), write=True)
         if os.path.isdir(dst):
             dst = os.path.join(dst, os.path.basename(src))
         if os.path.realpath(src) == os.path.realpath(dst):
@@ -239,30 +235,30 @@ class FileToolsMixin:
         if os.path.isdir(src) and os.path.realpath(dst).startswith(os.path.realpath(src) + os.sep):
             return {"error": "Cannot copy a directory into its own subdirectory"}
         if os.path.exists(dst):
-            return {"error": f"Destination already exists; aborted to avoid overwrite: {self._display(dst)}"}
-        rel_src = self._display(src)
-        rel_dst = self._display(dst)
-        if not self._ask([f"Copy {rel_src} -> {rel_dst}"]):
+            return {"error": f"Destination already exists; aborted to avoid overwrite: {self.context.workspace._display(dst)}"}
+        rel_src = self.context.workspace._display(src)
+        rel_dst = self.context.workspace._display(dst)
+        if not self.context.workspace._ask([f"Copy {rel_src} -> {rel_dst}"]):
             return {"error": "Cancelled by user", "cancelled": True}
-        os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+        os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
         if os.path.isdir(src):
             shutil.copytree(src, dst, dirs_exist_ok=False)
         else:
             shutil.copy2(src, dst)
         result = {"ok": True, "action": f"Copied {rel_src} -> {rel_dst}"}
-        self._audit("copy_file", args, result, True, undo={"type": "copy", "dst": dst})
+        self.context.workspace._audit("copy_file", args, result, True, undo={"type": "copy", "dst": dst})
         return result
 
     def _tool_delete(self, args):
-        real = self._resolve(args.get("path", ""), must_exist=True, write=True)
-        rel = self._display(real)
-        if real in self.allowed_roots:
+        real = self.context.workspace._resolve(args.get("path", ""), must_exist=True, write=True)
+        rel = self.context.workspace._display(real)
+        if real in self.context.runtime.allowed_roots:
             return {"error": f"Cannot delete root directory itself: {rel}"}
-        if not self._ask([f"Move {rel} to Trash (reversible via /undo)"]):
+        if not self.context.workspace._ask([f"Move {rel} to Trash (reversible via /undo)"]):
             return {"error": "Cancelled by user", "cancelled": True}
-        trash_path = self._move_to_trash(real)
+        trash_path = self.context.workspace._move_to_trash(real)
         result = {"ok": True, "action": f"Moved {rel} to Trash"}
-        self._audit("delete_file", args, result, True, undo={"type": "delete", "original": real, "trash": trash_path})
+        self.context.workspace._audit("delete_file", args, result, True, undo={"type": "delete", "original": real, "trash": trash_path})
         return result
 
     @staticmethod
@@ -443,7 +439,7 @@ class FileToolsMixin:
         query = (args.get("query") or "").strip()
         if not query:
             return {"error": "query cannot be empty"}
-        path = self._resolve(args.get("path") or ".", must_exist=True)
+        path = self.context.workspace._resolve(args.get("path") or ".", must_exist=True)
         try:
             max_results = max(1, int(args.get("limit") or args.get("max_results") or 30))
         except (TypeError, ValueError):
@@ -484,7 +480,7 @@ class FileToolsMixin:
                             break
             except OSError as exc:
                 return {"error": f"Failed to read file: {exc}"}
-            disp = self._display(path)
+            disp = self.context.workspace._display(path)
             result = {
                 "query": query,
                 "regex": use_regex,
@@ -521,11 +517,11 @@ class FileToolsMixin:
             return {"error": "Search timed out (directory may be too large)"}
 
         merged = list(dict.fromkeys(name_hits + content_hits))
-        matches = [self._display(f) for f in merged[:max_results]]
+        matches = [self.context.workspace._display(f) for f in merged[:max_results]]
         result = {
             "query": query,
             "regex": use_regex,
-            "path": self._display(path),
+            "path": self.context.workspace._display(path),
             "local_found": len(merged) > 0,
             "matches": matches,
             "total": len(merged),
@@ -533,7 +529,7 @@ class FileToolsMixin:
         }
         if show_lines and line_hits:
             result["lines"] = [
-                f"{self._display(fp)}:{lno}: {txt}"
+                f"{self.context.workspace._display(fp)}:{lno}: {txt}"
                 for fp, lno, txt in line_hits[: max_results * 2]
             ]
         if not merged and fallback_web and hasattr(self, "_tool_search_web"):
@@ -581,7 +577,7 @@ class FileToolsMixin:
         if raw_scope in ("all", "/", "全盘"):
             scope_dir = None
         elif raw_scope:
-            scope_dir = self._resolve(raw_scope, must_exist=True)
+            scope_dir = self.context.workspace._resolve(raw_scope, must_exist=True)
             if not os.path.isdir(scope_dir):
                 return {"error": f"Not a directory: {raw_scope}"}
         else:
@@ -655,7 +651,7 @@ class FileToolsMixin:
         hits.sort(key=lambda x: x[0], reverse=True)
         matches = [
             {
-                "path": self._display(p),
+                "path": self.context.workspace._display(p),
                 "size": sz,
                 "modified": _dt.datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M"),
             }
@@ -665,7 +661,7 @@ class FileToolsMixin:
             "ok": True,
             "engine": "spotlight",
             "query": query,
-            "scope": self._display(scope_dir) if scope_dir else "/",
+            "scope": self.context.workspace._display(scope_dir) if scope_dir else "/",
             "matches": matches,
             "total": len(hits),
             "truncated": len(hits) > max_results,
@@ -697,7 +693,7 @@ class FileToolsMixin:
         except re.error as exc:
             return {"error": f"Invalid regex syntax: {exc}"}
 
-        target = self._resolve(args.get("path") or ".", must_exist=True, write=True)
+        target = self.context.workspace._resolve(args.get("path") or ".", must_exist=True, write=True)
 
         if mode == "rename":
             if not os.path.isdir(target):
@@ -745,12 +741,12 @@ class FileToolsMixin:
                     "changed": len(planned),
                     "preview": preview[:50],
                 }
-            steps = [f"Batch regex rename {len(planned)} item(s) in {self._display(target)}:"] + [
+            steps = [f"Batch regex rename {len(planned)} item(s) in {self.context.workspace._display(target)}:"] + [
                 f"  {line}" for line in preview[:20]
             ]
             if len(preview) > 20:
                 steps.append(f"  ... ({len(preview) - 20} more)")
-            if not self._ask(steps):
+            if not self.context.workspace._ask(steps):
                 return {"error": "Cancelled by user", "cancelled": True}
 
             temp_moves = []
@@ -770,7 +766,7 @@ class FileToolsMixin:
                 "action": f"Batch renamed {len(planned)} item(s)",
             }
             undo_pairs = [[src_p, dst_p] for src_p, dst_p, _, _ in planned]
-            self._audit("regex_replace", args, result, True, undo={"type": "batch_rename", "pairs": undo_pairs})
+            self.context.workspace._audit("regex_replace", args, result, True, undo={"type": "batch_rename", "pairs": undo_pairs})
             return result
 
         # mode == "content"
@@ -813,7 +809,7 @@ class FileToolsMixin:
                     raw = fh.read()
                 text, enc = _decode_text_preserving_encoding(raw)
                 if text is None:
-                    skipped_encoding.append(self._display(fpath))
+                    skipped_encoding.append(self.context.workspace._display(fpath))
                     continue
             except OSError:
                 continue
@@ -823,11 +819,11 @@ class FileToolsMixin:
                 return {"error": f"Invalid replacement template: {exc}"}
             if count > 0 and new_text != text:
                 if len(new_text) > MAX_WRITE_CHARS:
-                    return {"error": f"Replaced content exceeds length limit: {self._display(fpath)}"}
+                    return {"error": f"Replaced content exceeds length limit: {self.context.workspace._display(fpath)}"}
                 try:
                     encoded_new = new_text.encode(enc)
                 except UnicodeEncodeError:
-                    return {"error": f"Replacement cannot be losslessly encoded in original {enc}: {self._display(fpath)}"}
+                    return {"error": f"Replacement cannot be losslessly encoded in original {enc}: {self.context.workspace._display(fpath)}"}
                 edits.append((fpath, encoded_new, enc, count))
                 total_subs += count
 
@@ -837,7 +833,7 @@ class FileToolsMixin:
                 out["skipped_unknown_encoding"] = skipped_encoding[:20]
             return out
 
-        summary = [f"{self._display(fp)} ({cnt} hit(s), {enc})" for fp, _, enc, cnt in edits]
+        summary = [f"{self.context.workspace._display(fp)} ({cnt} hit(s), {enc})" for fp, _, enc, cnt in edits]
         if dry_run:
             return {
                 "ok": True,
@@ -852,12 +848,12 @@ class FileToolsMixin:
         ] + [f"  {s}" for s in summary[:15]]
         if len(summary) > 15:
             steps.append(f"  ... ({len(summary) - 15} more file(s))")
-        if not self._ask(steps):
+        if not self.context.workspace._ask(steps):
             return {"error": "Cancelled by user", "cancelled": True}
 
         backups = []
         for fpath, encoded_new, _enc, _cnt in edits:
-            bpath = self._backup_file_for_undo(fpath)
+            bpath = self.context.workspace._backup_file_for_undo(fpath)
             if bpath:
                 backups.append({"path": fpath, "backup": bpath})
             with open(fpath, "wb") as fh:
@@ -873,7 +869,7 @@ class FileToolsMixin:
         }
         if skipped_encoding:
             result["skipped_unknown_encoding"] = skipped_encoding[:20]
-        self._audit(
+        self.context.workspace._audit(
             "regex_replace", args, result, True,
             undo={"type": "regex_content", "backups": backups} if backups else None,
         )
@@ -883,19 +879,19 @@ class FileToolsMixin:
         files = args.get("files") or args.get("sources") or []
         if not isinstance(files, list) or not files:
             return {"error": "files must be a non-empty list of paths"}
-        output = self._resolve(args.get("output") or args.get("dst") or "", write=True)
+        output = self.context.workspace._resolve(args.get("output") or args.get("dst") or "", write=True)
         if not output.lower().endswith(".zip"):
             return {"error": "Only .zip archives are supported"}
         srcs = []
         for f in files:
-            real = self._resolve(f, must_exist=True)
+            real = self.context.workspace._resolve(f, must_exist=True)
             if os.path.exists(real):
                 srcs.append(real)
         if not srcs:
             return {"error": "No valid source files found to archive"}
-        if not self._ask([f"Create zip archive from {len(srcs)} item(s) -> {self._display(output)}"]):
+        if not self.context.workspace._ask([f"Create zip archive from {len(srcs)} item(s) -> {self.context.workspace._display(output)}"]):
             return {"error": "Cancelled by user", "cancelled": True}
-        os.makedirs(os.path.dirname(output) or self.root, exist_ok=True)
+        os.makedirs(os.path.dirname(output) or self.context.runtime.root, exist_ok=True)
         out_real = os.path.realpath(output)
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as zf:
             for src in srcs:
@@ -912,16 +908,16 @@ class FileToolsMixin:
                             zf.write(full, os.path.join(base, os.path.relpath(full, src)))
                 elif not os.path.islink(src) and os.path.realpath(src) != out_real:
                     zf.write(src, base)
-        result = {"ok": True, "action": f"Created archive -> {self._display(output)}"}
-        self._audit("create_archive", args, result, True)
+        result = {"ok": True, "action": f"Created archive -> {self.context.workspace._display(output)}"}
+        self.context.workspace._audit("create_archive", args, result, True)
         return result
 
     def _tool_extract_archive(self, args):
-        archive = self._resolve(args.get("archive") or args.get("src") or "", must_exist=True)
+        archive = self.context.workspace._resolve(args.get("archive") or args.get("src") or "", must_exist=True)
         if not archive.lower().endswith(".zip"):
             return {"error": "Only .zip archives are supported"}
-        dest = self._resolve(args.get("dest") or args.get("dst") or "", write=True)
-        if not self._ask([f"Extract {self._display(archive)} -> {self._display(dest)}"]):
+        dest = self.context.workspace._resolve(args.get("dest") or args.get("dst") or "", write=True)
+        if not self.context.workspace._ask([f"Extract {self.context.workspace._display(archive)} -> {self.context.workspace._display(dest)}"]):
             return {"error": "Cancelled by user", "cancelled": True}
         os.makedirs(dest, exist_ok=True)
         try:
@@ -933,23 +929,23 @@ class FileToolsMixin:
                 zf.extractall(dest)
         except zipfile.BadZipFile:
             return {"error": "Not a valid zip archive"}
-        result = {"ok": True, "action": f"Extracted archive to {self._display(dest)}"}
-        self._audit("extract_archive", args, result, True)
+        result = {"ok": True, "action": f"Extracted archive to {self.context.workspace._display(dest)}"}
+        self.context.workspace._audit("extract_archive", args, result, True)
         return result
 
     def _tool_backup(self, args):
-        src = self._resolve(args.get("src", ""), must_exist=True)
+        src = self.context.workspace._resolve(args.get("src", ""), must_exist=True)
         if not os.path.isdir(src):
             return {"error": "backup_folder only supports directories"}
-        dst_dir = self._resolve(args.get("dst_dir") or args.get("dst") or "", write=True)
+        dst_dir = self.context.workspace._resolve(args.get("dst_dir") or args.get("dst") or "", write=True)
         stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         name = os.path.basename(src.rstrip(os.sep)) or "backup"
         dest = os.path.join(dst_dir, f"{name}-{stamp}")
-        if not self._ask([f"Back up {self._display(src)} -> {self._display(dest)}"]):
+        if not self.context.workspace._ask([f"Back up {self.context.workspace._display(src)} -> {self.context.workspace._display(dest)}"]):
             return {"error": "Cancelled by user", "cancelled": True}
         self._copy_tree(src, dest)
-        result = {"ok": True, "action": f"Backed up to {self._display(dest)}"}
-        self._audit("backup_folder", args, result, True)
+        result = {"ok": True, "action": f"Backed up to {self.context.workspace._display(dest)}"}
+        self.context.workspace._audit("backup_folder", args, result, True)
         return result
 
     @classmethod

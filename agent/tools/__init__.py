@@ -1,45 +1,11 @@
-"""Explicit tool context and registry with compatibility imports."""
+"""Tool registry and shared dependencies."""
 
-from .http_client import HttpClientMixin
+from .context import ToolContext
 from .registry import (
     PARALLEL_TOOLS,
     TOOL_HANDLER_METHODS,
-    AppleProductivityMixin,
-    BrowserToolsMixin,
-    DocumentToolsMixin,
-    FileToolsMixin,
-    MacControlMixin,
-    SystemToolsMixin,
-    ToolContext,
-    ToolDispatcherMixin,
     ToolHandlers,
     ToolRegistry,
-    VideoToolsMixin,
-    WebSearchMixin,
-    WebToolsMixin,
     _ALWAYS_PARALLEL_TOOLS,
     _CONDITIONAL_PARALLEL_RULES,
-    _LEGACY_TOOL_ALIASES,
 )
-
-__all__ = [
-    "PARALLEL_TOOLS",
-    "TOOL_HANDLER_METHODS",
-    "_ALWAYS_PARALLEL_TOOLS",
-    "_CONDITIONAL_PARALLEL_RULES",
-    "_LEGACY_TOOL_ALIASES",
-    "ToolContext",
-    "ToolHandlers",
-    "ToolRegistry",
-    "ToolDispatcherMixin",
-    "FileToolsMixin",
-    "DocumentToolsMixin",
-    "SystemToolsMixin",
-    "BrowserToolsMixin",
-    "HttpClientMixin",
-    "WebSearchMixin",
-    "VideoToolsMixin",
-    "WebToolsMixin",
-    "AppleProductivityMixin",
-    "MacControlMixin",
-]

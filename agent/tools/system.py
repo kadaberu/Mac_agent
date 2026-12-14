@@ -250,7 +250,7 @@ class SystemToolsMixin:
             except Exception as exc:
                 return {"error": f"Failed to write clipboard: {exc}"}
             result = {"ok": True, "action": "Copied text to clipboard"}
-            self._audit("clipboard", args, result, True)
+            self.context.workspace._audit("clipboard", args, result, True)
             return result
         return {"error": f"Unsupported clipboard action: {action} (expected read / write)"}
 
@@ -266,9 +266,9 @@ class SystemToolsMixin:
                 fh.write(f"- {_dt.datetime.now().strftime('%Y-%m-%d %H:%M')}: {text}\n")
         except Exception as exc:
             return {"error": f"Failed to save memory: {exc}"}
-        self.memory = self._load_memory()
+        self.context.runtime.memory = self._load_memory()
         result = {"ok": True, "action": "Saved to long-term memory"}
-        self._audit("remember", args, result, True)
+        self.context.workspace._audit("remember", args, result, True)
         return result
 
     # ---- Unified Application Lifecycle Control ----
@@ -324,12 +324,12 @@ class SystemToolsMixin:
             raw_paths.append(extra_paths)
         elif isinstance(extra_paths, list):
             raw_paths.extend(extra_paths)
-        resolved_files = [self._resolve(p, must_exist=True) for p in raw_paths if isinstance(p, str) and p.strip()]
-        disp_files = [self._display(p) for p in resolved_files]
+        resolved_files = [self.context.workspace._resolve(p, must_exist=True) for p in raw_paths if isinstance(p, str) and p.strip()]
+        disp_files = [self.context.workspace._display(p) for p in resolved_files]
 
         target = None
         if name.lower().endswith(".app") or "/" in name:
-            target = self._resolve(name, must_exist=True) if "/" in name else None
+            target = self.context.workspace._resolve(name, must_exist=True) if "/" in name else None
             if target is None:
                 target = name
             if not os.path.isdir(target):
@@ -348,7 +348,7 @@ class SystemToolsMixin:
                         }
                     else:
                         result = {"ok": True, "action": f"Opened {name}"}
-                    self._audit("app_control", args, result, True)
+                    self.context.workspace._audit("app_control", args, result, True)
                     return result
             candidates = [target] if target else self._find_app(name)
             if not candidates:
@@ -370,7 +370,7 @@ class SystemToolsMixin:
                         }
                     else:
                         result = {"ok": True, "action": f"Opened {app_label}"}
-                    self._audit("app_control", args, result, True)
+                    self.context.workspace._audit("app_control", args, result, True)
                     return result
                 last_err = (proc.stderr or "").strip()[:200]
             return {"error": f"Failed to open {os.path.basename(candidates[0])}: {last_err}"}
@@ -405,7 +405,7 @@ class SystemToolsMixin:
             )
             if quit_proc.returncode == 0 and "closed" in (quit_proc.stdout or ""):
                 result = {"ok": True, "action": f"Closed {name}"}
-                self._audit("app_control", args, result, True)
+                self.context.workspace._audit("app_control", args, result, True)
                 return result
         except Exception:
             pass
@@ -415,7 +415,7 @@ class SystemToolsMixin:
             return {"error": f"Failed to close application: {exc}"}
         if proc.returncode == 0:
             result = {"ok": True, "action": f"Closed {name}"}
-            self._audit("app_control", args, result, True)
+            self.context.workspace._audit("app_control", args, result, True)
             return result
         if quit_proc is not None and "app_not_running" in (quit_proc.stderr or ""):
             return {"error": f"{name} is not running"}
@@ -446,7 +446,7 @@ class SystemToolsMixin:
                 return {"error": err}
             verb = {"activate": "Activated", "hide": "Hidden", "show": "Shown"}[norm_action]
             data["action"] = f"{verb}: {data.get('name') or name}"
-            self._audit("app_control", args, data, True)
+            self.context.workspace._audit("app_control", args, data, True)
             return data
         return {"error": f"Unsupported app action: {action} (expected open / close / list / frontmost / activate / hide / show)"}
 
@@ -473,5 +473,5 @@ class SystemToolsMixin:
             return {"error": err}
         if layout != "info":
             data["action"] = f"Arranged {data.get('app') or app_name or 'frontmost window'} to {layout}"
-            self._audit("window_layout", args, data, True)
+            self.context.workspace._audit("window_layout", args, data, True)
         return data

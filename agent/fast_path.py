@@ -2,13 +2,27 @@
 
 import os
 import re
-from typing import Any, Optional
+from typing import Any
 
 from .config import APP_ALIASES, COMMON_SITES, USER_FOLDER_NAMES
 from .i18n import detect_lang, t
 
 
-class FastPathMixin:
+class FastPath:
+    """Explicit fast-path coordinator backed by shared runtime services."""
+
+    def __init__(
+        self,
+        session: Any,
+        runtime: Any,
+        http: Any,
+        tools: Any,
+    ) -> None:
+        self.session = session
+        self.runtime = runtime
+        self.http = http
+        self.tools = tools
+
     # 单步确定性指令快车道正则（中/英/日三语均不走大模型，~20ms 直达，绝不误拦截复合句）
     _FAST_OPEN_RE = re.compile(
         r"^(?:(?:请|帮我)?(?:打开|访问|进入)\s*([^\s，。！？,]+)\s*[。！!]?"
@@ -110,8 +124,8 @@ class FastPathMixin:
         text = user_text.strip()
         if not text:
             return None
-        lang = detect_lang(text, self.lang_pref)
-        self.active_lang = lang
+        lang = detect_lang(text, self.session.lang_pref)
+        self.session.active_lang = lang
 
         # 0) 纯完整网址 / 域名直达
         stripped_url = text.rstrip(")>].,;:'\"!?。！；】》」』")
@@ -119,11 +133,11 @@ class FastPathMixin:
             len(stripped_url) <= 2048
             and " " not in stripped_url
             and self._FAST_BARE_URL_RE.match(stripped_url)
-            and not os.path.exists(os.path.join(self.root, stripped_url))
+            and not os.path.exists(os.path.join(self.runtime.root, stripped_url))
         ):
-            norm_url = self._normalize_url(stripped_url)
+            norm_url = self.http._normalize_url(stripped_url)
             if norm_url:
-                res = self.execute_tool("open_url", {"url": norm_url})
+                res = self.tools.execute_tool("open_url", {"url": norm_url})
                 if res.get("ok"):
                     return t("fast_opened", lang, target=norm_url)
                 return res.get("error")
@@ -133,9 +147,9 @@ class FastPathMixin:
             emb = self._FAST_EMBEDDED_URL_RE.search(text)
             if emb and re.search(r"打开|访问|进入|直达|跳转|開いて|開く|\b(?:open|visit|go\s+to|launch)\b", text, re.I):
                 raw_u = emb.group(1).rstrip(")>].,;:'\"!?。！；】》」』")
-                norm_url = self._normalize_url(raw_u)
+                norm_url = self.http._normalize_url(raw_u)
                 if norm_url:
-                    res = self.execute_tool("open_url", {"url": norm_url})
+                    res = self.tools.execute_tool("open_url", {"url": norm_url})
                     if res.get("ok"):
                         return t("fast_opened", lang, target=norm_url)
                     return res.get("error")
@@ -170,7 +184,7 @@ class FastPathMixin:
                 or target in USER_FOLDER_NAMES
                 or target.lower() in {"desktop", "downloads", "documents", "pictures", "movies"}
                 or bool(re.search(r"(?:ファイル|フォルダ|ディレクトリ|タブ|動画|ブックマーク)$", target))
-                or os.path.exists(os.path.join(self.root, target))
+                or os.path.exists(os.path.join(self.runtime.root, target))
                 or bool(re.search(
                     r"\.(?:txt|md|py|sh|js|ts|pdf|docx|doc|rtf|ppt|pptx|xlsx|html|zip|png|jpg|jpeg|heic|mp4|csv|json|c|cpp)$",
                     target,
@@ -179,26 +193,26 @@ class FastPathMixin:
             )
             if not looks_local_or_complex:
                 if not target.lower().endswith(".app"):
-                    clean_target = self._strip_site_suffix(target)
-                    norm_url = self._normalize_url(target) or self._normalize_url(clean_target)
+                    clean_target = self.tools.handlers._strip_site_suffix(target)
+                    norm_url = self.http._normalize_url(target) or self.http._normalize_url(clean_target)
                     if norm_url and (
                         target.lower() in COMMON_SITES
                         or clean_target.lower() in COMMON_SITES
                         or target.startswith(("http://", "https://"))
                         or "." in target
                     ):
-                        res = self.execute_tool("open_url", {"url": norm_url})
+                        res = self.tools.execute_tool("open_url", {"url": norm_url})
                         if res.get("ok"):
                             return t("fast_opened", lang, target=norm_url)
                         return res.get("error")
-                if not explicit_web and (alias_key in APP_ALIASES or self._find_app(target)):
-                    res = self.execute_tool("app_control", {"action": "open", "name": target})
+                if not explicit_web and (alias_key in APP_ALIASES or self.tools.handlers._find_app(target)):
+                    res = self.tools.execute_tool("app_control", {"action": "open", "name": target})
                     if res.get("ok"):
-                        app_label = self._resolve_app_alias(target)
+                        app_label = self.tools.handlers._resolve_app_alias(target)
                         return t("fast_opened", lang, target=app_label)
                     return res.get("error")
                 if not target.lower().endswith(".app") and len(target) >= 2:
-                    res = self.execute_tool("open_url", {"url": target})
+                    res = self.tools.execute_tool("open_url", {"url": target})
                     if res.get("ok"):
                         url = res.get("url", target)
                         msg = t("fast_opened", lang, target=url)
@@ -217,15 +231,15 @@ class FastPathMixin:
             if target.endswith("アプリ"):
                 target = target[:-3].strip()
             alias_key = target.lower().replace(" ", "")
-            if alias_key in APP_ALIASES or self._find_app(target):
-                res = self.execute_tool("app_control", {"action": "close", "name": target})
+            if alias_key in APP_ALIASES or self.tools.handlers._find_app(target):
+                res = self.tools.execute_tool("app_control", {"action": "close", "name": target})
                 if res.get("ok"):
-                    app_label = self._resolve_app_alias(target)
+                    app_label = self.tools.handlers._resolve_app_alias(target)
                     return t("fast_closed", lang, target=app_label)
                 return res.get("error")
 
         if self._FAST_BOOKMARKS_RE.match(text):
-            res = self.execute_tool("bookmarks", {"action": "list"})
+            res = self.tools.execute_tool("bookmarks", {"action": "list"})
             bms = res.get("bookmarks") or []
             if not bms:
                 return t("fast_no_bookmarks", lang)
@@ -234,7 +248,7 @@ class FastPathMixin:
             return t("fast_bookmarks_hdr", lang, n=len(bms)) + "\n".join(lines)
 
         if self._FAST_CLIPBOARD_RE.match(text):
-            res = self.execute_tool("clipboard", {"action": "read"})
+            res = self.tools.execute_tool("clipboard", {"action": "read"})
             if "error" in res:
                 return res["error"]
             if res["content"]:
@@ -242,14 +256,14 @@ class FastPathMixin:
             return t("fast_clipboard_empty", lang)
 
         if self._FAST_CURRENT_TAB_RE.match(text):
-            res = self.execute_tool("browser_tabs", {"action": "current"})
+            res = self.tools.execute_tool("browser_tabs", {"action": "current"})
             if "error" in res:
                 return res["error"]
             title = res.get("title") or t("fast_untitled", lang)
             return t("fast_current_tab", lang, title=title, url=res["url"])
 
         if self._FAST_LIST_TABS_RE.match(text):
-            res = self.execute_tool("browser_tabs", {"action": "list"})
+            res = self.tools.execute_tool("browser_tabs", {"action": "list"})
             if "error" in res:
                 return res["error"]
             tabs = res.get("tabs") or []
@@ -263,13 +277,13 @@ class FastPathMixin:
             return t("fast_tabs_hdr", lang, n=len(tabs)) + "\n".join(lines)
 
         if self._FAST_BOOKMARK_CUR_RE.match(text):
-            res = self.execute_tool("bookmarks", {"action": "add", "url": "current"})
+            res = self.tools.execute_tool("bookmarks", {"action": "add", "url": "current"})
             if "error" in res:
                 return res["error"]
             return t("fast_bookmarked", lang, name=res.get("name", ""), url=res.get("url", ""))
 
         if self._FAST_FINDER_SEL_RE.match(text):
-            res = self.execute_tool("finder", {"action": "selection"})
+            res = self.tools.execute_tool("finder", {"action": "selection"})
             if "error" in res:
                 return res["error"]
             items = res.get("selected") or []
@@ -285,7 +299,7 @@ class FastPathMixin:
             return t("fast_finder_hdr", lang, n=len(items)) + "\n".join(lines)
 
         if self._FAST_SHORTCUTS_LIST_RE.match(text):
-            res = self.execute_tool("apple_shortcuts", {"action": "list"})
+            res = self.tools.execute_tool("apple_shortcuts", {"action": "list"})
             if "error" in res:
                 return res["error"]
             scs = res.get("shortcuts") or []
@@ -295,7 +309,7 @@ class FastPathMixin:
             return t("fast_shortcuts_hdr", lang, n=len(scs)) + "\n".join(lines)
 
         if self._FAST_RUNNING_APPS_RE.match(text):
-            res = self.execute_tool("app_control", {"action": "list"})
+            res = self.tools.execute_tool("app_control", {"action": "list"})
             if "error" in res:
                 return res["error"]
             apps = res.get("apps") or []
@@ -311,13 +325,13 @@ class FastPathMixin:
                 dm_mode = "light"
             else:
                 dm_mode = "toggle"
-            res = self.execute_tool("mac_system_control", {"action": "dark_mode", "mode": dm_mode})
+            res = self.tools.execute_tool("mac_system_control", {"action": "dark_mode", "mode": dm_mode})
             if "error" in res:
                 return res["error"]
             return t("fast_dark_mode_on" if res.get("dark_mode") else "fast_dark_mode_off", lang)
 
         if self._FAST_VOLUME_GET_RE.match(text):
-            res = self.execute_tool("mac_system_control", {"action": "get_volume"})
+            res = self.tools.execute_tool("mac_system_control", {"action": "get_volume"})
             if "error" in res:
                 return res["error"]
             vol = res.get("volume", 0)
@@ -325,53 +339,3 @@ class FastPathMixin:
             return t(key, lang, vol=vol)
 
         return None
-
-
-class FastPath(FastPathMixin):
-    """Explicit fast-path coordinator backed by shared runtime services."""
-
-    def __init__(
-        self,
-        session: Any,
-        runtime: Any,
-        http: Any,
-        tools: Any,
-        compatibility_owner: Optional[Any] = None,
-    ) -> None:
-        self.session = session
-        self.runtime = runtime
-        self.http = http
-        self.tools = tools
-        self.compatibility_owner = compatibility_owner
-
-    def __getattr__(self, name: str) -> Any:
-        owner = self.__dict__.get("compatibility_owner")
-        if owner is not None:
-            override = getattr(owner, "__dict__", {}).get(name)
-            if override is not None:
-                return override
-        if name == "lang_pref":
-            return self.session.lang_pref
-        if name == "active_lang":
-            return self.session.active_lang
-        if name == "root":
-            return self.runtime.root
-        if name == "execute_tool":
-            return self.tools.execute_tool
-        if name == "_normalize_url":
-            return self.http._normalize_url
-        handlers = getattr(self.tools, "handlers", None)
-        if handlers is not None and name in {
-            "_strip_site_suffix", "_find_app", "_resolve_app_alias",
-        }:
-            return getattr(handlers, name)
-        raise AttributeError(name)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name == "active_lang" and "session" in self.__dict__:
-            self.session.active_lang = value
-            return
-        object.__setattr__(self, name, value)
-
-
-__all__ = ["FastPath", "FastPathMixin"]

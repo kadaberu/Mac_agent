@@ -45,30 +45,6 @@ _PACK_ALIASES = {
 }
 
 
-class WebToolsMixin(WebSearchMixin, VideoToolsMixin):
-    """Backward-compatible combined web handler mixin."""
-
-
-_LEGACY_TOOL_ALIASES = {
-    "read_pdf": ("read_document", {}),
-    "read_word": ("read_document", {}),
-    "read_rtf": ("read_document", {}),
-    "read_slides": ("read_document", {}),
-    "read_excel": ("read_document", {}),
-    "read_clipboard": ("clipboard", {"action": "read"}),
-    "write_clipboard": ("clipboard", {"action": "write"}),
-    "open_app": ("app_control", {"action": "open"}),
-    "close_app": ("app_control", {"action": "close"}),
-    "manage_apps": ("app_control", {}),
-    "open_tab": ("open_url", {}),
-    "add_bookmark": ("bookmarks", {"action": "add"}),
-    "list_bookmarks": ("bookmarks", {"action": "list"}),
-    "open_bookmark": ("bookmarks", {"action": "open"}),
-    "delete_bookmark": ("bookmarks", {"action": "delete"}),
-    "finder_selection": ("finder", {"action": "selection"}),
-    "reveal_in_finder": ("finder", {"action": "reveal"}),
-    "search_creator": ("lookup_creator", {"open_search_page": True}),
-}
 
 _ALWAYS_PARALLEL_TOOLS = frozenset({
     "scan_folder", "read_document", "ocr_image",
@@ -139,95 +115,15 @@ class ToolHandlers(
     DocumentToolsMixin,
     SystemToolsMixin,
     BrowserToolsMixin,
-    WebToolsMixin,
+    WebSearchMixin,
+    VideoToolsMixin,
     AppleProductivityMixin,
     MacControlMixin,
 ):
     """Own existing domain handlers while resolving shared services from ToolContext."""
 
     def __init__(self, context: ToolContext) -> None:
-        object.__setattr__(self, "context", context)
-
-    def __getattribute__(self, name: str) -> Any:
-        # Preserve legacy Agent monkeypatch seams while callers migrate to ToolContext.
-        if name not in ("context", "__dict__", "__class__") and not name.startswith("__"):
-            try:
-                context = object.__getattribute__(self, "context")
-                owner = context.compatibility_owner
-                override = getattr(owner, "__dict__", {}).get(name) if owner is not None else None
-                if override is not None:
-                    return override
-            except AttributeError:
-                pass
-        return object.__getattribute__(self, name)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.context, name)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        context = self.__dict__.get("context")
-        if context is not None and context.set_shared_state(name, value):
-            return
-        object.__setattr__(self, name, value)
-
-
-class ToolRegistry:
-    """Register and safely schedule tools against an independent shared context."""
-
-    PARALLEL_TOOLS = PARALLEL_TOOLS
-    HANDLER_METHODS = TOOL_HANDLER_METHODS
-
-    def __init__(self, context: ToolContext) -> None:
         self.context = context
-        self.handlers = ToolHandlers(context)
-        context.registry = self
-
-    def __getattribute__(self, name: str) -> Any:
-        # Preserve legacy Agent monkeypatch seams while callers migrate to ToolRegistry.
-        if name not in ("context", "handlers", "__dict__", "__class__") and not name.startswith("__"):
-            try:
-                context = object.__getattribute__(self, "context")
-                owner = context.compatibility_owner
-                override = getattr(owner, "__dict__", {}).get(name) if owner is not None else None
-                if override is not None:
-                    return override
-            except AttributeError:
-                pass
-        return object.__getattribute__(self, name)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.handlers, name)
-
-    @classmethod
-    def registered_tool_names(cls) -> FrozenSet[str]:
-        return frozenset(cls.HANDLER_METHODS)
-
-    @staticmethod
-    def _canonical_tool_name(name: str) -> str:
-        alias = _LEGACY_TOOL_ALIASES.get(name)
-        return alias[0] if alias else name
-
-    @staticmethod
-    def _resolve_tool_call(name: str, args: Any) -> Tuple[str, Dict[str, Any]]:
-        clean_args = dict(args) if isinstance(args, dict) else {}
-        alias = _LEGACY_TOOL_ALIASES.get(name)
-        if alias:
-            canon, preset = alias
-            merged = dict(preset)
-            merged.update(clean_args)
-            return canon, merged
-        return name, clean_args
-
-    @staticmethod
-    def _merge_tool_names(tools: Optional[Sequence[Dict[str, Any]]], names: Sequence[str]) -> List[Dict[str, Any]]:
-        existing = [tool["function"]["name"] for tool in (tools or [])]
-        merged = list(existing)
-        seen = set(existing)
-        for name in names:
-            if name in _TOOL_BY_NAME and name not in seen:
-                merged.append(name)
-                seen.add(name)
-        return [_TOOL_BY_NAME[name] for name in merged]
 
     @staticmethod
     def _normalize_pack_name(raw: str) -> str:
@@ -235,11 +131,6 @@ class ToolRegistry:
         if key in TOOL_PACKS:
             return key
         return _PACK_ALIASES.get(key, "")
-
-    def _with_load_tools(self, tools: Optional[Sequence[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
-        if tools is None:
-            return None
-        return self._merge_tool_names(tools, ("load_tools",))
 
     def _tool_load_tools(self, args: Dict[str, Any]) -> Dict[str, Any]:
         raw = (args.get("pack") or "").strip()
@@ -271,14 +162,46 @@ class ToolRegistry:
             result["ignored"] = unknown
         return result
 
+
+class ToolRegistry:
+    """Register and safely schedule tools against an independent shared context."""
+
+    PARALLEL_TOOLS = PARALLEL_TOOLS
+    HANDLER_METHODS = TOOL_HANDLER_METHODS
+
+    def __init__(self, context: ToolContext) -> None:
+        self.context = context
+        self.handlers = ToolHandlers(context)
+        context.registry = self
+
+    @classmethod
+    def registered_tool_names(cls) -> FrozenSet[str]:
+        return frozenset(cls.HANDLER_METHODS)
+
+    @staticmethod
+    def _merge_tool_names(tools: Optional[Sequence[Dict[str, Any]]], names: Sequence[str]) -> List[Dict[str, Any]]:
+        existing = [tool["function"]["name"] for tool in (tools or [])]
+        merged = list(existing)
+        seen = set(existing)
+        for name in names:
+            if name in _TOOL_BY_NAME and name not in seen:
+                merged.append(name)
+                seen.add(name)
+        return [_TOOL_BY_NAME[name] for name in merged]
+
+    def _with_load_tools(self, tools: Optional[Sequence[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
+        if tools is None:
+            return None
+        return self._merge_tool_names(tools, ("load_tools",))
+
     def _is_parallel_safe(self, name: str, args: Dict[str, Any]) -> bool:
-        canon, merged = self._resolve_tool_call(name, args)
-        if canon in _ALWAYS_PARALLEL_TOOLS:
+        args = args if isinstance(args, dict) else {}
+        if name in _ALWAYS_PARALLEL_TOOLS:
             return True
-        if canon == "search_web" and self.context.session.turn_read_sensitive:
+        if name == "search_web" and self.context.session.turn_read_sensitive:
             return False
-        if canon == "read_file":
-            raw_path = (merged.get("path") or "").strip()
+        if name == "read_file":
+            raw_path = (args.get("path") or "").strip()
             if not raw_path:
                 return False
             try:
@@ -286,20 +209,19 @@ class ToolRegistry:
                 return not _is_sensitive_path(real_path)
             except Exception:
                 return False
-        if canon == "fetch_web":
+        if name == "fetch_web":
             session = self.context.session
             return not (session.turn_read_local or session.turn_read_sensitive)
-        rule = _CONDITIONAL_PARALLEL_RULES.get(canon)
-        return bool(rule(merged)) if rule else False
+        rule = _CONDITIONAL_PARALLEL_RULES.get(name)
+        return bool(rule(args)) if rule else False
 
     def execute_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
-        canon, merged = self._resolve_tool_call(name, args)
-        method_name = self.HANDLER_METHODS.get(canon)
+        method_name = self.HANDLER_METHODS.get(name)
         if method_name is None:
             return {"error": f"Unknown tool: {name}"}
         try:
             handler = getattr(self.handlers, method_name)
-            return handler(merged)
+            return handler(dict(args) if isinstance(args, dict) else {})
         except (ValueError, FileNotFoundError, PermissionError, OSError) as exc:
             return {"error": str(exc)}
         except Exception as exc:
@@ -328,12 +250,11 @@ class ToolRegistry:
         batch = []
         for index, (name, args) in enumerate(parsed):
             has_local_read = any(
-                self._canonical_tool_name(batch_name) == "read_file"
+                batch_name == "read_file"
                 for _, batch_name, _ in batch
             )
-            canon = self._canonical_tool_name(name)
             can_run_parallel = self._is_parallel_safe(name, args) and not (
-                canon == "fetch_web" and has_local_read
+                name == "fetch_web" and has_local_read
             )
             if can_run_parallel:
                 batch.append((index, name, args))
@@ -344,26 +265,25 @@ class ToolRegistry:
         return results
 
     def _prepare_tool_args(self, name: str, args: Dict[str, Any], user_text: str) -> Dict[str, Any]:
-        canon = self._canonical_tool_name(name)
-        if canon == "search_text" and "open_first" not in args:
+        if name == "search_text" and "open_first" not in args:
             if re.search(r"打开|跳转|访问|開いて|開く|open", user_text or "", re.I):
                 args = dict(args)
                 args["open_first"] = True
         return args
 
     @staticmethod
-    def _record_tool_evidence(canon: str, result: Any, evidence_tools: List[str]) -> None:
+    def _record_tool_evidence(name: str, result: Any, evidence_tools: List[str]) -> None:
         if not isinstance(result, dict):
             return
-        web_fallback = result.get("web_fallback") if canon == "search_text" else None
+        web_fallback = result.get("web_fallback") if name == "search_text" else None
         has_evidence = (
             result.get("ok")
-            or (canon == "fetch_web" and "content" in result)
-            or (canon == "search_web" and "results" in result)
+            or (name == "fetch_web" and "content" in result)
+            or (name == "search_web" and "results" in result)
             or (isinstance(web_fallback, dict) and web_fallback.get("ok"))
         )
-        if canon in EVIDENCE_TOOLS and has_evidence:
-            evidence_tools.append(canon)
+        if name in EVIDENCE_TOOLS and has_evidence:
+            evidence_tools.append(name)
         if isinstance(web_fallback, dict) and web_fallback.get("ok"):
             evidence_tools.append("search_web")
             if web_fallback.get("opened_in_browser"):
@@ -376,8 +296,8 @@ class ToolRegistry:
         tools: Optional[List[Dict[str, Any]]],
         evidence_tools: List[str],
     ) -> Tuple[Optional[List[Dict[str, Any]]], bool]:
-        for canon, _args, result in executions:
-            if canon == "load_tools" and result.get("ok") and result.get("loaded_tools"):
+        for name, _args, result in executions:
+            if name == "load_tools" and result.get("ok") and result.get("loaded_tools"):
                 tools = self._merge_tool_names(tools, result["loaded_tools"])
         return self.handlers._maybe_missing_file_web_fallback(
             user_text, executions, tools, evidence_tools
@@ -389,29 +309,3 @@ class ToolRegistry:
         if label == "claim_without_evidence":
             return self.handlers._recover_open_url_claim(user_text, content, evidence_tools)
         return False
-
-
-# Compatibility import for callers that previously imported the mixin dispatcher.
-ToolDispatcherMixin = ToolRegistry
-
-
-__all__ = [
-    "PARALLEL_TOOLS",
-    "TOOL_HANDLER_METHODS",
-    "_ALWAYS_PARALLEL_TOOLS",
-    "_CONDITIONAL_PARALLEL_RULES",
-    "_LEGACY_TOOL_ALIASES",
-    "ToolContext",
-    "ToolHandlers",
-    "ToolRegistry",
-    "ToolDispatcherMixin",
-    "FileToolsMixin",
-    "DocumentToolsMixin",
-    "SystemToolsMixin",
-    "BrowserToolsMixin",
-    "WebSearchMixin",
-    "VideoToolsMixin",
-    "WebToolsMixin",
-    "AppleProductivityMixin",
-    "MacControlMixin",
-]

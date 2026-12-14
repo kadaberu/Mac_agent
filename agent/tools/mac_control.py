@@ -198,7 +198,7 @@ class MacControlMixin:
 
     def _run_mac_jxa(self, label, script, payload, timeout=12):
         """Run a static JXA script and map Automation/Accessibility TCC errors cleanly."""
-        lang = getattr(self, "active_lang", "en")
+        lang = self.context.session.active_lang
         data, err = self._run_jxa(label, script, payload=payload, timeout=timeout)
         if err:
             tcc = classify_tcc_error(err, app_name=label, lang=lang)
@@ -261,7 +261,7 @@ class MacControlMixin:
             if err:
                 return {"error": err}
             data["action"] = f"Set system volume to {lvl}%"
-            self._audit("mac_system_control", args, data, True)
+            self.context.workspace._audit("mac_system_control", args, data, True)
             return data
 
         if action in ("mute", "unmute", "toggle_mute"):
@@ -269,7 +269,7 @@ class MacControlMixin:
             if err:
                 return {"error": err}
             data["action"] = "Muted system audio" if data.get("muted") else "Unmuted system audio"
-            self._audit("mac_system_control", args, data, True)
+            self.context.workspace._audit("mac_system_control", args, data, True)
             return data
 
         if action == "dark_mode":
@@ -289,7 +289,7 @@ class MacControlMixin:
                 return {"error": err}
             if mode != "status":
                 data["action"] = "Switched to Dark Mode" if data.get("dark_mode") else "Switched to Light Mode"
-                self._audit("mac_system_control", args, data, True)
+                self.context.workspace._audit("mac_system_control", args, data, True)
             return data
 
         if action == "notify":
@@ -306,14 +306,14 @@ class MacControlMixin:
             if err:
                 return {"error": err}
             data["action"] = f"Sent notification: {title}"
-            self._audit("mac_system_control", args, data, True)
+            self.context.workspace._audit("mac_system_control", args, data, True)
             return data
 
         if action == "sleep":
-            lang = getattr(self, "active_lang", "en")
-            if not self._ask([t("ask_sleep", lang)]):
+            lang = self.context.session.active_lang
+            if not self.context.workspace._ask([t("ask_sleep", lang)]):
                 res = {"error": "Cancelled by user", "cancelled": True}
-                self._audit("mac_system_control", args, res, False)
+                self.context.workspace._audit("mac_system_control", args, res, False)
                 return res
             exe = shutil.which("pmset") or "/usr/bin/pmset"
             try:
@@ -323,7 +323,7 @@ class MacControlMixin:
             if proc.returncode != 0:
                 return {"error": f"Failed to trigger sleep: {(proc.stderr or proc.stdout or '').strip()[:200]}"}
             res = {"ok": True, "action": "Sent system sleep command"}
-            self._audit("mac_system_control", args, res, True)
+            self.context.workspace._audit("mac_system_control", args, res, True)
             return res
 
         if action == "caffeinate_status":
@@ -341,7 +341,7 @@ class MacControlMixin:
             }
             if prev:
                 res["previous_pid"] = prev.get("pid")
-            self._audit("mac_system_control", args, res, True)
+            self.context.workspace._audit("mac_system_control", args, res, True)
             return res
 
         if action == "caffeinate":
@@ -350,10 +350,10 @@ class MacControlMixin:
                 mins = max(1, min(24 * 60, int(round(float(minutes)))))
             except (TypeError, ValueError):
                 return {"error": f"Invalid caffeinate duration: {minutes} (minutes, 1-1440)"}
-            lang = getattr(self, "active_lang", "en")
-            if not self._ask([t("ask_caffeinate", lang, mins=mins, secs=mins * 60)]):
+            lang = self.context.session.active_lang
+            if not self.context.workspace._ask([t("ask_caffeinate", lang, mins=mins, secs=mins * 60)]):
                 res = {"error": "Cancelled by user", "cancelled": True}
-                self._audit("mac_system_control", args, res, False)
+                self.context.workspace._audit("mac_system_control", args, res, False)
                 return res
             self._stop_managed_caffeinate()
             exe = shutil.which("caffeinate") or "/usr/bin/caffeinate"
@@ -378,7 +378,7 @@ class MacControlMixin:
             except OSError:
                 pass
             res = {"ok": True, **state, "action": f"Started caffeinate for {mins} minutes (until {until})"}
-            self._audit("mac_system_control", args, res, True)
+            self.context.workspace._audit("mac_system_control", args, res, True)
             return res
 
         return {
@@ -501,25 +501,25 @@ class MacControlMixin:
         tmp_file = None
         if keep_file:
             if raw_dst:
-                target = self._resolve(raw_dst, write=True)
+                target = self.context.workspace._resolve(raw_dst, write=True)
                 if os.path.isdir(target):
                     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
                     target = os.path.join(target, f"screenshot-{stamp}.png")
             else:
                 stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-                target = self._resolve(os.path.join("~/Desktop", f"screenshot-{stamp}.png"), write=True)
+                target = self.context.workspace._resolve(os.path.join("~/Desktop", f"screenshot-{stamp}.png"), write=True)
             if norm_mode == "fullscreen":
-                lang = getattr(self, "active_lang", "en")
-                if not self._ask([t("ask_capture_fullscreen", lang, dst=self._display(target))]):
+                lang = self.context.session.active_lang
+                if not self.context.workspace._ask([t("ask_capture_fullscreen", lang, dst=self.context.workspace._display(target))]):
                     cancel_res = {
                         "error": "Cancelled by user",
                         "cancelled": True,
                         "mode": norm_mode,
                         "capture_type": norm_mode,
                     }
-                    self._audit("capture_screen", args, cancel_res, False)
+                    self.context.workspace._audit("capture_screen", args, cancel_res, False)
                     return cancel_res
-            os.makedirs(os.path.dirname(target) or self.root, exist_ok=True)
+            os.makedirs(os.path.dirname(target) or self.context.runtime.root, exist_ok=True)
         else:
             fd, tmp_file = tempfile.mkstemp(prefix="mac-agent-cap-", suffix=".png")
             os.close(fd)
@@ -543,14 +543,14 @@ class MacControlMixin:
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout or "").strip()
                 if "permission" in err.lower() or "could not create image" in err.lower():
-                    return {"error": t("err_tcc_screen", getattr(self, "active_lang", "en"))}
+                    return {"error": t("err_tcc_screen", self.context.session.active_lang)}
                 return {"error": f"Screenshot failed: {err[:220] or f'exit {proc.returncode}'}"}
             if not os.path.isfile(target) or os.path.getsize(target) == 0:
                 return {"error": "Screenshot cancelled by user or no image produced", "cancelled": True}
 
             res = {"ok": True, "mode": norm_mode, "capture_type": norm_mode, "saved": keep_file}
             if keep_file:
-                disp = self._display(target)
+                disp = self.context.workspace._display(target)
                 res["path"] = target
                 res["display_path"] = disp
                 res["size"] = os.path.getsize(target)
@@ -575,7 +575,7 @@ class MacControlMixin:
                 except Exception as exc:
                     res["ocr_error"] = f"Offline Vision OCR failed: {exc}"
 
-            self._audit("capture_screen", args, {k: v for k, v in res.items() if k != "ocr_text"}, True)
+            self.context.workspace._audit("capture_screen", args, {k: v for k, v in res.items() if k != "ocr_text"}, True)
             return res
         except subprocess.TimeoutExpired:
             return {"error": "Screenshot timed out"}

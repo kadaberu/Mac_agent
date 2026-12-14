@@ -157,16 +157,16 @@ class WebSearchMixin:
         raw = (raw or "").strip()
         if not raw:
             return None, "", []
-        if self._has_explicit_scheme(raw) and not re.match(r"^https?://", raw, re.I):
+        if self.context.http._has_explicit_scheme(raw) and not re.match(r"^https?://", raw, re.I):
             return None, "", []
 
-        direct = self._normalize_url(raw)
+        direct = self.context.http._normalize_url(raw)
         if direct:
             return direct, raw, []
 
         clean = self._strip_site_suffix(raw)
         if clean != raw:
-            direct2 = self._normalize_url(clean)
+            direct2 = self.context.http._normalize_url(clean)
             if direct2:
                 return direct2, clean, []
 
@@ -178,7 +178,7 @@ class WebSearchMixin:
                     return b["url"], bname, []
 
         cache_key = clean.casefold()
-        cached = self._cache_get("_site_cache", cache_key, 600)
+        cached = self.context.http._cache_get("_site_cache", cache_key, 600)
         if cached is not None:
             return cached
 
@@ -218,23 +218,23 @@ class WebSearchMixin:
             return None, "", []
 
         resolved = (best["url"], best["title"], top_cands)
-        self._cache_put("_site_cache", cache_key, resolved, max_size=128, ttl=600)
+        self.context.http._cache_put("_site_cache", cache_key, resolved, max_size=128, ttl=600)
         return resolved
 
     def _tool_open_url(self, args):
         url = (args.get("url") or "").strip()
-        if self._has_explicit_scheme(url) and not re.match(r"^https?://", url, re.I):
+        if self.context.http._has_explicit_scheme(url) and not re.match(r"^https?://", url, re.I):
             return {"error": f"Security policy allows http/https URLs only; rejected: {url}"}
         target, title, cands = self._resolve_site_url(url)
         if not target:
             return {"error": f"Could not recognize or find website: {url} (check the name or provide a full URL)"}
-        if not self._is_http_url(target):
+        if not self.context.http._is_http_url(target):
             return {"error": f"Security policy allows opening http/https URLs only: {target}"}
-        blocked = self._guard_exfiltration(target, "open_url")
+        blocked = self.context.http._guard_exfiltration(target, "open_url")
         if blocked:
             return blocked
         label = f"{title} ({target})" if (title and title != url and title != target) else target
-        res = self._open_and_audit(target, "open_url", args, f"Opened in browser: {label}")
+        res = self.context.http._open_and_audit(target, "open_url", args, f"Opened in browser: {label}")
         if res.get("ok"):
             res["url"] = target
             if cands:
@@ -325,12 +325,12 @@ class WebSearchMixin:
         bing_ez = {"day": "ez1", "week": "ez2", "month": "ez3"}.get(freshness)
         if bing_ez:
             url += f"&filters=ex1%3a%22{bing_ez}%22"
-        raw = self._fetch_html(url, timeout=15, use_proxy=(False if use_cn else None))
+        raw = self.context.http._fetch_html(url, timeout=15, use_proxy=(False if use_cn else None))
         if not raw:
             return []
         engine_label = "bing_cn" if use_cn else "bing_intl"
         if _BING_RESULT_MARKER not in raw:
-            self._note_structure_drift(query, engine_label, f"missing {_BING_RESULT_MARKER}")
+            self.context.http._note_structure_drift(query, engine_label, f"missing {_BING_RESULT_MARKER}")
             return []
         results = []
         seen = set()
@@ -351,7 +351,7 @@ class WebSearchMixin:
                 if len(results) >= limit:
                     break
         if not results:
-            self._note_structure_drift(query, engine_label, "parsed 0 items from non-empty HTML")
+            self.context.http._note_structure_drift(query, engine_label, "parsed 0 items from non-empty HTML")
             return []
         if not self._bing_results_relevant(results, query):
             return []
@@ -384,11 +384,11 @@ class WebSearchMixin:
         tf = {"day": "pd", "week": "pw", "month": "pm", "year": "py"}.get(freshness)
         if tf:
             url += f"&tf={tf}"
-        raw = self._fetch_html(url, timeout=12)
+        raw = self.context.http._fetch_html(url, timeout=12)
         if not raw:
             return []
         if _BRAVE_RESULT_MARKER not in raw:
-            self._note_structure_drift(query, "brave", f"missing {_BRAVE_RESULT_MARKER}")
+            self.context.http._note_structure_drift(query, "brave", f"missing {_BRAVE_RESULT_MARKER}")
             return []
         results = []
         seen = set()
@@ -416,7 +416,7 @@ class WebSearchMixin:
             if len(results) >= limit:
                 break
         if not results:
-            self._note_structure_drift(query, "brave", "parsed 0 items from non-empty HTML")
+            self.context.http._note_structure_drift(query, "brave", "parsed 0 items from non-empty HTML")
         return results
 
     def _search_duckduckgo(self, query, limit=8, freshness=""):
@@ -424,11 +424,11 @@ class WebSearchMixin:
         ddg_df = {"day": "d", "week": "w", "month": "m", "year": "y"}.get(freshness)
         if ddg_df:
             url += f"&df={ddg_df}"
-        raw = self._fetch_html(url, timeout=15)
+        raw = self.context.http._fetch_html(url, timeout=15)
         if not raw:
             return []
         if _DDG_RESULT_MARKER not in raw:
-            self._note_structure_drift(query, "duckduckgo", f"missing {_DDG_RESULT_MARKER}")
+            self.context.http._note_structure_drift(query, "duckduckgo", f"missing {_DDG_RESULT_MARKER}")
             return []
         results = []
         seen = set()
@@ -445,7 +445,7 @@ class WebSearchMixin:
                     if len(results) >= limit:
                         break
             if not results:
-                self._note_structure_drift(query, "duckduckgo", "parsed 0 items from non-empty HTML")
+                self.context.http._note_structure_drift(query, "duckduckgo", "parsed 0 items from non-empty HTML")
             return results
         for block in blocks:
             m = re.search(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
@@ -464,7 +464,7 @@ class WebSearchMixin:
                 if len(results) >= limit:
                     break
         if not results:
-            self._note_structure_drift(query, "duckduckgo", "parsed 0 items from non-empty HTML")
+            self.context.http._note_structure_drift(query, "duckduckgo", "parsed 0 items from non-empty HTML")
         return results
 
     def _race_search(self, engines):
@@ -512,12 +512,12 @@ class WebSearchMixin:
         }
 
     def _try_instant_answer(self, query):
-        return fetch_instant_answer(query, self._fetch_html)
+        return fetch_instant_answer(query, self.context.http._fetch_html)
 
     def _run_search_engines(self, site, effective_query, raw_query, freshness):
         """Run a web search query with TTL caching and concurrent multi-engine racing (Brave + Bing + DDG)."""
         cache_key = (site, effective_query.casefold(), freshness)
-        cached = self._cache_get("_search_cache", cache_key, WEB_CACHE_TTL)
+        cached = self.context.http._cache_get("_search_cache", cache_key, WEB_CACHE_TTL)
         if cached is not None:
             return cached
         results = []
@@ -587,12 +587,12 @@ class WebSearchMixin:
                 ]
             engine_used, results = self._race_search(order)
         if results:
-            self._cache_put("_search_cache", cache_key, (engine_used, results), max_size=64, ttl=WEB_CACHE_TTL)
+            self.context.http._cache_put("_search_cache", cache_key, (engine_used, results), max_size=64, ttl=WEB_CACHE_TTL)
         return engine_used, results
 
     def _tool_search_web(self, args):
         site_raw = (args.get("site") or "bing").strip()
-        site = self._normalize_site(site_raw) or "bing"
+        site = self.context.http._normalize_site(site_raw) or "bing"
         query = (args.get("query") or "").strip()
         open_first = bool(args.get("open_first", False))
         open_browser = bool(args.get("open_browser", False))
@@ -606,10 +606,10 @@ class WebSearchMixin:
         if not query:
             return {"error": "Search query cannot be empty"}
 
-        user_text = getattr(self, "_turn_user_text", "") or ""
+        user_text = self.context.session.turn_user_text or ""
         query_needs_confirmation = query not in user_text
         site_filter_needs_confirmation = bool(site_filter_raw and site_filter_raw not in user_text)
-        if getattr(self, "_turn_read_sensitive", False) and (
+        if self.context.session.turn_read_sensitive and (
             query_needs_confirmation or site_filter_needs_confirmation
         ):
             confirmation_text = (
@@ -619,12 +619,12 @@ class WebSearchMixin:
             if site_filter_raw:
                 confirmation_text += f"\nsite_filter: {site_filter_raw}"
             confirmation = [confirmation_text]
-            if not self._ask(confirmation):
+            if not self.context.workspace._ask(confirmation):
                 result = {
                     "error": "Blocked by security policy: user cancelled external search query",
                     "cancelled": True,
                 }
-                self._audit("search_web", args, result, False)
+                self.context.workspace._audit("search_web", args, result, False)
                 return result
 
         compiled_rx = None
@@ -638,7 +638,7 @@ class WebSearchMixin:
             direct_url = query if re.match(r"^https?://", query, re.I) else "https://" + query
             opened = False
             if open_first or open_browser:
-                ok, err = self._open_url_in_browser(direct_url)
+                ok, err = self.context.http._open_url_in_browser(direct_url)
                 if not ok:
                     return {"error": f"Failed to open URL: {err}"}
                 opened = True
@@ -653,7 +653,7 @@ class WebSearchMixin:
                 "opened_url": direct_url if opened else "",
                 "action": f"Opened direct URL: {direct_url}" if opened else f"Recognized direct URL: {direct_url}",
             }
-            self._audit("search_web", args, {"ok": True, "count": 1, "opened": opened, "direct": True}, True)
+            self.context.workspace._audit("search_web", args, {"ok": True, "count": 1, "opened": opened, "direct": True}, True)
             return direct_res
 
         site_filter = ""
@@ -669,8 +669,8 @@ class WebSearchMixin:
         relaxed = []
         instant_answer = None
         is_media_site = site in ("bilibili", "b站", "哔哩哔哩", "youtube", "油管")
-        self._clear_structure_drift(query)
-        self._clear_structure_drift(effective_query)
+        self.context.http._clear_structure_drift(query)
+        self.context.http._clear_structure_drift(effective_query)
 
         # Fetch structured instant data (weather/FX/stocks/indices/gold/crypto/world time) in parallel with web search.
         if not is_media_site and not effective_site_filter and compiled_rx is None:
@@ -733,7 +733,7 @@ class WebSearchMixin:
                         if len(page_excerpts) >= fetch_top:
                             break
 
-        drift_notes = self._pop_structure_drift(query, effective_query)
+        drift_notes = self.context.http._pop_structure_drift(query, effective_query)
         degradation_notice = ""
         if not results and drift_notes and not is_clarification_hint:
             degradation_notice = (
@@ -745,12 +745,12 @@ class WebSearchMixin:
         opened = False
         if open_first and results:
             first_url = results[0]["url"]
-            ok, _ = self._open_url_in_browser(first_url)
+            ok, _ = self.context.http._open_url_in_browser(first_url)
             if ok:
                 opened = True
                 opened_url = first_url
         elif open_browser or (not results and not instant_answer and compiled_rx is None):
-            ok, err = self._open_url_in_browser(search_url)
+            ok, err = self.context.http._open_url_in_browser(search_url)
             opened = ok
             if ok:
                 opened_url = search_url
@@ -806,8 +806,8 @@ class WebSearchMixin:
         if page_excerpts:
             result["page_excerpts"] = page_excerpts
         if results or page_excerpts:
-            self._turn_saw_untrusted = True
-        self._audit("search_web", args, {"ok": True, "count": len(results), "opened": opened}, True)
+            self.context.session.turn_saw_untrusted = True
+        self.context.workspace._audit("search_web", args, {"ok": True, "count": len(results), "opened": opened}, True)
         return result
 
     # ---------- Web Page Fetching (with WebKit Headless JS Fallback, Link & Regex Extraction) ----------
@@ -821,7 +821,7 @@ class WebSearchMixin:
             if err:
                 return {"error": err}
             raw = info["url"]
-        if self._has_explicit_scheme(raw) and not re.match(r"^https?://", raw, re.I):
+        if self.context.http._has_explicit_scheme(raw) and not re.match(r"^https?://", raw, re.I):
             return {"error": f"Security policy allows http/https URLs only; rejected: {raw}"}
         regex_str = (args.get("regex") or "").strip()
         extract_links = bool(args.get("extract_links", False))
@@ -835,11 +835,11 @@ class WebSearchMixin:
         normalized, _, _ = self._resolve_site_url(raw)
         if not normalized:
             return {"error": f"Could not recognize or find website: {raw} (e.g. https://www.python.org or github.com/openai/codex)"}
-        target = self._normalize_media_url(normalized)
-        ok_url, url_err = self._validate_public_http_url(target)
+        target = self.context.http._normalize_media_url(normalized)
+        ok_url, url_err = self.context.http._validate_public_http_url(target)
         if not ok_url:
             return {"error": url_err}
-        blocked = self._guard_exfiltration(target, "fetch_web")
+        blocked = self.context.http._guard_exfiltration(target, "fetch_web")
         if blocked:
             return blocked
         yt = shutil.which("yt-dlp")
@@ -855,21 +855,21 @@ class WebSearchMixin:
             else:
                 content = ""
                 if render_js is not True:
-                    raw_html_text = self._fetch_html(target) or ""
+                    raw_html_text = self.context.http._fetch_html(target) or ""
                     if raw_html_text:
-                        content = self._html_to_text(raw_html_text)
+                        content = self.context.http._html_to_text(raw_html_text)
                 rx_already_matched = compiled_rx is not None and bool(compiled_rx.search(content))
                 should_fallback_js = (
                     render_js is True
                     or (
                         render_js is not False
                         and not rx_already_matched
-                        and (not raw_html_text or self._needs_js_render(content))
+                        and (not raw_html_text or self.context.http._needs_js_render(content))
                     )
                 )
                 if should_fallback_js:
                     try:
-                        wk = native_render_webpage(target, accept_lang=self._accept_language_header())
+                        wk = native_render_webpage(target, accept_lang=self.context.http._accept_language_header())
                         wk_text = (wk.get("text") or "").strip()
                         wk_title = (wk.get("title") or "").strip()
                         if wk_text:
@@ -895,7 +895,7 @@ class WebSearchMixin:
             if rendered_links is not None:
                 links = rendered_links[:30]
             elif raw_html_text:
-                links = self._extract_links_from_html(raw_html_text, target, limit=30)
+                links = self.context.http._extract_links_from_html(raw_html_text, target, limit=30)
             else:
                 links = []
 
@@ -933,7 +933,7 @@ class WebSearchMixin:
             }
             if links is not None:
                 out["links"] = links
-            self._turn_saw_untrusted = True
+            self.context.session.turn_saw_untrusted = True
             return out
 
         truncated = len(content) > MAX_READ_CHARS
@@ -945,7 +945,7 @@ class WebSearchMixin:
         }
         if links is not None:
             out["links"] = links
-        self._turn_saw_untrusted = True
+        self.context.session.turn_saw_untrusted = True
         return out
 
     # ---------- Safe File Download ----------
@@ -969,32 +969,32 @@ class WebSearchMixin:
             raw_url = info["url"]
         if not raw_url:
             return {"error": "url cannot be empty"}
-        if self._has_explicit_scheme(raw_url) and not re.match(r"^https?://", raw_url, re.I):
+        if self.context.http._has_explicit_scheme(raw_url) and not re.match(r"^https?://", raw_url, re.I):
             return {"error": f"Only http/https download URLs are allowed: {raw_url}"}
-        url = self._normalize_url(raw_url) or raw_url
+        url = self.context.http._normalize_url(raw_url) or raw_url
         if not re.match(r"^https?://", url, re.I):
             return {"error": f"Only http/https download URLs are allowed: {raw_url}"}
-        ok_url, url_err = self._validate_public_http_url(url)
+        ok_url, url_err = self.context.http._validate_public_http_url(url)
         if not ok_url:
             return {"error": url_err}
 
         raw_dst = (args.get("dst") or args.get("output") or "").strip()
         inferred = self._infer_download_name(url)
         if not raw_dst:
-            dst = self._resolve(os.path.join("~/Downloads", inferred), write=True)
+            dst = self.context.workspace._resolve(os.path.join("~/Downloads", inferred), write=True)
         else:
-            dst = self._resolve(raw_dst, write=True)
+            dst = self.context.workspace._resolve(raw_dst, write=True)
             if os.path.isdir(dst) or raw_dst.endswith(("/", os.sep)):
-                dst = self._resolve(os.path.join(dst, inferred), write=True)
+                dst = self.context.workspace._resolve(os.path.join(dst, inferred), write=True)
 
-        rel_dst = self._display(dst)
-        if not self._ask([f"Download {url} → {rel_dst}"]):
+        rel_dst = self.context.workspace._display(dst)
+        if not self.context.workspace._ask([f"Download {url} → {rel_dst}"]):
             return {"error": "Cancelled by user", "cancelled": True}
 
-        os.makedirs(os.path.dirname(dst) or self.root, exist_ok=True)
+        os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
         tmp_dst = dst + f".part.{os.getpid()}"
-        proxy = self._http_proxy()
-        plans = (["", proxy] if self._is_domestic_url(url) else [proxy, ""]) if proxy else [""]
+        proxy = self.context.http._http_proxy()
+        plans = (["", proxy] if self.context.http._is_domestic_url(url) else [proxy, ""]) if proxy else [""]
         last_err = ""
         ok = False
         max_redirects = 5
@@ -1003,7 +1003,7 @@ class WebSearchMixin:
             for p in plans:
                 cur_url = url
                 for redirect_count in range(max_redirects + 1):
-                    ok_url, url_err = self._validate_public_http_url(cur_url)
+                    ok_url, url_err = self.context.http._validate_public_http_url(cur_url)
                     if not ok_url:
                         return {"error": url_err}
                     if os.path.exists(tmp_dst):
@@ -1055,7 +1055,7 @@ class WebSearchMixin:
                         except ValueError:
                             last_err = "HTTP redirect response included an invalid redirect URL"
                             break
-                        ok_url, url_err = self._validate_public_http_url(next_url)
+                        ok_url, url_err = self.context.http._validate_public_http_url(next_url)
                         if not ok_url:
                             return {"error": url_err}
                         cur_url = next_url
@@ -1086,18 +1086,18 @@ class WebSearchMixin:
             "size_bytes": size,
             "action": f"Downloaded {rel_dst} ({size} bytes)",
         }
-        self._audit("download_file", args, result, True)
+        self.context.workspace._audit("download_file", args, result, True)
         return result
 
     # ---------- Domain Recovery Helpers (Invoked via ToolDispatcherMixin Hooks) ----------
 
     def _recover_open_url_claim(self, user_text, content, evidence_tools):
         """If the model claimed to open an explicit URL from user_text without calling open_url, execute open_url safely."""
-        url = self._url_from_user_text(user_text)
+        url = self.context.http._url_from_user_text(user_text)
         if not url:
             return False
-        result = self.execute_tool("open_url", {"url": url})
-        append_message = getattr(self, "_append_message", self.messages.append)
+        result = self.context.registry.execute_tool("open_url", {"url": url})
+        append_message = self.context.session.append_message
         append_message({
             "role": "assistant",
             "content": content,
@@ -1123,10 +1123,10 @@ class WebSearchMixin:
     def _auto_web_fallback(self, query, open_first, evidence_tools):
         """Auto-search the web when a requested local script/file does not exist."""
         args = {"query": query, "open_first": open_first}
-        result = self.execute_tool("search_web", args)
+        result = self.context.registry.execute_tool("search_web", args)
         if not (result.get("ok") and result.get("results")):
             return False
-        append_message = getattr(self, "_append_message", self.messages.append)
+        append_message = self.context.session.append_message
         append_message({
             "role": "assistant",
             "content": "",
@@ -1152,7 +1152,7 @@ class WebSearchMixin:
             if canon == "read_file" and "does not exist" in (result.get("error") or "").lower():
                 missing_target = os.path.basename((args.get("path") or "").strip())
                 if tools is not None:
-                    tools = self._merge_tool_names(tools, TOOL_GROUPS["web_search"])
+                    tools = self.context.registry._merge_tool_names(tools, TOOL_GROUPS["web_search"])
         if (
             missing_target
             and "search_web" not in evidence_tools

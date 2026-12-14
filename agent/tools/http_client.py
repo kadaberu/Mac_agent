@@ -10,7 +10,6 @@ import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Optional, Tuple
 
 from ..config import (
     COMMON_SITES,
@@ -37,32 +36,10 @@ class HttpClient:
         session: SessionState,
         workspace: Workspace,
         config: RuntimeConfig,
-        compatibility_owner: Optional[Any] = None,
     ) -> None:
         self.session = session
         self.workspace = workspace
         self.config = config
-        self._compatibility_owner = compatibility_owner
-
-    def __getattr__(self, name: str) -> Any:
-        if hasattr(self.config, name):
-            return getattr(self.config, name)
-        if hasattr(self.session, name):
-            return getattr(self.session, name)
-        raise AttributeError(name)
-
-    def _compatibility_override(self, name: str, *args: Any, **kwargs: Any) -> Tuple[bool, Any]:
-        owner = self._compatibility_owner
-        override = getattr(owner, "__dict__", {}).get(name) if owner is not None else None
-        if override is not None:
-            return True, override(*args, **kwargs)
-        return False, None
-
-    def _call_compatibility_override(
-        self, name: str, fallback: Callable[..., Any], *args: Any, **kwargs: Any
-    ) -> Any:
-        has_override, result = self._compatibility_override(name, *args, **kwargs)
-        return result if has_override else fallback(*args, **kwargs)
 
     _proxy_cache = None
     _cache_lock = threading.Lock()
@@ -385,9 +362,7 @@ class HttpClient:
         return False, last_err
 
     def _open_and_audit(self, url, tool_name, args, action):
-        ok, err = self._call_compatibility_override(
-            "_open_url_in_browser", self._open_url_in_browser, url
-        )
+        ok, err = self._open_url_in_browser(url)
         if not ok:
             return {"error": err}
         result = {"ok": True, "action": action}
@@ -506,7 +481,7 @@ class HttpClient:
 
     def _build_proxy_plans(self, url, use_proxy=None):
         """Build proxy schedule: direct-first for domestic domains, proxy-first for overseas, or explicit override."""
-        proxy = self._call_compatibility_override("_http_proxy", self._http_proxy)
+        proxy = self._http_proxy()
         if use_proxy is True:
             return [proxy] if proxy else [""]
         if use_proxy is False:
@@ -521,9 +496,7 @@ class HttpClient:
         attempts = max(1, int(retries))
         for p in plans:
             for attempt in range(attempts):
-                html_text = self._call_compatibility_override(
-                    "_curl_once", self._curl_once, url, timeout, max_bytes, headers, p
-                )
+                html_text = self._curl_once(url, timeout, max_bytes, headers, p)
                 if html_text:
                     return html_text
                 if attempt + 1 < attempts:
@@ -537,9 +510,7 @@ class HttpClient:
             self._accept_language_header(),
         )
         cache_key = (url, use_proxy, tuple(sorted((headers or {}).items())), accept_language)
-        cached = self._call_compatibility_override(
-            "_cache_get", self._cache_get, "_html_cache", cache_key, WEB_CACHE_TTL
-        )
+        cached = self._cache_get("_html_cache", cache_key, WEB_CACHE_TTL)
         if cached is not None:
             return cached
 
@@ -547,10 +518,8 @@ class HttpClient:
             url, timeout=timeout, max_bytes=max_bytes, headers=headers, use_proxy=use_proxy, retries=retries
         )
         if html_text:
-            self._call_compatibility_override(
-                "_cache_put", self._cache_put, "_html_cache", cache_key,
-                html_text, max_size=64, ttl=WEB_CACHE_TTL
-            )
+            self._cache_put("_html_cache", cache_key,
+                html_text, max_size=64, ttl=WEB_CACHE_TTL)
             return html_text
         return None
 
@@ -616,6 +585,3 @@ class HttpClient:
         if len(stripped) < 500 and _JS_STUB_RE.search(stripped):
             return True
         return False
-
-
-HttpClientMixin = HttpClient

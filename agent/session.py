@@ -19,9 +19,16 @@ class SessionState:
     turn_saw_untrusted: bool = False
     turn_interrupted: bool = False
     non_interactive: bool = False
+    last_streamed: bool = False
+
+    def append_message(self, message: Dict[str, Any]) -> None:
+        if self.current_turn_sensitive and message.get("role") == "assistant":
+            message = dict(message, _sensitive_context=True)
+        self.messages.append(message)
 
     def begin_turn(self, user_text: str) -> None:
         """Start a turn while retaining sensitive taint from live context."""
+        self.last_streamed = False
         self.turn_user_text = user_text or ""
         self.turn_read_local = False
         self.current_turn_sensitive = False
@@ -73,4 +80,5 @@ class SessionState:
         self.current_turn_sensitive = False
         self.turn_read_sensitive = self.sensitive_taint
         self.turn_saw_untrusted = False
+        self.last_streamed = False
         self.turn_interrupted = True

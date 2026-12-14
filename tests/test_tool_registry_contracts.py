@@ -15,27 +15,15 @@ from agent.paths import Workspace
 from agent.tools import (
     PARALLEL_TOOLS,
     ToolContext,
-    ToolDispatcherMixin,
     ToolRegistry,
     _ALWAYS_PARALLEL_TOOLS,
     _CONDITIONAL_PARALLEL_RULES,
-    _LEGACY_TOOL_ALIASES,
-    AppleProductivityMixin,
-    BrowserToolsMixin,
-    DocumentToolsMixin,
-    FileToolsMixin,
-    HttpClientMixin,
-    MacControlMixin,
-    SystemToolsMixin,
-    VideoToolsMixin,
-    WebSearchMixin,
-    WebToolsMixin,
 )
 from agent.tools.http_client import HttpClient
 
 
 class TestToolRegistryContracts(unittest.TestCase):
-    def test_schemas_aliases_parallel_rules_and_packs_stay_in_sync(self):
+    def test_schemas_parallel_rules_and_packs_stay_in_sync(self):
         schema_names = {tool["function"]["name"] for tool in TOOLS}
         self.assertEqual(len(schema_names), 39)
         self.assertEqual(schema_names, set(ToolRegistry.registered_tool_names()))
@@ -46,7 +34,6 @@ class TestToolRegistryContracts(unittest.TestCase):
                 self.assertTrue(method_name.startswith("_tool_"))
                 self.assertTrue(callable(getattr(agent.tools.handlers, method_name)))
 
-        self.assertTrue(all(target in schema_names for target, _args in _LEGACY_TOOL_ALIASES.values()))
         self.assertTrue(_ALWAYS_PARALLEL_TOOLS <= schema_names)
         self.assertTrue(set(_CONDITIONAL_PARALLEL_RULES) <= schema_names)
         self.assertEqual(PARALLEL_TOOLS, set(_ALWAYS_PARALLEL_TOOLS) | set(_CONDITIONAL_PARALLEL_RULES))
@@ -57,40 +44,31 @@ class TestToolRegistryContracts(unittest.TestCase):
         for group_names in TOOL_GROUPS.values():
             self.assertTrue(set(group_names) <= schema_names)
 
-    def test_agent_no_longer_inherits_tool_mixins(self):
-        tool_mixins = (
-            ToolDispatcherMixin,
-            FileToolsMixin,
-            DocumentToolsMixin,
-            SystemToolsMixin,
-            BrowserToolsMixin,
-            WebToolsMixin,
-            WebSearchMixin,
-            VideoToolsMixin,
-            AppleProductivityMixin,
-            MacControlMixin,
-            HttpClientMixin,
-        )
+    def test_components_do_not_forward_missing_attributes(self):
         with tempfile.TemporaryDirectory(prefix="mac-agent-contract-") as root:
             agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"))
-            for mixin in tool_mixins:
-                self.assertFalse(issubclass(Agent, mixin), mixin.__name__)
-                self.assertNotIsInstance(agent, mixin)
-        self.assertIsInstance(agent.tools, ToolRegistry)
+            self.assertIsInstance(agent.tools, ToolRegistry)
+            for obj in (agent, agent.workspace, agent.http, agent.llm, agent.cli,
+                        agent.guards, agent.fast_path, agent.tools, agent.tools.handlers,
+                        agent.tool_context):
+                with self.subTest(component=type(obj).__name__):
+                    self.assertNotIn("__getattr__", vars(type(obj)))
+                    self.assertIs(type(obj).__setattr__, object.__setattr__)
+                    self.assertIs(type(obj).__getattribute__, object.__getattribute__)
 
     def test_agent_memory_and_tool_memory_share_one_value(self):
         with tempfile.TemporaryDirectory(prefix="mac-agent-memory-contract-") as root:
             memory_path = os.path.join(root, "memory.md")
             agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"))
-            agent.audit_log = os.path.join(root, "audit.log")
+            agent.runtime.audit_log = os.path.join(root, "audit.log")
             with patch("agent.tools.system.MEMORY_FILE", memory_path):
-                result = agent.execute_tool("remember", {"content": "Use concise replies"})
+                result = agent.tools.execute_tool("remember", {"content": "Use concise replies"})
                 self.assertTrue(result["ok"])
-                self.assertEqual(agent.memory, agent.tool_context.memory)
-                self.assertEqual(agent._handle_slash_command("/memory"), agent.memory)
-                agent._handle_slash_command("/clear")
-                self.assertEqual(agent.memory, agent.tool_context.memory)
-                self.assertEqual(len(agent.messages), 1)
+                self.assertEqual(agent.runtime.memory, agent.tool_context.runtime.memory)
+                self.assertEqual(agent.cli._handle_slash_command("/memory"), agent.runtime.memory)
+                agent.cli._handle_slash_command("/clear")
+                self.assertEqual(agent.runtime.memory, agent.tool_context.runtime.memory)
+                self.assertEqual(len(agent.session.messages), 1)
 
 
 class TestStandaloneToolRegistry(unittest.TestCase):
@@ -112,6 +90,12 @@ class TestStandaloneToolRegistry(unittest.TestCase):
 
     def tearDown(self):
         self.tempdir.cleanup()
+
+    def test_retired_tool_is_not_dispatched(self):
+        with patch.object(self.registry.handlers, "_tool_finder") as finder:
+            result = self.registry.execute_tool("finder_selection", {})
+        self.assertIn("Unknown tool", result["error"])
+        finder.assert_not_called()
 
     def test_independent_dispatch_uses_context_state_and_workspace_guards(self):
         with open(os.path.join(self.root, "note.txt"), "w", encoding="utf-8") as file_obj:
@@ -135,10 +119,10 @@ class TestStandaloneToolRegistry(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertIs(self.context.runtime, self.runtime)
         self.assertIn("Keep this preference", self.runtime.memory)
-        self.assertEqual(self.registry.handlers.memory, self.runtime.memory)
+        self.assertEqual(self.registry.handlers.context.runtime.memory, self.runtime.memory)
 
         self.session.mark_sensitive_read()
-        self.context._append_message({"role": "assistant", "content": "private summary"})
+        self.context.session.append_message({"role": "assistant", "content": "private summary"})
         self.assertTrue(self.session.messages[-1]["_sensitive_context"])
 
     def test_sensitive_read_via_registry_arms_session_taint_and_assistant_context(self):
@@ -155,17 +139,17 @@ class TestStandaloneToolRegistry(unittest.TestCase):
         self.assertTrue(self.session.turn_read_sensitive)
 
         agent = Agent(self.root, profiles_file=os.path.join(self.root, "profiles.json"))
-        agent.audit_log = os.path.join(self.root, "agent-audit.log")
+        agent.runtime.audit_log = os.path.join(self.root, "agent-audit.log")
         responses = [
             {"message": {"content": "", "tool_calls": [{
                 "function": {"name": "read_file", "arguments": {"path": ".env"}}
             }]}},
             {"message": {"content": "API_KEY is super-secret."}},
         ]
-        with patch.object(agent, "_chat", side_effect=responses), patch.object(agent, "_ask", return_value=True):
+        with patch.object(agent.llm, "_chat", side_effect=responses), patch.object(agent.workspace, "_ask", return_value=True):
             agent.run_turn("read my .env file")
         self.assertTrue(agent.session.sensitive_taint)
-        self.assertTrue(agent.messages[-1].get("_sensitive_context"))
+        self.assertTrue(agent.session.messages[-1].get("_sensitive_context"))
 
 
 if __name__ == "__main__":

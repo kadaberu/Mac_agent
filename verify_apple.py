@@ -52,7 +52,7 @@ def _report(idx, label, app_name, res, summary_fn, lang):
 
 def run_checks(lang="zh", run_screenshot=True):
     a = ag.Agent(os.getcwd(), lang=lang)
-    a.active_lang = lang
+    a.session.active_lang = lang
     counts = {"ok": 0, "fail": 0, "skip": 0}
 
     def record(status):
@@ -72,7 +72,7 @@ def run_checks(lang="zh", run_screenshot=True):
     ))
 
     # 1. Finder selection
-    res = a.execute_tool("finder", {"action": "selection"})
+    res = a.tools.execute_tool("finder", {"action": "selection"})
     record(_report(
         1, "Finder selection (read-only)", "Finder", res,
         lambda r: f"selected={r.get('count', 0)}, folder={r.get('current_folder') or '(none)'}",
@@ -80,13 +80,13 @@ def run_checks(lang="zh", run_screenshot=True):
     ))
 
     # 2. Apple Notes list + read (read-only)
-    res_notes = a.execute_tool("apple_notes", {"action": "list", "limit": 3})
+    res_notes = a.tools.execute_tool("apple_notes", {"action": "list", "limit": 3})
     def _notes_summary(r):
         notes = r.get("notes") or []
         read_note = ""
         for n in notes:
             if not n.get("locked") and n.get("id"):
-                rd = a.execute_tool("apple_notes", {"action": "read", "note_id": n["id"]})
+                rd = a.tools.execute_tool("apple_notes", {"action": "read", "note_id": n["id"]})
                 if rd.get("ok"):
                     read_note = f", read('{n.get('title', '')[:24]}')={len(rd.get('content') or '')} chars"
                 break
@@ -95,7 +95,7 @@ def run_checks(lang="zh", run_screenshot=True):
     record(_report(2, "Apple Notes list & read (read-only)", "Notes", res_notes, _notes_summary, lang))
 
     # 3. Apple Reminders lists
-    res_rem = a.execute_tool("apple_reminders", {"action": "lists"})
+    res_rem = a.tools.execute_tool("apple_reminders", {"action": "lists"})
     record(_report(
         3, "Apple Reminders lists (read-only)", "Reminders", res_rem,
         lambda r: f"lists={r.get('count', 0)} ({', '.join(x['name'] for x in (r.get('lists') or [])[:5])})",
@@ -103,7 +103,7 @@ def run_checks(lang="zh", run_screenshot=True):
     ))
 
     # 4. Apple Calendar today's events
-    res_cal = a.execute_tool("apple_calendar", {"action": "events", "days": 1})
+    res_cal = a.tools.execute_tool("apple_calendar", {"action": "events", "days": 1})
     record(_report(
         4, "Apple Calendar today's events (read-only)", "Calendar", res_cal,
         lambda r: f"events={r.get('count', 0)} ({r.get('range_start', '')} ~ {r.get('range_end', '')})",
@@ -111,7 +111,7 @@ def run_checks(lang="zh", run_screenshot=True):
     ))
 
     # 5. Apple Shortcuts list
-    res_sc = a.execute_tool("apple_shortcuts", {"action": "list"})
+    res_sc = a.tools.execute_tool("apple_shortcuts", {"action": "list"})
     record(_report(
         5, "Apple Shortcuts list (read-only)", "Shortcuts", res_sc,
         lambda r: f"shortcuts={r.get('count', 0)} ({', '.join((r.get('shortcuts') or [])[:5])})",
@@ -119,7 +119,7 @@ def run_checks(lang="zh", run_screenshot=True):
     ))
 
     # 6. Window Layout info + frontmost app (Accessibility check)
-    res_win = a.execute_tool("window_layout", {"layout": "info"})
+    res_win = a.tools.execute_tool("window_layout", {"layout": "info"})
     record(_report(
         6, "Window layout info / Accessibility (read-only)", "System Events", res_win,
         lambda r: (
@@ -129,9 +129,9 @@ def run_checks(lang="zh", run_screenshot=True):
     ))
 
     # 7. System volume + dark mode + hardware status (read-only)
-    res_vol = a.execute_tool("mac_system_control", {"action": "get_volume"})
-    res_dm = a.execute_tool("mac_system_control", {"action": "dark_mode", "mode": "status"})
-    res_st = a.execute_tool("system_status", {"section": "all"})
+    res_vol = a.tools.execute_tool("mac_system_control", {"action": "get_volume"})
+    res_dm = a.tools.execute_tool("mac_system_control", {"action": "dark_mode", "mode": "status"})
+    res_st = a.tools.execute_tool("system_status", {"section": "all"})
     if res_vol.get("error"):
         record(_report(7, "System volume & status (read-only)", "System Events", res_vol, lambda r: "", lang))
     else:
@@ -169,7 +169,7 @@ def run_checks(lang="zh", run_screenshot=True):
         record("skip")
     else:
         print("    -> Drag a screen region to test selection capture (or press Esc to skip)...")
-        res_cap = a.execute_tool("capture_screen", {"mode": "selection", "save": False, "ocr": False})
+        res_cap = a.tools.execute_tool("capture_screen", {"mode": "selection", "save": False, "ocr": False})
         if res_cap.get("cancelled"):
             print("    [SKIP] Selection capture cancelled (Esc)")
             record("skip")

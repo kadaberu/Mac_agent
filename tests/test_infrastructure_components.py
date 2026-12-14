@@ -113,14 +113,14 @@ class TestInfrastructureComponents(unittest.TestCase):
         self.assertIs(agent.http.workspace, agent.workspace)
         self.assertIs(agent.llm.config, agent.runtime)
 
-        agent.model = "updated-model"
-        agent.active_lang = "zh"
-        self.assertEqual(agent.llm.model, "updated-model")
+        agent.runtime.model = "updated-model"
+        agent.session.active_lang = "zh"
+        self.assertEqual(agent.llm.config.model, "updated-model")
         self.assertEqual(agent.http._accept_language_header(), "zh-CN,zh;q=0.9,en;q=0.8")
 
-        agent._handle_slash_command(f"/root {subdir}")
-        self.assertEqual(agent.workspace.root, os.path.realpath(subdir))
-        self.assertEqual(agent.workspace.allowed_roots[0], os.path.realpath(subdir))
+        agent.cli._handle_slash_command(f"/root {subdir}")
+        self.assertEqual(agent.workspace.config.root, os.path.realpath(subdir))
+        self.assertEqual(agent.workspace.config.allowed_roots[0], os.path.realpath(subdir))
 
 
 if __name__ == "__main__":

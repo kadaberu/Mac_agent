@@ -706,7 +706,7 @@ class AppleProductivityMixin:
             script,
             payload=payload,
             app_name=app_name,
-            lang=getattr(self, "active_lang", "en"),
+            lang=self.context.session.active_lang,
             timeout=timeout,
         )
 
@@ -743,7 +743,7 @@ class AppleProductivityMixin:
             selected.append({
                 "name": os.path.basename(real) or real,
                 "path": real,
-                "display_path": self._display(real),
+                "display_path": self.context.workspace._display(real),
                 "is_dir": is_dir,
                 "size": size,
                 "ext": ext,
@@ -754,7 +754,7 @@ class AppleProductivityMixin:
             "count": len(selected),
             "selected": selected,
             "paths": paths,
-            "current_folder": self._display(cur_folder) if cur_folder else "",
+            "current_folder": self.context.workspace._display(cur_folder) if cur_folder else "",
             "current_folder_path": cur_folder,
         }
 
@@ -762,7 +762,7 @@ class AppleProductivityMixin:
         raw_path = (args.get("path") or "").strip()
         if not raw_path:
             return {"error": "path cannot be empty"}
-        real = self._resolve(raw_path, must_exist=True)
+        real = self.context.workspace._resolve(raw_path, must_exist=True)
         try:
             proc = subprocess.run(["open", "-R", real], timeout=10, capture_output=True, text=True)
         except Exception as exc:
@@ -770,9 +770,9 @@ class AppleProductivityMixin:
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()[:200]
             return {"error": f"Failed to reveal in Finder: {err or real}"}
-        disp = self._display(real)
+        disp = self.context.workspace._display(real)
         result = {"ok": True, "path": real, "display_path": disp, "action": f"Revealed in Finder: {disp}"}
-        self._audit("reveal_in_finder", args, result, True)
+        self.context.workspace._audit("reveal_in_finder", args, result, True)
         return result
 
     # ---- 2) Apple Notes ----
@@ -815,15 +815,15 @@ class AppleProductivityMixin:
                 return {"error": "Both title and body cannot be empty when creating a note"}
             if not title:
                 title = body.strip().splitlines()[0][:60]
-            lang = getattr(self, "active_lang", "en")
+            lang = self.context.session.active_lang
             preview = body.strip().replace("\n", " ")[:120]
             folder_part = f" ({folder})" if folder else ""
             steps = [t("ask_note_create", lang, title=title, folder_part=folder_part)]
             if preview:
                 steps.append(t("ask_note_preview", lang, preview=preview))
-            if not self._ask(steps):
+            if not self.context.workspace._ask(steps):
                 res = {"error": "Cancelled by user", "cancelled": True}
-                self._audit("apple_notes", args, res, False)
+                self.context.workspace._audit("apple_notes", args, res, False)
                 return res
             html_body = _format_notes_html(title, body)
             data, err = self._run_jxa(
@@ -835,7 +835,7 @@ class AppleProductivityMixin:
                 return {"error": err}
             if data.get("ok"):
                 data["action"] = f"Created note '{data.get('title') or title}' ({data.get('folder') or 'default folder'})"
-                self._audit("apple_notes", args, data, True)
+                self.context.workspace._audit("apple_notes", args, data, True)
             return data
 
         return {"error": f"Unsupported Notes action: {action} (valid: list / search / read / create)"}
@@ -892,7 +892,7 @@ class AppleProductivityMixin:
             priority = self._parse_priority(args.get("priority"))
             flagged = bool(args.get("flagged"))
 
-            lang = getattr(self, "active_lang", "en")
+            lang = self.context.session.active_lang
             extras = []
             if list_name:
                 extras.append(list_name)
@@ -904,9 +904,9 @@ class AppleProductivityMixin:
             steps = [t("ask_rem_create", lang, title=title, meta=meta)]
             if notes:
                 steps.append(t("ask_rem_notes", lang, notes=notes[:120]))
-            if not self._ask(steps):
+            if not self.context.workspace._ask(steps):
                 res = {"error": "Cancelled by user", "cancelled": True}
-                self._audit("apple_reminders", args, res, False)
+                self.context.workspace._audit("apple_reminders", args, res, False)
                 return res
 
             data, err = self._run_jxa(
@@ -927,7 +927,7 @@ class AppleProductivityMixin:
                 return {"error": err}
             if data.get("ok"):
                 data["action"] = f"Created reminder '{title}' ({data.get('list') or 'default list'})"
-                self._audit("apple_reminders", args, data, True)
+                self.context.workspace._audit("apple_reminders", args, data, True)
             return data
 
         if action == "complete":
@@ -966,11 +966,11 @@ class AppleProductivityMixin:
             if not picked:
                 return {"error": f"Incomplete reminder not found: {title or rem_id}"}
 
-            lang = getattr(self, "active_lang", "en")
+            lang = self.context.session.active_lang
             due_part = f" ({picked['due']})" if picked.get("due") else ""
-            if not self._ask([t("ask_rem_complete", lang, list_name=picked.get("list", ""), title=picked.get("title", ""), due_part=due_part)]):
+            if not self.context.workspace._ask([t("ask_rem_complete", lang, list_name=picked.get("list", ""), title=picked.get("title", ""), due_part=due_part)]):
                 res = {"error": "Cancelled by user", "cancelled": True}
-                self._audit("apple_reminders", args, res, False)
+                self.context.workspace._audit("apple_reminders", args, res, False)
                 return res
 
             data, err = self._run_jxa(
@@ -982,7 +982,7 @@ class AppleProductivityMixin:
                 return {"error": err}
             if data.get("ok"):
                 data["action"] = f"Completed reminder '{data.get('title') or picked.get('title')}'"
-                self._audit("apple_reminders", args, data, True)
+                self.context.workspace._audit("apple_reminders", args, data, True)
             return data
 
         return {"error": f"Unsupported Reminders action: {action} (valid: lists / list / create / complete)"}
@@ -1080,7 +1080,7 @@ class AppleProductivityMixin:
             location = (args.get("location") or "").strip()
             notes = (args.get("notes") or "").strip()
 
-            lang = getattr(self, "active_lang", "en")
+            lang = self.context.session.active_lang
             span = (
                 f"{start_dt.strftime('%Y-%m-%d')} (all-day)"
                 if all_day
@@ -1092,9 +1092,9 @@ class AppleProductivityMixin:
                 steps.append(t("ask_cal_location", lang, location=location))
             if notes:
                 steps.append(t("ask_rem_notes", lang, notes=notes[:120]))
-            if not self._ask(steps):
+            if not self.context.workspace._ask(steps):
                 res = {"error": "Cancelled by user", "cancelled": True}
-                self._audit("apple_calendar", args, res, False)
+                self.context.workspace._audit("apple_calendar", args, res, False)
                 return res
 
             data, err = self._run_jxa(
@@ -1115,7 +1115,7 @@ class AppleProductivityMixin:
                 return {"error": err}
             if data.get("ok"):
                 data["action"] = f"Created event '{title}' ({data.get('calendar') or 'default calendar'}, {span})"
-                self._audit("apple_calendar", args, data, True)
+                self.context.workspace._audit("apple_calendar", args, data, True)
             return data
 
         return {"error": f"Unsupported Calendar action: {action} (valid: calendars / events / create)"}
@@ -1202,17 +1202,17 @@ class AppleProductivityMixin:
             raw_files = args.get("input_files") or []
             if isinstance(raw_files, str):
                 raw_files = [raw_files]
-            resolved_files = [self._resolve(p, must_exist=True) for p in raw_files if (p or "").strip()]
+            resolved_files = [self.context.workspace._resolve(p, must_exist=True) for p in raw_files if (p or "").strip()]
 
-            lang = getattr(self, "active_lang", "en")
+            lang = self.context.session.active_lang
             steps = [t("ask_sc_run", lang, name=exact)]
             if input_text:
                 steps.append(t("ask_sc_input_text", lang, text=input_text[:120]))
             if resolved_files:
-                steps.append(t("ask_sc_input_files", lang, n=len(resolved_files), files=", ".join(self._display(f) for f in resolved_files[:5])))
-            if not self._ask(steps):
+                steps.append(t("ask_sc_input_files", lang, n=len(resolved_files), files=", ".join(self.context.workspace._display(f) for f in resolved_files[:5])))
+            if not self.context.workspace._ask(steps):
                 res = {"error": "Cancelled by user", "cancelled": True}
-                self._audit("apple_shortcuts", args, res, False)
+                self.context.workspace._audit("apple_shortcuts", args, res, False)
                 return res
 
             tmp_in = None
@@ -1235,7 +1235,7 @@ class AppleProductivityMixin:
                 if proc.returncode != 0:
                     err_msg = (proc.stderr or proc.stdout or "").strip()[:240]
                     res = {"error": f"Failed to run shortcut '{exact}': {err_msg}"}
-                    self._audit("apple_shortcuts", args, res, True)
+                    self.context.workspace._audit("apple_shortcuts", args, res, True)
                     return res
 
                 output_text = ""
@@ -1255,7 +1255,7 @@ class AppleProductivityMixin:
                     "truncated": truncated,
                     "action": f"Ran shortcut '{exact}'",
                 }
-                self._audit("apple_shortcuts", args, res, True)
+                self.context.workspace._audit("apple_shortcuts", args, res, True)
                 return res
             except subprocess.TimeoutExpired:
                 return {"error": f"Shortcut '{exact}' timed out (exceeded 60s)"}
