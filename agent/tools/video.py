@@ -1,6 +1,5 @@
 """YouTube and Bilibili video search, creator lookup, and media metadata fetching."""
 
-import html as _html
 import json
 import re
 import shutil
@@ -9,9 +8,18 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 from ..catalog import CREATOR_SEARCH_URLS
+from .http_client import clean_html_fragment
 
 # YouTube search page ytInitialData embedded video card marker (https://www.youtube.com/results)
 _YT_VIDEO_RENDERER_MARKER = '"videoRenderer":{'
+
+
+def _json_lines(output):
+    for line in output.splitlines():
+        try:
+            yield json.loads(line)
+        except json.JSONDecodeError:
+            continue
 
 
 class VideoToolsMixin:
@@ -21,6 +29,21 @@ class VideoToolsMixin:
             sep = "&" if "?" in url else "?"
             url += f"{sep}autoplay=1"
         return url
+
+    def _bili_api(self, url, timeout=8, max_bytes=300000, headers=None):
+        kwargs = {"timeout": timeout, "max_bytes": max_bytes}
+        if headers is not None:
+            kwargs["headers"] = headers
+        raw = self.context.http._fetch_html(url, **kwargs)
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(data, dict) or data.get("code") != 0:
+            return None
+        return data
 
     # ---------- Video Search (yt-dlp + Bilibili official API) ----------
 
@@ -43,11 +66,7 @@ class VideoToolsMixin:
             except subprocess.TimeoutExpired:
                 continue
             entries = []
-            for line in proc.stdout.splitlines():
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+            for data in _json_lines(proc.stdout):
                 vid = data.get("id") or ""
                 raw_url = data.get("webpage_url") or data.get("original_url") or ""
                 if not raw_url:
@@ -310,19 +329,13 @@ class VideoToolsMixin:
             "https://api.bilibili.com/x/web-interface/search/type"
             "?search_type=bili_user&keyword=" + urllib.parse.quote(name)
         )
-        raw = self.context.http._fetch_html(
+        data = self._bili_api(
             api_url, timeout=15, max_bytes=500000,
             headers={"Referer": "https://search.bilibili.com/"},
         )
-        if not raw:
+        if not data:
             return []
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            return []
-        if data.get("code") != 0:
-            return []
-        result = data.get("data", {}).get("result") or []
+        result = (data.get("data") or {}).get("result") or []
         users = []
         for item in result[:5]:
             mid = item.get("mid")
@@ -335,24 +348,18 @@ class VideoToolsMixin:
         if order:
             params += f"&order={order}"
         url = f"https://api.bilibili.com/x/web-interface/search/type?{params}"
-        raw = self.context.http._fetch_html(
+        data = self._bili_api(
             url, timeout=15, max_bytes=1000000,
             headers={"Referer": "https://search.bilibili.com/"},
         )
-        if not raw:
-            return []
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            return []
-        if data.get("code") != 0:
+        if not data:
             return []
         entries = []
-        for item in (data.get("data", {}).get("result") or [])[:count]:
+        for item in ((data.get("data") or {}).get("result") or [])[:count]:
             bvid = item.get("bvid")
             if not bvid:
                 continue
-            title = _html.unescape(re.sub(r"<[^>]+>", "", item.get("title") or ""))
+            title = clean_html_fragment(item.get("title"), separator="", collapse=False)
             entries.append({
                 "title": title,
                 "url": f"https://www.bilibili.com/video/{bvid}",
@@ -377,11 +384,7 @@ class VideoToolsMixin:
             return []
         channels = []
         seen_urls = set()
-        for line in proc.stdout.splitlines():
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        for data in _json_lines(proc.stdout):
             channel_url = data.get("channel_url") or data.get("uploader_url") or ""
             channel_name = data.get("channel") or data.get("uploader") or name
             if channel_url and "youtube.com" in channel_url and channel_url not in seen_urls:
@@ -406,14 +409,11 @@ class VideoToolsMixin:
     def _resolve_bili_bvid(self, vid):
         """Resolve numeric Bilibili aid -> real BV id via official API; returns None on failure."""
         try:
-            raw = self.context.http._fetch_html(
+            data = self._bili_api(
                 f"https://api.bilibili.com/x/web-interface/view?aid={vid}",
                 timeout=8, max_bytes=300000,
             )
-            if not raw:
-                return None
-            data = json.loads(raw)
-            if data.get("code") == 0 and data.get("data", {}).get("bvid"):
+            if data and (data.get("data") or {}).get("bvid"):
                 return data["data"]["bvid"]
         except Exception:
             pass
@@ -422,14 +422,11 @@ class VideoToolsMixin:
     def _resolve_bili_view(self, bvid):
         """Fetch Bilibili title and view count by BV id (fills titles missing from yt-dlp flat listings)."""
         try:
-            raw = self.context.http._fetch_html(
+            data = self._bili_api(
                 f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}",
                 timeout=8, max_bytes=300000,
             )
-            if not raw:
-                return None
-            data = json.loads(raw)
-            if data.get("code") == 0 and data.get("data"):
+            if data and data.get("data"):
                 info = data["data"]
                 return {
                     "title": info.get("title") or "",
@@ -459,11 +456,7 @@ class VideoToolsMixin:
             cmd.append(page)
             proc = subprocess.run(cmd, timeout=60, capture_output=True, text=True)
             items = []
-            for line in proc.stdout.splitlines():
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+            for data in _json_lines(proc.stdout):
                 item_url = data.get("webpage_url") or data.get("url") or data.get("id") or ""
                 items.append({
                     "title": (data.get("title") or "").strip(),
@@ -495,11 +488,7 @@ class VideoToolsMixin:
             + [target],
             timeout=60, capture_output=True, text=True,
         )
-        for line in proc.stdout.splitlines():
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        for data in _json_lines(proc.stdout):
             parts = [
                 f"Title: {data.get('title') or 'Untitled'}",
                 f"Creator: {data.get('uploader') or data.get('channel') or 'Unknown'}",

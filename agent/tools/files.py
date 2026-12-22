@@ -1,6 +1,7 @@
 """Local filesystem, search, archive, and backup tools."""
 
 import datetime as _dt
+import fnmatch
 import json
 import os
 import re
@@ -56,6 +57,34 @@ def _is_sensitive_path(real_path):
     if "keychains" in norm_parts and "library" in norm_parts:
         return True
     return False
+
+
+def _glob_parts_match(path_parts, pat_parts):
+    matched = [False] * (len(path_parts) + 1)
+    matched[0] = True
+    for pat in pat_parts:
+        if pat == "**":
+            for i in range(1, len(matched)):
+                matched[i] = matched[i] or matched[i - 1]
+        else:
+            matched = [False] + [
+                matched[i] and fnmatch.fnmatchcase(path_parts[i], pat)
+                for i in range(len(path_parts))
+            ]
+    return matched[-1]
+
+
+def _matches_file_glob(name, relative, pattern):
+    pat = pattern.strip().replace("\\", "/")
+    while pat.startswith("./"):
+        pat = pat[2:]
+    if not pat:
+        return True
+    if "/" not in pat:
+        return fnmatch.fnmatchcase(name, pat)
+    rel_parts = [p for p in relative.replace("\\", "/").split("/") if p and p != "."]
+    pat_parts = [p for p in pat.split("/") if p and p != "."]
+    return _glob_parts_match(rel_parts, pat_parts)
 
 
 def _decode_text_preserving_encoding(raw_bytes):
@@ -678,6 +707,12 @@ class FileToolsMixin:
         mode = (args.get("mode") or "content").strip().lower()
         if mode not in ("content", "rename"):
             return {"error": "mode must be 'content' or 'rename'"}
+        raw_glob = args.get("file_glob")
+        if raw_glob is not None and not isinstance(raw_glob, str):
+            return {"error": "file_glob must be a string"}
+        file_glob = (raw_glob or "").strip()
+        if mode == "rename" and file_glob:
+            return {"error": "file_glob is supported only in content mode"}
 
         case_sensitive = bool(args.get("case_sensitive", True if mode == "content" else False))
         dry_run = bool(args.get("dry_run", False))
@@ -773,21 +808,24 @@ class FileToolsMixin:
         }
         candidates = []
         if os.path.isfile(target):
-            candidates.append(target)
+            name = os.path.basename(target)
+            rel = self.context.workspace._display(target)
+            if not file_glob or _matches_file_glob(name, rel, file_glob):
+                candidates = [target]
         elif os.path.isdir(target):
             for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
                 dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in _EXCLUDE_SET]
-                for fname in sorted(filenames):
-                    if fname.startswith("."):
+                for name in sorted(filenames):
+                    fpath = os.path.join(dirpath, name)
+                    if name.startswith(".") or os.path.islink(fpath):
                         continue
-                    ext = os.path.splitext(fname)[1].lstrip(".").lower()
-                    if exts and ext not in exts:
+                    ext = os.path.splitext(name)[1].lstrip(".").lower()
+                    if (exts and ext not in exts) or (not exts and not file_glob and ext not in TEXT_EXTS):
                         continue
-                    if not exts and ext not in TEXT_EXTS:
+                    relative = os.path.relpath(fpath, target)
+                    if file_glob and not _matches_file_glob(name, relative, file_glob):
                         continue
-                    full = os.path.join(dirpath, fname)
-                    if not os.path.islink(full):
-                        candidates.append(full)
+                    candidates.append(fpath)
                     if len(candidates) >= 200:
                         break
                 if len(candidates) >= 200:

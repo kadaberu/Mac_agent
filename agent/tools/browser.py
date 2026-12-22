@@ -148,6 +148,17 @@ class BrowserToolsMixin:
             matched.append(t)
         return matched, ""
 
+    def _select_tabs(self, tabs, index, query, regex_str, missing_error):
+        if index is not None:
+            try:
+                idx_int = int(index)
+            except (TypeError, ValueError):
+                return None, "index must be a positive integer"
+            return [tab for tab in tabs if tab["index"] == idx_int], ""
+        if not query and not regex_str:
+            return None, missing_error
+        return self._filter_tabs(tabs, query=query, regex_str=regex_str)
+
     def _tool_browser_tabs(self, args):
         """Bidirectional Safari tab control: current / list / switch / close / close_duplicates."""
         action = (args.get("action") or "current").strip().lower()
@@ -183,23 +194,14 @@ class BrowserToolsMixin:
             }
 
         if action == "switch":
-            target = None
-            if req_index is not None:
-                try:
-                    idx_int = int(req_index)
-                    target = next((t for t in tabs if t["index"] == idx_int), None)
-                except (TypeError, ValueError):
-                    return {"error": "index must be a positive integer"}
-            else:
-                if not query and not regex_str:
-                    return {"error": "switch requires index, query, or regex"}
-                filtered, ferr = self._filter_tabs(tabs, query=query, regex_str=regex_str)
-                if ferr:
-                    return {"error": ferr}
-                if filtered:
-                    target = filtered[0]
-            if not target:
+            selected, ferr = self._select_tabs(
+                tabs, req_index, query, regex_str, "switch requires index, query, or regex",
+            )
+            if ferr:
+                return {"error": ferr}
+            if not selected:
                 return {"error": "No matching Safari tab found"}
+            target = selected[0]
 
             w_i, t_i = int(target["window"]), int(target["tab"])
             if w_i < 1 or t_i < 1:
@@ -241,18 +243,12 @@ class BrowserToolsMixin:
             if not to_close:
                 return {"ok": True, "browser": "Safari", "closed": 0, "action": "No duplicate Safari tabs found"}
         else:
-            if req_index is not None:
-                try:
-                    idx_int = int(req_index)
-                except (TypeError, ValueError):
-                    return {"error": "index must be a positive integer"}
-                to_close = [t for t in tabs if t["index"] == idx_int]
-            else:
-                if not query and not regex_str:
-                    return {"error": "close requires index, query, or regex (to avoid closing all tabs accidentally)"}
-                to_close, ferr = self._filter_tabs(tabs, query=query, regex_str=regex_str)
-                if ferr:
-                    return {"error": ferr}
+            to_close, ferr = self._select_tabs(
+                tabs, req_index, query, regex_str,
+                "close requires index, query, or regex (to avoid closing all tabs accidentally)",
+            )
+            if ferr:
+                return {"error": ferr}
             if not to_close:
                 return {"error": "No matching Safari tabs found to close"}
 

@@ -180,6 +180,7 @@ function run(argv) {
   const th = Math.round(frac[3] * screen.height);
   win.position = [tx, ty];
   win.size = [tw, th];
+  // Re-apply position after shrinking so macOS WindowServer does not keep wide windows clamped.
   try { win.position = [tx, ty]; } catch (e) {}
   return JSON.stringify({
     ok: true,
@@ -335,21 +336,23 @@ class SystemToolsMixin:
                 target = name
             if not os.path.isdir(target):
                 return {"error": f"Application not found: {name}"}
+
+        def opened(app_label):
+            result = {"ok": True, "action": f"Opened {app_label}"}
+            if resolved_files:
+                result.update(
+                    app=app_label,
+                    paths=disp_files,
+                    action=f"Opened {', '.join(disp_files[:3])} in {app_label}",
+                )
+            return self.context.workspace._audit("app_control", args, result, True)
+
         try:
             if target is None:
                 cmd = ["open", "-a", name] + resolved_files
                 proc = subprocess.run(cmd, timeout=15, capture_output=True, text=True)
                 if proc.returncode == 0:
-                    if resolved_files:
-                        result = {
-                            "ok": True,
-                            "app": name,
-                            "paths": disp_files,
-                            "action": f"Opened {', '.join(disp_files[:3])} in {name}",
-                        }
-                    else:
-                        result = {"ok": True, "action": f"Opened {name}"}
-                    return self.context.workspace._audit("app_control", args, result, True)
+                    return opened(name)
             candidates = [target] if target else self._find_app(name)
             if not candidates:
                 return {"error": f"Application not found: {name}"}
@@ -361,16 +364,7 @@ class SystemToolsMixin:
                     app_label = os.path.basename(candidate)
                     if app_label.lower().endswith(".app"):
                         app_label = app_label[:-4]
-                    if resolved_files:
-                        result = {
-                            "ok": True,
-                            "app": app_label,
-                            "paths": disp_files,
-                            "action": f"Opened {', '.join(disp_files[:3])} in {app_label}",
-                        }
-                    else:
-                        result = {"ok": True, "action": f"Opened {app_label}"}
-                    return self.context.workspace._audit("app_control", args, result, True)
+                    return opened(app_label)
                 last_err = (proc.stderr or "").strip()[:200]
             return {"error": f"Failed to open {os.path.basename(candidates[0])}: {last_err}"}
         except Exception as exc:

@@ -210,6 +210,82 @@ class TestFiles(AgentCase):
         })
         self.assertIn("collision", col["error"].lower())
 
+    def test_regex_replace_file_glob_filters_names_and_relative_paths(self):
+        root = os.path.join(self.tmpdir, "glob")
+        os.makedirs(os.path.join(root, "src", "nested"))
+        paths = [
+            os.path.join(root, "src", "one.py"),
+            os.path.join(root, "src", "nested", "two.py"),
+            os.path.join(root, "src", "skip.txt"),
+            os.path.join(root, "src", "app.swift"),
+        ]
+        for path in paths:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("TOKEN")
+
+        with patch.object(self.a.workspace, "_ask", return_value=True):
+            # Single-segment wildcard does not cross directory boundaries.
+            result = self.a.tools.execute_tool("regex_replace", {
+                "path": "glob",
+                "pattern": "TOKEN",
+                "replacement": "ONE",
+                "file_glob": " src/*.py ",
+            })
+            self.assertEqual(result["files_changed"], 1)
+            with open(paths[0], encoding="utf-8-sig") as fh:
+                self.assertEqual(fh.read(), "ONE")
+            with open(paths[1], encoding="utf-8-sig") as fh:
+                self.assertEqual(fh.read(), "TOKEN")
+
+            # Recursive ** glob matches nested directories too.
+            rec = self.a.tools.execute_tool("regex_replace", {
+                "path": "glob",
+                "pattern": "TOKEN",
+                "replacement": "NESTED",
+                "file_glob": "src/**/*.py",
+            })
+            self.assertEqual(rec["files_changed"], 1)
+            with open(paths[1], encoding="utf-8-sig") as fh:
+                self.assertEqual(fh.read(), "NESTED")
+
+            # Explicit file_glob also reaches plain-text extensions outside TEXT_EXTS (e.g. .swift).
+            swift = self.a.tools.execute_tool("regex_replace", {
+                "path": "glob",
+                "pattern": "TOKEN",
+                "replacement": "SWIFT_OK",
+                "file_glob": "*.swift",
+            })
+            self.assertEqual(swift["files_changed"], 1)
+            with open(paths[3], encoding="utf-8-sig") as fh:
+                self.assertEqual(fh.read(), "SWIFT_OK")
+            with open(paths[2], encoding="utf-8-sig") as fh:
+                self.assertEqual(fh.read(), "TOKEN")
+
+        direct = self.a.tools.execute_tool("regex_replace", {
+            "path": "glob/src/one.py",
+            "pattern": "ONE",
+            "replacement": "DIRECT",
+            "file_glob": "*.py",
+            "dry_run": True,
+        })
+        self.assertEqual(direct["files_changed"], 1)
+        direct_miss = self.a.tools.execute_tool("regex_replace", {
+            "path": "glob/src/one.py",
+            "pattern": "ONE",
+            "replacement": "DIRECT",
+            "file_glob": "*.txt",
+            "dry_run": True,
+        })
+        self.assertEqual(direct_miss["files_changed"], 0)
+        rejected = self.a.tools.execute_tool("regex_replace", {
+            "path": "glob/src",
+            "mode": "rename",
+            "pattern": "one",
+            "replacement": "two",
+            "file_glob": "*.py",
+        })
+        self.assertIn("only in content mode", rejected["error"])
+
     def test_undo_move_delete_and_batch_rename(self):
         self.a.runtime.audit_log = os.path.join(self.tmpdir, "audit.log")
         self.a.runtime.trash_dir = os.path.join(self.tmpdir, "trash")

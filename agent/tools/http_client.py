@@ -1,6 +1,7 @@
 """HTTP curl transport, proxy auto-probing, thread-safe TTL caches, HTML text/link extraction, and browser opening."""
 
 import html as _html
+from html.parser import HTMLParser
 import ipaddress
 import os
 import re
@@ -28,6 +29,102 @@ _JS_STUB_RE = re.compile(
     r"please enable cookies|请开启\s*javascript|请启用\s*javascript|浏览器不支持\s*javascript",
     re.I,
 )
+
+
+def clean_html_fragment(fragment, separator=" ", collapse=True):
+    """Strip markup from a small HTML fragment and decode entities."""
+    text = re.sub(r"<[^>]+>", separator, fragment or "")
+    text = _html.unescape(text).strip()
+    return re.sub(r"\s+", " ", text) if collapse else text
+
+
+def parse_curl_meta(raw):
+    """Split curl -w status/redirect trailer from response payload (bytes or str)."""
+    is_bytes = isinstance(raw, bytes)
+    status_marker = b"\n__HTTP_CODE__:" if is_bytes else "\n__HTTP_CODE__:"
+    redirect_marker = b"\n__REDIRECT_URL__:" if is_bytes else "\n__REDIRECT_URL__:"
+    idx = raw.rfind(status_marker)
+    if idx == -1:
+        return raw, None, ""
+    body = raw[:idx]
+    code_part, has_redirect, redirect_part = raw[idx + len(status_marker):].partition(redirect_marker)
+    if is_bytes:
+        code_text = code_part.strip().decode("ascii", errors="ignore")
+        redirect_url = redirect_part.strip().decode("utf-8", errors="replace") if has_redirect else ""
+    else:
+        code_text = code_part.strip()
+        redirect_url = redirect_part.strip() if has_redirect else ""
+    return body, (int(code_text) if code_text.isdigit() else None), redirect_url
+
+
+class _HtmlExtractor(HTMLParser):
+    """Single-pass stdlib HTML parser for clean page text, metadata, and link extraction."""
+
+    _TEXT_SKIP = frozenset({"head", "script", "style", "noscript", "svg", "nav", "footer", "aside"})
+    _LINK_SKIP = frozenset({"script", "style", "noscript", "svg"})
+    _BLOCK_TAGS = frozenset({"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "section", "article", "blockquote"})
+
+    def __init__(self, *, links_only=False):
+        super().__init__(convert_charrefs=True)
+        self.links_only = links_only
+        self.title_parts = []
+        self.description = ""
+        self.body_parts = []
+        self.links = []
+        self._in_title = False
+        self._skip_depth = 0
+        self._link_href = None
+        self._link_parts = []
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs if k}
+        if not self.links_only:
+            if t == "title":
+                self._in_title = True
+                return
+            if t == "meta" and attr_map.get("name", "").strip().lower() == "description" and not self.description:
+                self.description = attr_map.get("content", "").strip()
+                return
+            if t in self._TEXT_SKIP:
+                self._skip_depth += 1
+                return
+            if self._skip_depth == 0 and t == "br":
+                self.body_parts.append("\n")
+        else:
+            if t in self._LINK_SKIP:
+                self._skip_depth += 1
+            elif self._skip_depth == 0 and t == "a" and "href" in attr_map:
+                self._link_href = attr_map["href"].strip()
+                self._link_parts = []
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if not self.links_only:
+            if t == "title":
+                self._in_title = False
+            elif t in self._TEXT_SKIP and self._skip_depth > 0:
+                self._skip_depth -= 1
+            elif self._skip_depth == 0 and t in self._BLOCK_TAGS:
+                self.body_parts.append("\n")
+            elif self._skip_depth == 0 and t in ("td", "th"):
+                self.body_parts.append(" ")
+        else:
+            if t in self._LINK_SKIP and self._skip_depth > 0:
+                self._skip_depth -= 1
+            elif t == "a" and self._link_href is not None:
+                self.links.append((self._link_href, " ".join(self._link_parts)))
+                self._link_href = None
+                self._link_parts = []
+
+    def handle_data(self, data):
+        if not self.links_only:
+            if self._in_title:
+                self.title_parts.append(data)
+            elif self._skip_depth == 0:
+                self.body_parts.append(data)
+        elif self._skip_depth == 0 and self._link_href is not None:
+            self._link_parts.append(data)
 
 
 class HttpClient:
@@ -296,14 +393,6 @@ class HttpClient:
                     return COMMON_SITES[key]
         return None
 
-    @staticmethod
-    def _site_from_text(text):
-        if re.search(r"B站|bilibili|哔哩哔哩", text, re.I):
-            return "bilibili"
-        if re.search(r"YouTube|youtube|油管", text, re.I):
-            return "youtube"
-        return None
-
     # ---------- Browser Launch ----------
 
     @staticmethod
@@ -419,21 +508,7 @@ class HttpClient:
             if proc.returncode != 0 or not proc.stdout:
                 return None
 
-            raw = proc.stdout
-            status_code = None
-            redirect_url = ""
-            status_marker = b"\n__HTTP_CODE__:"
-            redirect_marker = b"\n__REDIRECT_URL__:"
-            marker_idx = raw.rfind(status_marker)
-            if marker_idx != -1:
-                metadata = raw[marker_idx + len(status_marker):]
-                code_bytes, has_redirect, redirect_bytes = metadata.partition(redirect_marker)
-                raw = raw[:marker_idx]
-                code_text = code_bytes.strip().decode("ascii", errors="ignore")
-                if code_text.isdigit():
-                    status_code = int(code_text)
-                if has_redirect:
-                    redirect_url = redirect_bytes.strip().decode("utf-8", errors="replace")
+            raw, status_code, redirect_url = parse_curl_meta(proc.stdout)
 
             if status_code in redirect_codes:
                 if not redirect_url:
@@ -504,26 +579,13 @@ class HttpClient:
     @staticmethod
     def _html_to_text(raw_html):
         """Extract page title, meta description, and clean body text (stripping scripts/styles/nav/footer)."""
-        title_m = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw_html)
-        title = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", "", title_m.group(1)))).strip() if title_m else ""
-        desc_m = re.search(
-            r'(?is)<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']',
-            raw_html,
-        ) or re.search(
-            r'(?is)<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']description["\']',
-            raw_html,
-        )
-        desc = re.sub(r"\s+", " ", _html.unescape(desc_m.group(1))).strip() if desc_m else ""
-
-        cleaned = re.sub(r"(?s)<!--.*?-->", " ", raw_html)
-        cleaned = re.sub(r"(?is)<(head|script|style|noscript|svg|nav|footer|aside)[^>]*>.*?</\1>", " ", cleaned)
-        cleaned = re.sub(r"(?is)<br\s*/?>", "\n", cleaned)
-        cleaned = re.sub(r"(?is)</(p|div|h[1-6]|li|tr|section|article|blockquote)>", "\n", cleaned)
-        cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
-        cleaned = _html.unescape(cleaned)
-        lines = [re.sub(r"[ \t\xa0\u2002\u2003]+", " ", line).strip() for line in cleaned.splitlines()]
-        body = "\n".join(line for line in lines if line)
-        body = re.sub(r"\n{3,}", "\n\n", body)
+        parser = _HtmlExtractor()
+        parser.feed(raw_html or "")
+        parser.close()
+        title = " ".join("".join(parser.title_parts).split())
+        desc = " ".join(parser.description.split())
+        lines = [" ".join(line.split()) for line in "".join(parser.body_parts).splitlines()]
+        body = re.sub(r"\n{3,}", "\n\n", "\n".join(line for line in lines if line))
 
         header_parts = []
         if title:
@@ -536,17 +598,18 @@ class HttpClient:
 
     @staticmethod
     def _extract_links_from_html(raw_html, base_url, limit=30):
-        cleaned = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw_html or "")
+        parser = _HtmlExtractor(links_only=True)
+        parser.feed(raw_html or "")
+        parser.close()
         links = []
         seen = set()
-        for href, inner in re.findall(r'(?is)<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', cleaned):
-            href = _html.unescape(href).strip()
+        for href, raw_text in parser.links:
             if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
                 continue
             full = urllib.parse.urljoin(base_url, href)
             if not full.startswith(("http://", "https://")) or full in seen:
                 continue
-            txt = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", inner))).strip()
+            txt = " ".join(raw_text.split())
             if not txt:
                 continue
             seen.add(full)

@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from ..catalog import SEARCH_URLS
 from ..config import MAX_READ_CHARS, MAX_TOOL_RESULT_CHARS, TOOL_PACKS, WEB_CACHE_TTL
 from .browser import is_current_page_ref
+from .http_client import clean_html_fragment, parse_curl_meta
 from .instant_data import fetch_instant_answer
 from .macos_native import native_render_webpage
 
@@ -312,16 +313,30 @@ class WebSearchMixin:
         ).lower()
         return any(tok in hay for tok in tokens)
 
+    def _collect_search_results(self, raw, query, engine, marker, items, limit, snippet_limit=220):
+        if not raw:
+            return []
+        if marker not in raw:
+            self.context.http._note_structure_drift(query, engine, f"missing {marker}")
+            return []
+        results = []
+        seen = set()
+        for target_url, title, snippet in items:
+            if not target_url.startswith("http") or not title or target_url in seen:
+                continue
+            seen.add(target_url)
+            results.append({"title": title, "url": target_url, "snippet": snippet[:snippet_limit]})
+            if len(results) >= limit:
+                break
+        if not results:
+            self.context.http._note_structure_drift(query, engine, "parsed 0 items from non-empty HTML")
+        return results
+
     def _search_bing(self, query, use_cn=False, limit=8, freshness=""):
         if use_cn:
             url = "https://cn.bing.com/search?q=" + urllib.parse.quote(query)
         else:
-            if re.search(r"[\u3040-\u30ff]", query):
-                mkt = "ja-JP"
-            elif re.search(r"[\u4e00-\u9fff]", query):
-                mkt = "zh-CN"
-            else:
-                mkt = "en-US"
+            mkt = "ja-JP" if re.search(r"[\u3040-\u30ff]", query) else ("zh-CN" if re.search(r"[\u4e00-\u9fff]", query) else "en-US")
             url = f"https://www.bing.com/search?q={urllib.parse.quote(query)}&mkt={mkt}&setlang={mkt}"
         bing_ez = {"day": "ez1", "week": "ez2", "month": "ez3"}.get(freshness)
         if bing_ez:
@@ -329,40 +344,23 @@ class WebSearchMixin:
         raw = self.context.http._fetch_html(url, timeout=15, use_proxy=(False if use_cn else None))
         if not raw:
             return []
-        engine_label = "bing_cn" if use_cn else "bing_intl"
-        if _BING_RESULT_MARKER not in raw:
-            self.context.http._note_structure_drift(query, engine_label, f"missing {_BING_RESULT_MARKER}")
-            return []
-        results = []
-        seen = set()
+        items = []
         for block in re.findall(r'<li class="b_algo"[^>]*>.*?</li>', raw, re.S):
             m = re.search(r'<h2[^>]*>.*?<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
             if not m:
                 continue
-            target_url = self._unwrap_bing_url(m.group(1))
-            if not target_url.startswith("http") or target_url in seen:
-                continue
-            title = re.sub(r"<[^>]+>", "", _html.unescape(m.group(2))).strip()
             sn = re.search(r'<p[^>]*>(.*?)</p>', block, re.S)
-            snippet = re.sub(r"<[^>]+>", "", _html.unescape(sn.group(1))).strip() if sn else ""
-            snippet = re.sub(r"[\s\u2002\u2003]+", " ", snippet)
-            if title:
-                seen.add(target_url)
-                results.append({"title": title, "url": target_url, "snippet": snippet[:220]})
-                if len(results) >= limit:
-                    break
-        if not results:
-            self.context.http._note_structure_drift(query, engine_label, "parsed 0 items from non-empty HTML")
-            return []
-        if not self._bing_results_relevant(results, query):
-            return []
-        return results
+            items.append((
+                self._unwrap_bing_url(m.group(1)),
+                clean_html_fragment(m.group(2), separator="", collapse=False),
+                clean_html_fragment(sn.group(1), separator="") if sn else "",
+            ))
+        results = self._collect_search_results(raw, query, "bing_cn" if use_cn else "bing_intl", _BING_RESULT_MARKER, items, limit)
+        return results if results and self._bing_results_relevant(results, query) else []
 
     @staticmethod
     def _brave_cite_to_url(cite_html):
-        txt = re.sub(r"<[^>]+>", " ", cite_html or "")
-        txt = _html.unescape(txt)
-        txt = re.sub(r"\s+", " ", txt).strip()
+        txt = clean_html_fragment(cite_html)
         if not txt:
             return ""
         txt = re.sub(r"^(https?://)\s+", r"\1", txt, flags=re.I)
@@ -371,13 +369,12 @@ class WebSearchMixin:
         parts = [p.strip() for p in re.split(r"\s*[›»]\s*", txt) if p.strip()]
         if not parts:
             return ""
-        base = parts[0].replace(" ", "")
         rest = []
         for seg in parts[1:]:
             if "..." in seg or "…" in seg:
                 break
             rest.append(seg.replace(" ", ""))
-        url = base + ("/" + "/".join(rest) if rest else "")
+        url = parts[0].replace(" ", "") + ("/" + "/".join(rest) if rest else "")
         return url if re.match(r"^https?://[^\s]+$", url) else ""
 
     def _search_brave(self, query, limit=8, freshness=""):
@@ -388,37 +385,20 @@ class WebSearchMixin:
         raw = self.context.http._fetch_html(url, timeout=12)
         if not raw:
             return []
-        if _BRAVE_RESULT_MARKER not in raw:
-            self.context.http._note_structure_drift(query, "brave", f"missing {_BRAVE_RESULT_MARKER}")
-            return []
-        results = []
-        seen = set()
+        items = []
         for block in raw.split(_BRAVE_RESULT_MARKER)[1:]:
             t_m = re.search(r'search-snippet-title[^>]*>(.*?)</div>', block, re.S)
             if not t_m:
                 continue
-            title = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", t_m.group(1)))).strip()
-            if not title:
-                continue
             u_m = re.search(r'<a[^>]+href="(https?://[^"]+)"', block)
-            target_url = _html.unescape(u_m.group(1)) if u_m else ""
-            if not target_url:
-                c_m = re.search(r"<cite[^>]*>(.*?)</cite>", block, re.S)
-                target_url = self._brave_cite_to_url(c_m.group(1)) if c_m else ""
-            if not target_url.startswith("http") or target_url in seen:
-                continue
+            c_m = None if u_m else re.search(r"<cite[^>]*>(.*?)</cite>", block, re.S)
+            target_url = _html.unescape(u_m.group(1)) if u_m else (self._brave_cite_to_url(c_m.group(1)) if c_m else "")
             s_m = (
                 re.search(r'generic-snippet.*?<div class="content[^>]*>(.*?)</div>', block, re.S)
                 or re.search(r'class="[^"]*snippet-description[^"]*"[^>]*>(.*?)</(?:div|p)>', block, re.S)
             )
-            snippet = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", s_m.group(1)))).strip() if s_m else ""
-            seen.add(target_url)
-            results.append({"title": title, "url": target_url, "snippet": snippet[:260]})
-            if len(results) >= limit:
-                break
-        if not results:
-            self.context.http._note_structure_drift(query, "brave", "parsed 0 items from non-empty HTML")
-        return results
+            items.append((target_url, clean_html_fragment(t_m.group(1)), clean_html_fragment(s_m.group(1)) if s_m else ""))
+        return self._collect_search_results(raw, query, "brave", _BRAVE_RESULT_MARKER, items, limit, snippet_limit=260)
 
     def _search_duckduckgo(self, query, limit=8, freshness=""):
         url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
@@ -428,45 +408,26 @@ class WebSearchMixin:
         raw = self.context.http._fetch_html(url, timeout=15)
         if not raw:
             return []
-        if _DDG_RESULT_MARKER not in raw:
-            self.context.http._note_structure_drift(query, "duckduckgo", f"missing {_DDG_RESULT_MARKER}")
-            return []
-        results = []
-        seen = set()
         blocks = re.findall(r'<div class="result results_links[^>]*>.*?</div>\s*</div>', raw, re.S)
-        if not blocks:
-            for href, title_html in re.findall(
-                r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', raw, re.S
-            ):
-                target_url = self._unwrap_ddg_url(href)
-                title = re.sub(r"<[^>]+>", "", _html.unescape(title_html)).strip()
-                if target_url.startswith("http") and title and target_url not in seen:
-                    seen.add(target_url)
-                    results.append({"title": title, "url": target_url, "snippet": ""})
-                    if len(results) >= limit:
-                        break
-            if not results:
-                self.context.http._note_structure_drift(query, "duckduckgo", "parsed 0 items from non-empty HTML")
-            return results
-        for block in blocks:
-            m = re.search(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
-            if not m:
-                continue
-            target_url = self._unwrap_ddg_url(m.group(1))
-            if not target_url.startswith("http") or target_url in seen:
-                continue
-            title = re.sub(r"<[^>]+>", "", _html.unescape(m.group(2))).strip()
-            sn = re.search(r'class="result__snippet"[^>]*>(.*?)</(?:a|div)>', block, re.S)
-            snippet = re.sub(r"<[^>]+>", "", _html.unescape(sn.group(1))).strip() if sn else ""
-            snippet = re.sub(r"\s+", " ", snippet)
-            if title:
-                seen.add(target_url)
-                results.append({"title": title, "url": target_url, "snippet": snippet[:220]})
-                if len(results) >= limit:
-                    break
-        if not results:
-            self.context.http._note_structure_drift(query, "duckduckgo", "parsed 0 items from non-empty HTML")
-        return results
+        link_pat = r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>'
+        if blocks:
+            items = []
+            for block in blocks:
+                m = re.search(link_pat, block, re.S)
+                if not m:
+                    continue
+                sn = re.search(r'class="result__snippet"[^>]*>(.*?)</(?:a|div)>', block, re.S)
+                items.append((
+                    self._unwrap_ddg_url(m.group(1)),
+                    clean_html_fragment(m.group(2), separator="", collapse=False),
+                    clean_html_fragment(sn.group(1), separator="") if sn else "",
+                ))
+        else:
+            items = [
+                (self._unwrap_ddg_url(href), clean_html_fragment(title_html, separator="", collapse=False), "")
+                for href, title_html in re.findall(link_pat, raw, re.S)
+            ]
+        return self._collect_search_results(raw, query, "duckduckgo", _DDG_RESULT_MARKER, items, limit)
 
     def _race_search(self, engines):
         """Race the top two search engines concurrently; take first non-empty result, then fall back sequentially."""
@@ -523,70 +484,35 @@ class WebSearchMixin:
             return cached
         results = []
         engine_used = ""
-        if site in ("bilibili", "b站", "哔哩哔哩"):
-            videos = self._bili_search_videos(raw_query, 6)
-            if videos:
-                engine_used = "bilibili_api"
-                results = [
-                    {
-                        "title": v["title"],
-                        "url": v["url"],
-                        "snippet": f"Views: {v.get('view_count') or 'unknown'}",
-                    }
-                    for v in videos
-                ]
-        elif site in ("youtube", "油管"):
-            videos = None
-            if shutil.which("yt-dlp"):
-                videos, _ = self._ytdlp_search("ytsearch", 6, raw_query)
-            if videos:
-                engine_used = "yt-dlp"
+        if site in ("bilibili", "b站", "哔哩哔哩", "youtube", "油管"):
+            if site in ("bilibili", "b站", "哔哩哔哩"):
+                videos = self._bili_search_videos(raw_query, 6)
+                engine_used = "bilibili_api" if videos else ""
             else:
-                videos = self._yt_web_search(raw_query, 6)
+                videos = (self._ytdlp_search("ytsearch", 6, raw_query)[0] if shutil.which("yt-dlp") else None)
                 if videos:
-                    engine_used = "youtube_web"
-            if videos:
-                results = [
-                    {
-                        "title": v["title"],
-                        "url": v["url"],
-                        "snippet": f"Views: {v.get('view_count') or 'unknown'}",
-                    }
-                    for v in videos
-                ]
+                    engine_used = "yt-dlp"
+                else:
+                    videos = self._yt_web_search(raw_query, 6)
+                    engine_used = "youtube_web" if videos else ""
+            results = [
+                {"title": v["title"], "url": v["url"], "snippet": f"Views: {v.get('view_count') or 'unknown'}"}
+                for v in (videos or [])
+            ]
         else:
             is_chinese = self._is_chinese_query(effective_query)
+            engines = {
+                "brave": lambda: self._search_brave(effective_query, freshness=freshness),
+                "bing_cn": lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness),
+                "bing_intl": lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness),
+                "duckduckgo": lambda: self._search_duckduckgo(effective_query, freshness=freshness),
+            }
+            bing_pair = ("bing_cn", "bing_intl") if is_chinese else ("bing_intl", "bing_cn")
             if site == "duckduckgo":
-                bing_order = (
-                    [
-                        ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
-                        ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
-                    ]
-                    if is_chinese
-                    else [
-                        ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
-                        ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
-                    ]
-                )
-                order = [
-                    ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
-                    ("brave", lambda: self._search_brave(effective_query, freshness=freshness)),
-                ] + bing_order
-            elif is_chinese:
-                order = [
-                    ("brave", lambda: self._search_brave(effective_query, freshness=freshness)),
-                    ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
-                    ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
-                    ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
-                ]
+                keys = ("duckduckgo", "brave") + bing_pair
             else:
-                order = [
-                    ("brave", lambda: self._search_brave(effective_query, freshness=freshness)),
-                    ("bing_intl", lambda: self._search_bing(effective_query, use_cn=False, freshness=freshness)),
-                    ("duckduckgo", lambda: self._search_duckduckgo(effective_query, freshness=freshness)),
-                    ("bing_cn", lambda: self._search_bing(effective_query, use_cn=True, freshness=freshness)),
-                ]
-            engine_used, results = self._race_search(order)
+                keys = ("brave", bing_pair[0], "duckduckgo", bing_pair[1])
+            engine_used, results = self._race_search([(k, engines[k]) for k in keys])
         if results:
             self.context.http._cache_put("_search_cache", cache_key, (engine_used, results), max_size=64, ttl=WEB_CACHE_TTL)
         return engine_used, results
@@ -1030,17 +956,7 @@ class WebSearchMixin:
                     stdout = proc.stdout or ""
                     if isinstance(stdout, bytes):
                         stdout = stdout.decode("utf-8", errors="replace")
-                    status_code = None
-                    redirect_url = ""
-                    marker = "\n__HTTP_CODE__:"
-                    marker_idx = stdout.rfind(marker)
-                    if marker_idx != -1:
-                        metadata = stdout[marker_idx + len(marker):]
-                        code_text, has_redirect, redirect_text = metadata.partition("\n__REDIRECT_URL__:")
-                        if code_text.strip().isdigit():
-                            status_code = int(code_text.strip())
-                        if has_redirect:
-                            redirect_url = redirect_text.strip()
+                    _, status_code, redirect_url = parse_curl_meta(stdout)
 
                     if status_code is not None and 300 <= status_code < 400:
                         if status_code not in redirect_codes or not redirect_url:
@@ -1093,33 +1009,25 @@ class WebSearchMixin:
 
     # ---------- Search and URL recovery ----------
 
+    def _append_synthetic_tool_turn(self, name, args, result, system_note, content="", max_chars=None):
+        append = self.context.session.append_message
+        append({"role": "assistant", "content": content, "tool_calls": [{"function": {"name": name, "arguments": args}}]})
+        payload = json.dumps(result, ensure_ascii=False)
+        append({"role": "tool", "content": payload[:max_chars] if max_chars else payload})
+        append({"role": "system", "content": system_note})
+
     def _recover_open_url_claim(self, user_text, content, evidence_tools):
         """If the model claimed to open an explicit URL from user_text without calling open_url, execute open_url safely."""
         url = self.context.http._url_from_user_text(user_text)
         if not url:
             return False
         result = self.context.registry.execute_tool("open_url", {"url": url})
-        append_message = self.context.session.append_message
-        append_message({
-            "role": "assistant",
-            "content": content,
-            "tool_calls": [{"function": {"name": "open_url", "arguments": {"url": url}}}],
-        })
-        append_message({
-            "role": "tool",
-            "content": json.dumps(result, ensure_ascii=False),
-        })
         if result.get("ok"):
             evidence_tools.append("open_url")
-            append_message({
-                "role": "system",
-                "content": "open_url has been executed. Confirm concisely in one sentence in the user's language.",
-            })
+            note = "open_url has been executed. Confirm concisely in one sentence in the user's language."
         else:
-            append_message({
-                "role": "system",
-                "content": f"open_url failed ({result.get('error', 'unknown error')}). Report the real error honestly.",
-            })
+            note = f"open_url failed ({result.get('error', 'unknown error')}). Report the real error honestly."
+        self._append_synthetic_tool_turn("open_url", {"url": url}, result, note, content=content)
         return True
 
     def _auto_web_fallback(self, query, open_first, evidence_tools):
@@ -1128,23 +1036,11 @@ class WebSearchMixin:
         result = self.context.registry.execute_tool("search_web", args)
         if not (result.get("ok") and result.get("results")):
             return False
-        append_message = self.context.session.append_message
-        append_message({
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"function": {"name": "search_web", "arguments": args}}],
-        })
-        append_message({
-            "role": "tool",
-            "content": json.dumps(result, ensure_ascii=False)[:MAX_TOOL_RESULT_CHARS],
-        })
         evidence_tools.append("search_web")
         if result.get("opened_in_browser"):
             evidence_tools.append("open_url")
-        append_message({
-            "role": "system",
-            "content": "The requested file was not found locally, so search_web ran automatically. Summarize the real results concisely with links in the user's language.",
-        })
+        note = "The requested file was not found locally, so search_web ran automatically. Summarize the real results concisely with links in the user's language."
+        self._append_synthetic_tool_turn("search_web", args, result, note, max_chars=MAX_TOOL_RESULT_CHARS)
         return True
 
     def _maybe_missing_file_web_fallback(self, user_text, executions, tools, evidence_tools):

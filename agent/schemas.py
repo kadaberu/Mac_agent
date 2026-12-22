@@ -1,671 +1,268 @@
-"""Ollama / OpenAI / Anthropic function-calling tool schemas (39 unified tools)."""
+"""Ollama / OpenAI / Anthropic function-calling tool schemas."""
+
+
+def _field(kind, description, items=None):
+    field = {"type": kind, "description": description}
+    if items:
+        field["items"] = {"type": items}
+    return field
+
+
+def _string(description):
+    return _field("string", description)
+
+
+def _integer(description):
+    return _field("integer", description)
+
+
+def _boolean(description):
+    return _field("boolean", description)
+
+
+def _strings(description):
+    return _field("array", description, items="string")
+
+
+def _tool(tool_name, description, required=(), **properties):
+    return {
+        "type": "function",
+        "function": {
+            "name": tool_name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": list(required),
+            },
+        },
+    }
+
 
 TOOLS = [
-    # ---- Files, Search & Archives ----
-    {
-        "type": "function",
-        "function": {
-            "name": "scan_folder",
-            "description": "Scan any local directory and return its files and subdirectories (relative paths, sizes, text readability).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Local directory path (relative to working dir or absolute); defaults to '.'"},
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_file",
-            "description": "Read a plain text or source code file (up to 512 KB, returns up to 30,000 chars). Sensitive credential/key files require confirmation. Use read_document for PDF/Word/PPT/Excel/RTF.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Local file path (relative to working dir or absolute)"},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "write_file",
-            "description": "Create or overwrite a text file inside the working dir or home directory (~). Requires confirmation; overwritten files are backed up for /undo.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Target file path (confined to working dir or ~)"},
-                    "content": {"type": "string", "description": "Full text content to write"},
-                },
-                "required": ["path", "content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "move_file",
-            "description": "Move or rename a file or directory within the working dir or home directory (~). Requires confirmation and supports /undo.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "src": {"type": "string", "description": "Source path"},
-                    "dst": {"type": "string", "description": "Destination path or directory"},
-                },
-                "required": ["src", "dst"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "copy_file",
-            "description": "Copy a file or directory to a new destination inside the working dir or home directory (~) without overwriting existing targets. Requires confirmation and supports /undo.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "src": {"type": "string", "description": "Source path (readable anywhere on disk)"},
-                    "dst": {"type": "string", "description": "Destination path or parent directory (confined to working dir or ~)"},
-                },
-                "required": ["src", "dst"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "delete_file",
-            "description": "Move a file or directory to macOS Trash (~/.Trash, reversible via /undo; never permanently deleted). Requires confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Path to move to Trash (confined to working dir or ~)"},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_text",
-            "description": "Search filenames and file contents in a directory or single file; supports Python regex (regex=true), line numbers (show_lines=true), and optional web fallback when not found locally.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Search keyword or regular expression"},
-                    "path": {"type": "string", "description": "Directory or single file path (defaults to '.')"},
-                    "regex": {"type": "boolean", "description": "Treat query as a regex (default false)"},
-                    "case_sensitive": {"type": "boolean", "description": "Case-sensitive matching (default false)"},
-                    "show_lines": {"type": "boolean", "description": "Return matching line numbers and snippets (default false)"},
-                    "web_fallback": {"type": "boolean", "description": "Fall back to web search if nothing matches locally in non-regex mode (default true)"},
-                    "open_first": {"type": "boolean", "description": "Open the top web fallback result in browser (default false)"},
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "spotlight_search",
-            "description": "Fast macOS Spotlight (mdfind) file search by keyword, extension, folder scope, modified days, and optional Python regex post-filter.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Filename or text content keyword (optional when ext/days/regex is given)"},
-                    "scope": {"type": "string", "description": "Optional directory scope (e.g. Desktop, Downloads, Documents; defaults to ~)"},
-                    "ext": {"type": "string", "description": "Optional file extension filter (e.g. pdf, pptx, docx)"},
-                    "days": {"type": "integer", "description": "Optional: files modified within the last N days"},
-                    "name_only": {"type": "boolean", "description": "Match filenames only (default false)"},
-                    "regex": {"type": "string", "description": "Optional Python regex filter on matched filenames"},
-                    "limit": {"type": "integer", "description": "Max results to return (default 30)"},
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "regex_replace",
-            "description": "Safe batch regex replace: mode='content' replaces matching text while preserving file encoding (UTF-8/GBK/Shift-JIS) with /undo backups; mode='rename' batch-renames files in a directory with collision checks and /undo. Supports dry_run preview and requires confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Target file or directory (confined to working dir or ~)"},
-                    "pattern": {"type": "string", "description": "Regular expression pattern"},
-                    "replacement": {"type": "string", "description": "Replacement text (supports backreferences like \\1)"},
-                    "mode": {"type": "string", "description": "'content' (default) or 'rename'"},
-                    "case_sensitive": {"type": "boolean", "description": "Case-sensitive matching (default true)"},
-                    "dry_run": {"type": "boolean", "description": "Preview changes without modifying disk (default false)"},
-                    "file_glob": {"type": "string", "description": "Optional filename glob filter (e.g. '*.py')"},
-                },
-                "required": ["path", "pattern", "replacement"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "create_archive",
-            "description": "Compress one or more files/directories into a .zip archive. Requires confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "files": {"type": "array", "items": {"type": "string"}, "description": "List of file or folder paths to archive"},
-                    "output": {"type": "string", "description": "Output .zip path (confined to working dir or ~)"},
-                },
-                "required": ["files", "output"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "extract_archive",
-            "description": "Extract a .zip archive into a target directory with zip-slip protection. Requires confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "src": {"type": "string", "description": "Source .zip path"},
-                    "dst": {"type": "string", "description": "Destination directory (confined to working dir or ~)"},
-                },
-                "required": ["src", "dst"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "backup_folder",
-            "description": "Create a timestamped backup copy of a folder (skipping hidden files and symlinks). Requires confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "src": {"type": "string", "description": "Source directory to back up"},
-                    "dst": {"type": "string", "description": "Destination backup directory (confined to working dir or ~)"},
-                },
-                "required": ["src", "dst"],
-            },
-        },
-    },
-    # ---- Documents, OCR, PDF & Images ----
-    {
-        "type": "function",
-        "function": {
-            "name": "read_document",
-            "description": "Unified document reader: automatically dispatches PDF (with automatic offline Apple Vision OCR for scanned PDFs), Word (.docx/.doc), RTF, PowerPoint (.pptx/.ppt with legacy math glyph repair), and Excel (.xlsx).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Local document path (.pdf / .docx / .doc / .rtf / .pptx / .ppt / .xlsx)"},
-                    "pages": {"type": "string", "description": "Optional PDF page or PPT slide range, e.g. '1-5' or '1,3,5-8'"},
-                    "slides": {"type": "string", "description": "Optional .pptx slide range (alias for pages)"},
-                    "sheet": {"type": "string", "description": "Optional Excel sheet name"},
-                    "max_rows": {"type": "integer", "description": "Optional max rows per Excel sheet (default 200)"},
-                    "ocr": {"type": "boolean", "description": "Optional (PDF only): true to force offline OCR, false to disable automatic OCR fallback"},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "ocr_image",
-            "description": "Run offline macOS Apple Vision OCR (EN/ZH/JA) on an image (png/jpg/heic/tiff/bmp/webp) or scanned PDF.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Local image or PDF path"},
-                    "pages": {"type": "string", "description": "Optional page range when input is a PDF, e.g. '1-3'"},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "pdf_tools",
-            "description": "Zero-dependency PDF toolkit: inspect page info (info), merge PDFs (merge), extract page ranges (split), or combine images into a PDF (images_to_pdf). Write actions require confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "info / merge / split / images_to_pdf"},
-                    "path": {"type": "string", "description": "Source PDF path for info or split"},
-                    "files": {"type": "array", "items": {"type": "string"}, "description": "Input PDF paths for merge, or image paths for images_to_pdf"},
-                    "pages": {"type": "string", "description": "Page range for split, e.g. '1-5,8'"},
-                    "dst": {"type": "string", "description": "Output .pdf path (confined to working dir or ~)"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "convert_file",
-            "description": "Native document conversion without LibreOffice: convert PPT/PPTX/Word(docx/doc)/Markdown(md)/RTF/HTML/TXT to vector PDF, or between md/doc/docx/rtf/html/txt. Requires confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "src": {"type": "string", "description": "Source file path"},
-                    "dst": {"type": "string", "description": "Destination file path with target extension (confined to working dir or ~)"},
-                },
-                "required": ["src", "dst"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "process_image",
-            "description": "Resize or convert an image using macOS sips (jpg/png/webp/tiff/bmp/gif). Requires confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "src": {"type": "string", "description": "Source image path"},
-                    "dst": {"type": "string", "description": "Output image path (confined to working dir or ~)"},
-                    "resize": {"type": "string", "description": "Optional scale percentage (e.g. '50%') or max pixel dimension (e.g. '1024')"},
-                    "format": {"type": "string", "description": "Optional output format (jpg/png/bmp/tiff/gif)"},
-                },
-                "required": ["src", "dst"],
-            },
-        },
-    },
-    # ---- Apps, Windows, System Control, Status, Screenshot, Clipboard & Memory ----
-    {
-        "type": "function",
-        "function": {
-            "name": "app_control",
-            "description": "Control macOS applications: open (optionally opening local files/folders with that app), close (graceful quit), list (running GUI apps), frontmost, activate (bring to front), hide, or show.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "open / close / list / frontmost / activate / hide / show"},
-                    "name": {"type": "string", "description": "Application name, alias (e.g. VSCode, Photoshop, Safari, WeChat, Preview), or .app path"},
-                    "path": {"type": "string", "description": "Optional single file/folder path to open with the app (action='open')"},
-                    "paths": {"type": "array", "items": {"type": "string"}, "description": "Optional list of file paths to open with the app (action='open')"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "window_layout",
-            "description": "Arrange macOS app windows within the visible screen frame (avoiding menu bar and Dock): left, right, top, bottom, maximize, center, quarters, thirds, or info (read window & screen bounds).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "layout": {"type": "string", "description": "left / right / top / bottom / maximize / center / top_left / top_right / bottom_left / bottom_right / left_third / right_third / left_two_thirds / right_two_thirds / info"},
-                    "app": {"type": "string", "description": "Optional target app name or alias (omit for frontmost app)"},
-                },
-                "required": ["layout"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "clipboard",
-            "description": "Read or write the macOS system clipboard.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "read / write"},
-                    "text": {"type": "string", "description": "Text to copy to clipboard (action='write')"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "remember",
-            "description": "Save an important user preference or fact into persistent long-term memory across sessions.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "content": {"type": "string", "description": "Short note to remember"},
-                },
-                "required": ["content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "mac_system_control",
-            "description": "Control macOS system settings: volume/mute (get_volume/set_volume/mute/unmute/toggle_mute), appearance (dark_mode), notifications (notify), sleep (requires confirmation), and sleep prevention (caffeinate/caffeinate_status/caffeinate_stop; starting requires confirmation).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "get_volume / set_volume / mute / unmute / toggle_mute / dark_mode / notify / sleep / caffeinate / caffeinate_status / caffeinate_stop"},
-                    "volume": {"type": "integer", "description": "Target volume percentage (0-100) for set_volume"},
-                    "mode": {"type": "string", "description": "dark_mode option: dark / light / toggle / status"},
-                    "title": {"type": "string", "description": "Notification title for notify"},
-                    "subtitle": {"type": "string", "description": "Optional notification subtitle"},
-                    "message": {"type": "string", "description": "Notification body text for notify"},
-                    "sound": {"type": "string", "description": "Optional macOS alert sound name"},
-                    "minutes": {"type": "integer", "description": "Duration in minutes for caffeinate (default 30, max 1440)"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "system_status",
-            "description": "Read-only macOS hardware & network status: battery, disk, memory, cpu, wifi, or all (supports comma-separated combinations like 'battery,disk,memory').",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "section": {"type": "string", "description": "all (default) / battery / disk / memory / cpu / wifi (comma-separated allowed)"},
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "capture_screen",
-            "description": "Capture screen using macOS screencapture (fullscreen, interactive selection, or window) with optional direct offline Apple Vision OCR (ocr=true). Saving a fullscreen capture requires confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "mode": {"type": "string", "description": "fullscreen (default) / selection (interactive drag) / window (interactive click)"},
-                    "ocr": {"type": "boolean", "description": "Run offline Apple Vision OCR on the captured image (default false)"},
-                    "dst": {"type": "string", "description": "Optional save path (omit for temporary OCR-only capture)"},
-                    "save": {"type": "boolean", "description": "Keep the captured PNG file on disk"},
-                    "delay": {"type": "integer", "description": "Optional delay in seconds (0-30)"},
-                    "sound": {"type": "boolean", "description": "Play shutter sound (default false)"},
-                },
-                "required": [],
-            },
-        },
-    },
-    # ---- Safari, Bookmarks, Web & Video ----
-    {
-        "type": "function",
-        "function": {
-            "name": "open_url",
-            "description": "Open an http(s) webpage in the default browser. Accepts full URLs, domains, common site names, or arbitrary site names (resolved via web lookup).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "http(s) URL, domain, or website name"},
-                },
-                "required": ["url"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "browser_tabs",
-            "description": "Control Safari tabs: get active tab (current), list all tabs (list), switch by index/query/regex (switch), close matching tabs (close, requires confirmation), or close duplicates (close_duplicates, requires confirmation).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "current / list / switch / close / close_duplicates"},
-                    "query": {"type": "string", "description": "Optional title or URL substring filter"},
-                    "regex": {"type": "string", "description": "Optional regex filter"},
-                    "index": {"type": "integer", "description": "Optional 1-based tab index from list"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "browser_history",
-            "description": "Read-only search over local Safari history SQLite database by keyword, regex, and recency (days); set open_first=true to reopen the top match.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Optional title or URL keyword"},
-                    "regex": {"type": "string", "description": "Optional regex filter"},
-                    "days": {"type": "integer", "description": "Optional: last N days"},
-                    "limit": {"type": "integer", "description": "Max items to return (default 20)"},
-                    "open_first": {"type": "boolean", "description": "Open the top matched URL in browser (default false)"},
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "bookmarks",
-            "description": "Manage local bookmarks: list, add (url='current' bookmarks the active Safari tab), open, or delete (requires confirmation).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "list / add / open / delete"},
-                    "name": {"type": "string", "description": "Bookmark name (optional when bookmarking active tab)"},
-                    "url": {"type": "string", "description": "URL, site name, or 'current' for action='add'"},
-                    "query": {"type": "string", "description": "Optional filter keyword for action='list'"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_web",
-            "description": "Search the web and fetch live structured instant_answer data (weather, FX, stocks/indices, gold/silver, crypto, world time). Supports site_filter, freshness, regex filtering, and concurrent fetch_top excerpts.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Search query or URL"},
-                    "site": {"type": "string", "description": "Optional search engine: google / bing / brave / duckduckgo / baidu / bilibili / youtube"},
-                    "site_filter": {"type": "string", "description": "Only set when user explicitly restricts to a domain, e.g. 'github.com'"},
-                    "freshness": {"type": "string", "description": "Only set when user specifies recency: day / week / month / year"},
-                    "regex": {"type": "string", "description": "Optional regex to filter results"},
-                    "fetch_top": {"type": "integer", "description": "Optional: concurrently fetch excerpts from the top 1-3 results"},
-                    "open_first": {"type": "boolean", "description": "Open the first result in browser (default false)"},
-                    "open_browser": {"type": "boolean", "description": "Open search engine page in browser (default false)"},
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "fetch_web",
-            "description": "Fetch public http(s) webpage text (fast curl with automatic headless WebKit JS fallback). Supports url='current' for active Safari tab, extract_links, and regex extraction.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "Public http(s) URL, domain, or 'current' for active Safari tab"},
-                    "regex": {"type": "string", "description": "Optional regex to extract matching lines/snippets"},
-                    "extract_links": {"type": "boolean", "description": "Extract page links (default false)"},
-                    "render_js": {"type": "boolean", "description": "Optional: true forces WebKit JS rendering, false disables JS fallback"},
-                },
-                "required": ["url"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "download_file",
-            "description": "Safely download a public http(s) file into the working dir or home directory (default ~/Downloads, 200 MB max). Requires confirmation.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "Public http(s) download URL (or 'current' for active Safari tab)"},
-                    "dst": {"type": "string", "description": "Optional destination path or directory (defaults to ~/Downloads/<filename>)"},
-                },
-                "required": ["url"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_video",
-            "description": "Search videos on YouTube or Bilibili and optionally open the chosen result in browser (supports index and sorting by views or newest).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "site": {"type": "string", "description": "youtube or bilibili"},
-                    "query": {"type": "string", "description": "Video search query"},
-                    "index": {"type": "integer", "description": "1-based result index to open (default 1)"},
-                    "sort": {"type": "string", "description": "Optional sort order: 'newest' or 'views'"},
-                    "open_browser": {"type": "boolean", "description": "Open the selected video page in browser (default true)"},
-                },
-                "required": ["site", "query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "lookup_creator",
-            "description": "Resolve a creator's real YouTube channel handle or Bilibili UID and homepage URL; set open_search_page=true to open the creator search page.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "site": {"type": "string", "description": "youtube or bilibili"},
-                    "name": {"type": "string", "description": "Creator name"},
-                    "open_search_page": {"type": "boolean", "description": "Open the site's creator search page directly (default false)"},
-                },
-                "required": ["site", "name"],
-            },
-        },
-    },
-    # ---- Apple Native Productivity ----
-    {
-        "type": "function",
-        "function": {
-            "name": "finder",
-            "description": "macOS Finder integration: action='selection' reads currently selected paths and active folder; action='reveal' highlights a local file or folder in Finder.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "selection / reveal"},
-                    "path": {"type": "string", "description": "Local file or folder path for action='reveal'"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "apple_notes",
-            "description": "Apple Notes integration: list recent notes, search by keyword/regex, read full text, or create a note (requires confirmation).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "list / search / read / create"},
-                    "query": {"type": "string", "description": "Keyword or regex for search (or title lookup for read)"},
-                    "title": {"type": "string", "description": "Note title for read or create"},
-                    "body": {"type": "string", "description": "Note body text for create"},
-                    "folder": {"type": "string", "description": "Optional folder name"},
-                    "note_id": {"type": "string", "description": "Optional exact note_id for read"},
-                    "regex": {"type": "boolean", "description": "Treat query as regex during search (default false)"},
-                    "limit": {"type": "integer", "description": "Max notes to return (default 20, max 50)"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "apple_reminders",
-            "description": "Apple Reminders integration: lists (show lists), list (query tasks), create (supports EN/ZH/JA relative due dates & priority, requires confirmation), complete (mark done, requires confirmation).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "lists / list / create / complete"},
-                    "title": {"type": "string", "description": "Reminder title for create or complete"},
-                    "due": {"type": "string", "description": "Optional due date/time, e.g. '2026-12-08 09:00', 'tomorrow at 3pm', 'Friday 5pm'"},
-                    "list_name": {"type": "string", "description": "Optional list name"},
-                    "notes": {"type": "string", "description": "Optional notes for create"},
-                    "priority": {"type": "string", "description": "Optional priority: high / medium / low / none"},
-                    "flagged": {"type": "boolean", "description": "Flag the reminder on create"},
-                    "query": {"type": "string", "description": "Title/notes keyword filter only (leave empty for date queries like 'today')"},
-                    "due_before": {"type": "string", "description": "Filter reminders due on or before this date/time"},
-                    "include_completed": {"type": "boolean", "description": "Include completed reminders in list (default false)"},
-                    "reminder_id": {"type": "string", "description": "Optional exact reminder_id for complete"},
-                    "limit": {"type": "integer", "description": "Max reminders to return (default 30)"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "apple_calendar",
-            "description": "Apple Calendar integration: calendars (list calendars), events (query date range with RRULE recurrence expansion, defaults to 2 days), create (requires confirmation).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "calendars / events / create"},
-                    "start": {"type": "string", "description": "Start date/time"},
-                    "end": {"type": "string", "description": "End date/time (defaults to +1h or all-day on create)"},
-                    "days": {"type": "integer", "description": "Number of days to query for events (default 2, max 90)"},
-                    "title": {"type": "string", "description": "Event title for create"},
-                    "calendar": {"type": "string", "description": "Optional calendar name"},
-                    "location": {"type": "string", "description": "Optional location for create"},
-                    "notes": {"type": "string", "description": "Optional notes for create"},
-                    "all_day": {"type": "boolean", "description": "Create an all-day event"},
-                    "query": {"type": "string", "description": "Title/location keyword filter only (leave empty for date queries; use start/days)"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "apple_shortcuts",
-            "description": "macOS Shortcuts integration: list shortcuts, list folders, or run a named shortcut with optional text or local file inputs (running requires confirmation).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "description": "list / folders / run"},
-                    "name": {"type": "string", "description": "Shortcut name for action='run'"},
-                    "query": {"type": "string", "description": "Optional keyword filter for action='list'"},
-                    "folder": {"type": "string", "description": "Optional folder filter for action='list'"},
-                    "input_text": {"type": "string", "description": "Optional text input for action='run'"},
-                    "input_files": {"type": "array", "items": {"type": "string"}, "description": "Optional local file paths for action='run'"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    # ---- Dynamic Lazy Loader ----
-    {
-        "type": "function",
-        "function": {
-            "name": "load_tools",
-            "description": "Dynamically load a domain tool pack on demand: files, documents, safari, web, video, system, or apple.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "pack": {"type": "string", "description": "files / documents / safari / web / video / system / apple"},
-                },
-                "required": ["pack"],
-            },
-        },
-    },
+    # Files, search, and archives
+    _tool("scan_folder", "List files and subdirectories with paths, sizes, and text-readability status.",
+          path=_string("Directory path, relative to the working directory or absolute. Default: .")),
+    _tool("read_file", "Read plain text or source files up to 512 KB and 30,000 returned characters. "
+          "Sensitive credentials require confirmation. Use read_document for documents.",
+          ("path",), path=_string("Local file path.")),
+    _tool("write_file", "Create or replace text files within the working directory or home. "
+          "Requires confirmation and supports /undo.",
+          ("path", "content"), path=_string("Destination within the working directory or home."),
+          content=_string("Full text to write.")),
+    _tool("move_file", "Move or rename a file or directory within the working directory or home. "
+          "Requires confirmation and supports /undo.",
+          ("src", "dst"), src=_string("Source path."), dst=_string("Destination path or directory.")),
+    _tool("copy_file", "Copy a file or directory to a destination within the working directory or home, "
+          "without overwriting existing targets. Requires confirmation and supports /undo.",
+          ("src", "dst"), src=_string("Readable source path anywhere on disk."),
+          dst=_string("Destination path or parent directory within the working directory or home.")),
+    _tool("delete_file", "Move items to ~/.Trash, never permanently delete. Requires confirmation and supports /undo.",
+          ("path",), path=_string("File or directory within the working directory or home.")),
+    _tool("search_text", "Search names or contents in a file or directory. "
+          "Optional web fallback runs only when local search finds no match.",
+          ("query",), query=_string("Keyword or Python regex."),
+          path=_string("File or directory. Default: ."),
+          regex=_boolean("Interpret query as regex. Default: false."),
+          case_sensitive=_boolean("Case-sensitive match. Default: false."),
+          show_lines=_boolean("Include matching line numbers and snippets. Default: false."),
+          web_fallback=_boolean("Allow web fallback when no local match and regex is false. Default: true."),
+          open_first=_boolean("Open the first web fallback result. Default: false.")),
+    _tool("spotlight_search", "Search local files with macOS Spotlight and optional regex post-filtering. "
+          "Query is optional when ext, days, or regex is given.",
+          query=_string("Name or content keyword."),
+          scope=_string("Directory scope. Default: home."),
+          ext=_string("Comma-separated file extensions."),
+          days=_integer("Maximum file age in days."),
+          name_only=_boolean("Match names only. Default: false."),
+          regex=_string("Optional Python regex on matched names."),
+          limit=_integer("Maximum results. Default: 30.")),
+    _tool("regex_replace", "Preview or apply UTF-8/GBK/Shift-JIS-preserving replacements or batch renames. "
+          "Checks collisions, requires confirmation, and supports /undo.",
+          ("path", "pattern", "replacement"),
+          path=_string("Target file or directory within the working directory or home."),
+          pattern=_string("Regular expression."),
+          replacement=_string("Replacement text; supports backreferences such as \\1."),
+          mode=_string("content (default) or rename."),
+          case_sensitive=_boolean("Case-sensitive. Default: true."),
+          dry_run=_boolean("Preview without changing files. Default: false."),
+          file_glob=_string("Optional filename or relative-path glob, such as *.py.")),
+    _tool("create_archive", "Create a .zip archive. Requires confirmation.",
+          ("files", "output"), files=_strings("Files or directories to include."),
+          output=_string("Output .zip path within the working directory or home.")),
+    _tool("extract_archive", "Extract a .zip archive with zip-slip protection. Requires confirmation.",
+          ("src", "dst"), src=_string("Source .zip path."),
+          dst=_string("Destination within the working directory or home.")),
+    _tool("backup_folder", "Copy a folder to a timestamped backup, skipping hidden files and symlinks. "
+          "Requires confirmation.",
+          ("src", "dst"), src=_string("Source directory."),
+          dst=_string("Destination within the working directory or home.")),
+
+    # Documents and media
+    _tool("read_document", "Read PDF (with offline Vision OCR for scans), Word, RTF, PowerPoint "
+          "(including legacy math glyph repair), or Excel documents.",
+          ("path",), path=_string("Path to .pdf, .docx, .doc, .rtf, .pptx, .ppt, or .xlsx."),
+          pages=_string("PDF pages or PPT slide range, e.g. 1-5 or 1,3,5-8."),
+          slides=_string("PPTX slide range; alias for pages."),
+          sheet=_string("Excel sheet name."),
+          max_rows=_integer("Maximum rows per Excel sheet. Default: 200."),
+          ocr=_boolean("PDF only: force OCR, or false to disable automatic OCR fallback.")),
+    _tool("ocr_image", "Run offline macOS Vision OCR on an image or scanned PDF.",
+          ("path",), path=_string("Local image or PDF path."),
+          pages=_string("Optional PDF page range, e.g. 1-3.")),
+    _tool("pdf_tools", "Inspect, merge, or split PDFs, or make a PDF from images. Writes require confirmation.",
+          ("action",), action=_string("info, merge, split, or images_to_pdf."),
+          path=_string("Source PDF for info or split."),
+          files=_strings("Input PDFs or images."),
+          pages=_string("Page range for split, e.g. 1-5,8."),
+          dst=_string("Output .pdf path within the working directory or home.")),
+    _tool("convert_file", "Convert PPT, Word, Markdown, RTF, HTML, or TXT to PDF, or convert supported text "
+          "formats among md/doc/docx/rtf/html/txt. Uses macOS tools without LibreOffice; requires confirmation.",
+          ("src", "dst"), src=_string("Source path."),
+          dst=_string("Destination with target extension, within the working directory or home.")),
+    _tool("process_image", "Resize or convert images with macOS sips. Requires confirmation.",
+          ("src", "dst"), src=_string("Source image path."),
+          dst=_string("Output path within the working directory or home."),
+          resize=_string("Percentage, e.g. 50%, or maximum dimension, e.g. 1024."),
+          format=_string("Output format: jpg, png, bmp, tiff, or gif.")),
+
+    # Applications and system
+    _tool("app_control", "Open, close, list, activate, hide, or show macOS applications; open local files with an app.",
+          ("action",), action=_string("open, close, list, frontmost, activate, hide, or show."),
+          name=_string("Application name, alias, or .app path."),
+          path=_string("Optional file or folder to open."),
+          paths=_strings("Optional file paths to open.")),
+    _tool("window_layout", "Arrange macOS windows within the visible screen frame, avoiding the menu bar and Dock, "
+          "or inspect bounds.",
+          ("layout",), layout=_string(
+              "left, right, top, bottom, maximize, center, top_left, top_right, bottom_left, bottom_right, "
+              "left_third, right_third, left_two_thirds, right_two_thirds, or info."),
+          app=_string("Target application. Default: frontmost.")),
+    _tool("clipboard", "Read or write the macOS clipboard.",
+          ("action",), action=_string("read or write."),
+          text=_string("Text to copy when action is write.")),
+    _tool("remember", "Save a preference or fact to persistent long-term memory.",
+          ("content",), content=_string("Short note to remember.")),
+    _tool("mac_system_control", "Control volume, appearance, notifications, sleep, and sleep prevention; "
+          "some actions require confirmation.",
+          ("action",), action=_string(
+              "get_volume, set_volume, mute, unmute, toggle_mute, dark_mode, notify, sleep, caffeinate, "
+              "caffeinate_status, or caffeinate_stop."),
+          volume=_integer("Volume percentage from 0 to 100."),
+          mode=_string("dark_mode: dark, light, toggle, or status."),
+          title=_string("Notification title."),
+          subtitle=_string("Notification subtitle."),
+          message=_string("Notification body."),
+          sound=_string("macOS alert sound."),
+          minutes=_integer("Caffeinate duration in minutes. Default: 30, maximum: 1440.")),
+    _tool("system_status", "Read-only battery, disk, memory, CPU, and Wi-Fi status.",
+          section=_string("all, battery, disk, memory, cpu, wifi, or comma-separated sections. Default: all.")),
+    _tool("capture_screen", "Capture the screen with optional offline Vision OCR. "
+          "Saving a full-screen capture requires confirmation.",
+          mode=_string("fullscreen, selection, or window. Default: fullscreen."),
+          ocr=_boolean("Run offline OCR. Default: false."),
+          dst=_string("Optional save path."),
+          save=_boolean("Keep the captured PNG."),
+          delay=_integer("Capture delay in seconds, from 0 to 30."),
+          sound=_boolean("Play shutter sound. Default: false.")),
+
+    # Safari, web, and video
+    _tool("open_url", "Open an http(s) page in the default browser; website names may be resolved via web lookup.",
+          ("url",), url=_string("http(s) URL, domain, or site name.")),
+    _tool("browser_tabs", "Read, switch, or close Safari tabs. Closing tabs requires confirmation.",
+          ("action",), action=_string("current, list, switch, close, or close_duplicates."),
+          query=_string("Optional title or URL substring."),
+          regex=_string("Optional regex filter."),
+          index=_integer("Optional 1-based tab index.")),
+    _tool("browser_history", "Search local Safari history; optionally reopen the first match.",
+          query=_string("Optional title or URL keyword."),
+          regex=_string("Optional regex filter."),
+          days=_integer("Optional recency in days."),
+          limit=_integer("Maximum results. Default: 20."),
+          open_first=_boolean("Reopen the first match. Default: false.")),
+    _tool("bookmarks", "List, add, open, or delete local bookmarks. Deletion requires confirmation.",
+          ("action",), action=_string("list, add, open, or delete."),
+          name=_string("Bookmark name."),
+          url=_string("URL, site name, or current for the active Safari tab."),
+          query=_string("Optional list filter.")),
+    _tool("search_web", "Search the web and retrieve live weather, exchange rates, stocks, indices, metals, crypto, "
+          "or world time. Supports concurrent excerpts.",
+          ("query",), query=_string("Search query or URL."),
+          site=_string("Search engine: google, bing, brave, duckduckgo, baidu, bilibili, or youtube."),
+          site_filter=_string("Domain restriction only when requested, e.g. github.com."),
+          freshness=_string("Recency filter only when requested: day, week, month, or year."),
+          regex=_string("Optional regex for result filtering."),
+          fetch_top=_integer("Fetch excerpts from the top 1 to 3 results."),
+          open_first=_boolean("Open the first result in browser. Default: false."),
+          open_browser=_boolean("Open the search page in browser. Default: false.")),
+    _tool("fetch_web", "Fetch public http(s) page text, optionally render JavaScript or extract links.",
+          ("url",), url=_string("Public http(s) URL, domain, or current Safari tab."),
+          regex=_string("Optional regex for extraction."),
+          extract_links=_boolean("Extract page links. Default: false."),
+          render_js=_boolean("Force or disable WebKit fallback.")),
+    _tool("download_file", "Safely download public http(s) files to the working directory or home "
+          "(200 MB maximum). Requires confirmation.",
+          ("url",), url=_string("Public http(s) URL or current Safari tab."),
+          dst=_string("Destination path or directory. Default: ~/Downloads.")),
+    _tool("search_video", "Search YouTube or Bilibili and optionally open a result.",
+          ("site", "query"), site=_string("youtube or bilibili."),
+          query=_string("Video search query."),
+          index=_integer("1-based result to open. Default: 1."),
+          sort=_string("Optional: newest or views."),
+          open_browser=_boolean("Open the selected video. Default: true.")),
+    _tool("lookup_creator", "Resolve a creator's verified YouTube handle or Bilibili UID and homepage.",
+          ("site", "name"), site=_string("youtube or bilibili."),
+          name=_string("Creator name."),
+          open_search_page=_boolean("Open the site's creator search page. Default: false.")),
+
+    # Apple apps
+    _tool("finder", "Read selected Finder paths and the active folder, or reveal a local path.",
+          ("action",), action=_string("selection or reveal."),
+          path=_string("Local path for reveal.")),
+    _tool("apple_notes", "List recent notes, search, read, or create Apple Notes. Creating requires confirmation.",
+          ("action",), action=_string("list, search, read, or create."),
+          query=_string("Search keyword or regex; title for read."),
+          title=_string("Note title for read or create."),
+          body=_string("Note body for create."),
+          folder=_string("Optional folder."),
+          note_id=_string("Optional exact note ID for read."),
+          regex=_boolean("Treat query as regex during search. Default: false."),
+          limit=_integer("Maximum notes. Default: 20, maximum: 50.")),
+    _tool("apple_reminders", "List or create reminders and mark them complete. "
+          "Supports EN/ZH/JA relative due dates and priority; writes require confirmation.",
+          ("action",), action=_string("lists, list, create, or complete."),
+          title=_string("Reminder title."),
+          due=_string("Optional due date/time."),
+          list_name=_string("Optional list name."),
+          notes=_string("Optional create notes."),
+          priority=_string("Optional: high, medium, low, or none."),
+          flagged=_boolean("Flag on create."),
+          query=_string("Title/notes filter; leave empty for date queries."),
+          due_before=_string("Optional due-date upper bound."),
+          include_completed=_boolean("Include completed reminders. Default: false."),
+          reminder_id=_string("Optional exact ID for completion."),
+          limit=_integer("Maximum reminders. Default: 30.")),
+    _tool("apple_calendar", "List calendars, query date ranges with recurring-event expansion "
+          "(default: 2 days), or create events. Creating requires confirmation.",
+          ("action",), action=_string("calendars, events, or create."),
+          start=_string("Event query start or create date/time."),
+          end=_string("Event query end; create defaults to one hour or all-day."),
+          days=_integer("Event query window in days. Default: 2, maximum: 90."),
+          title=_string("Event title for create."),
+          calendar=_string("Optional calendar name."),
+          location=_string("Optional create location."),
+          notes=_string("Optional create notes."),
+          all_day=_boolean("Create an all-day event."),
+          query=_string("Title/location filter; leave empty for date queries.")),
+    _tool("apple_shortcuts", "List shortcuts or folders, or run a shortcut. Running requires confirmation.",
+          ("action",), action=_string("list, folders, or run."),
+          name=_string("Shortcut name for run."),
+          query=_string("Optional list filter."),
+          folder=_string("Optional list folder filter."),
+          input_text=_string("Optional text input for run."),
+          input_files=_strings("Optional local file inputs for run.")),
+
+    # Dynamic tool loader
+    _tool("load_tools", "Load a domain tool pack on demand.",
+          ("pack",), pack=_string("files, documents, safari, web, video, system, or apple.")),
 ]

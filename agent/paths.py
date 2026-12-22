@@ -77,20 +77,19 @@ class Workspace:
             exact = [c for c in exact if os.path.splitext(c)[1].lstrip(".").lower() in exts]
             prefix = [c for c in prefix if os.path.splitext(c)[1].lstrip(".").lower() in exts]
 
-        def ordered(cands):
+        priority = {ext: index for index, ext in enumerate(self._LOOSE_EXT_PREF)}
+
+        def ordered(candidates):
             return sorted(
-                cands,
-                key=lambda c: self._LOOSE_EXT_PREF.index(
-                    os.path.splitext(c)[1].lstrip(".").lower()
-                ) if os.path.splitext(c)[1].lstrip(".").lower() in self._LOOSE_EXT_PREF
-                else len(self._LOOSE_EXT_PREF),
+                candidates,
+                key=lambda name: priority.get(os.path.splitext(name)[1].lstrip(".").lower(), len(priority)),
             )
 
-        for cands in (exact, prefix):
-            if len(cands) == 1:
-                return os.path.join(parent, cands[0]), []
-            if len(cands) > 1:
-                return real, [os.path.basename(c) for c in ordered(cands)]
+        for matches in (exact, prefix):
+            if len(matches) == 1:
+                return os.path.join(parent, matches[0]), []
+            if len(matches) > 1:
+                return real, ordered(matches)
         return real, []
 
     def _allowed(self, real):

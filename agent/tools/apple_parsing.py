@@ -144,6 +144,20 @@ def _add_months(dt, months):
     return dt.replace(year=year, month=month, day=min(dt.day, last_day))
 
 
+def _event_occurrence(event, start, end, recurring):
+    return {
+        "uid": event.get("uid", ""),
+        "title": event.get("title", ""),
+        "calendar": event.get("calendar", ""),
+        "start": start.strftime("%Y-%m-%d %H:%M"),
+        "end": end.strftime("%Y-%m-%d %H:%M"),
+        "all_day": bool(event.get("all_day")),
+        "location": event.get("location", ""),
+        "notes": event.get("notes", ""),
+        "recurring": recurring,
+    }
+
+
 def _expand_rrule_occurrences(ev, range_start, range_end, max_instances=64):
     """Expand common RFC 5545 RRULEs (DAILY/WEEKLY/MONTHLY/YEARLY) within [range_start, range_end)."""
     try:
@@ -156,17 +170,7 @@ def _expand_rrule_occurrences(ev, range_start, range_end, max_instances=64):
 
     if not rrule or "FREQ=" not in rrule.upper():
         if ev_start < range_end and ev_end > range_start:
-            return [{
-                "uid": ev.get("uid", ""),
-                "title": ev.get("title", ""),
-                "calendar": ev.get("calendar", ""),
-                "start": ev_start.strftime("%Y-%m-%d %H:%M"),
-                "end": ev_end.strftime("%Y-%m-%d %H:%M"),
-                "all_day": bool(ev.get("all_day")),
-                "location": ev.get("location", ""),
-                "notes": ev.get("notes", ""),
-                "recurring": False,
-            }]
+            return [_event_occurrence(ev, ev_start, ev_end, False)]
         return []
 
     rule_parts = {}
@@ -230,17 +234,7 @@ def _expand_rrule_occurrences(ev, range_start, range_end, max_instances=64):
         occ_end = occ_start + duration
         if occ_start < range_end and occ_end > range_start:
             if occ_start.strftime("%Y-%m-%d") not in excluded:
-                out.append({
-                    "uid": ev.get("uid", ""),
-                    "title": ev.get("title", ""),
-                    "calendar": ev.get("calendar", ""),
-                    "start": occ_start.strftime("%Y-%m-%d %H:%M"),
-                    "end": occ_end.strftime("%Y-%m-%d %H:%M"),
-                    "all_day": bool(ev.get("all_day")),
-                    "location": ev.get("location", ""),
-                    "notes": ev.get("notes", ""),
-                    "recurring": True,
-                })
+                out.append(_event_occurrence(ev, occ_start, occ_end, True))
         return occ_start < effective_end and len(out) < max_instances
 
     if freq == "WEEKLY" and byday_nums:

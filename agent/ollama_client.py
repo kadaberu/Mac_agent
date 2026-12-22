@@ -27,6 +27,31 @@ _DIRECT_API_DOMAINS = (
 _SSL_CTX_CACHE = None
 
 
+def _json_object(value):
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else {}
+        except json.JSONDecodeError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _iter_sse_json(response):
+    for raw_line in response:
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line or not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            return
+        try:
+            yield json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+
+
 def _build_macos_ssl_context():
     """Build a verified SSLContext using macOS System Keychain roots (fixes python.org cafile=None with 0 pip deps)."""
     global _SSL_CTX_CACHE
@@ -240,19 +265,9 @@ class LLMClient:
         normalized = []
         for idx, tc in enumerate(raw_calls or []):
             fn = tc.get("function") or {}
-            raw_args = fn.get("arguments", {})
-            if isinstance(raw_args, str):
-                try:
-                    parsed_args = json.loads(raw_args) if raw_args.strip() else {}
-                except json.JSONDecodeError:
-                    parsed_args = {}
-            elif isinstance(raw_args, dict):
-                parsed_args = raw_args
-            else:
-                parsed_args = {}
             normalized.append({
                 "id": tc.get("id") or f"call_{idx + 1}",
-                "function": {"name": fn.get("name", ""), "arguments": parsed_args},
+                "function": {"name": fn.get("name", ""), "arguments": _json_object(fn.get("arguments", {}))},
             })
         return normalized
 
@@ -305,17 +320,7 @@ class LLMClient:
 
                 content_parts = []
                 tc_acc = {}
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
+                for chunk in _iter_sse_json(resp):
                     if "error" in chunk:
                         err = chunk["error"]
                         return {"error": err.get("message", str(err)) if isinstance(err, dict) else str(err)}
@@ -376,14 +381,7 @@ class LLMClient:
                     call_seq += 1
                     fn = tc.get("function") or {}
                     cid = tc.get("id") or f"toolu_{call_seq}"
-                    args = fn.get("arguments", {})
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args) if args.strip() else {}
-                        except json.JSONDecodeError:
-                            args = {}
-                    if not isinstance(args, dict):
-                        args = {}
+                    args = _json_object(fn.get("arguments", {}))
                     blocks.append({"type": "tool_use", "id": cid, "name": fn.get("name", ""), "input": args})
                     pending_ids.append(cid)
                 if blocks:
@@ -487,15 +485,7 @@ class LLMClient:
 
                 text_parts = []
                 tool_blocks = {}
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    try:
-                        ev = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
+                for ev in _iter_sse_json(resp):
                     etype = ev.get("type")
                     if etype == "error":
                         err = ev.get("error") or {}
@@ -526,12 +516,7 @@ class LLMClient:
                 for idx in sorted(tool_blocks):
                     tb = tool_blocks[idx]
                     raw_json = "".join(tb["json_parts"]).strip()
-                    args = tb["input"]
-                    if raw_json:
-                        try:
-                            args = json.loads(raw_json)
-                        except json.JSONDecodeError:
-                            args = {}
+                    args = _json_object(raw_json) if raw_json else tb["input"]
                     tool_calls.append({
                         "id": tb["id"],
                         "function": {"name": tb["name"], "arguments": args if isinstance(args, dict) else {}},

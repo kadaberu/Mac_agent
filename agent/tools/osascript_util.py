@@ -46,17 +46,15 @@ function findGuiProcess(se, target) {
   }
   const procs = se.applicationProcesses.whose({ backgroundOnly: false })();
   const low = target.toLowerCase();
+  let partial = null;
   for (let i = 0; i < procs.length; i++) {
     let n = "";
     try { n = safeStr(procs[i].name()); } catch (e) { continue; }
-    if (n.toLowerCase() === low) return procs[i];
+    const name = n.toLowerCase();
+    if (name === low) return procs[i];
+    if (!partial && name.indexOf(low) >= 0) partial = procs[i];
   }
-  for (let i = 0; i < procs.length; i++) {
-    let n = "";
-    try { n = safeStr(procs[i].name()); } catch (e) { continue; }
-    if (n.toLowerCase().indexOf(low) >= 0) return procs[i];
-  }
-  return null;
+  return partial;
 }
 """
 

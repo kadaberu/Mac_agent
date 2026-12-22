@@ -596,6 +596,27 @@ def run_quicklook_preview(src_path, out_dir, timeout=90):
     raise RuntimeError("QuickLook did not generate Preview.html (format may be unsupported)")
 
 
+def _fixed_quicklook_html(src_path, workdir, timeout):
+    preview = run_quicklook_preview(src_path, workdir, timeout=timeout)
+    with open(preview, "r", encoding="utf-8", errors="replace") as fh:
+        fixed = fix_quicklook_html(fh.read())
+    output = os.path.join(os.path.dirname(preview), "Preview_fixed.html")
+    with open(output, "w", encoding="utf-8") as fh:
+        fh.write(fixed)
+    return output
+
+
+def _last_json_object(output):
+    for line in reversed((output or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except json.JSONDecodeError:
+                pass
+    return None
+
+
 def markdown_to_html(md_text, title=""):
     """Zero-dependency Markdown -> styled HTML renderer for native WebKit PDF / HTML conversion."""
     def _inline(seg):
@@ -730,12 +751,7 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
     workdir = tempfile.mkdtemp(prefix="mac-agent-pdf-")
     try:
         if ext in ("ppt", "pptx"):
-            preview_html = run_quicklook_preview(src_path, workdir, timeout=min(120, timeout))
-            with open(preview_html, "r", encoding="utf-8", errors="replace") as fh:
-                fixed = fix_quicklook_html(fh.read())
-            fixed_path = os.path.join(os.path.dirname(preview_html), "Preview_fixed.html")
-            with open(fixed_path, "w", encoding="utf-8") as fh:
-                fh.write(fixed)
+            fixed_path = _fixed_quicklook_html(src_path, workdir, timeout=min(120, timeout))
             mode = "slides"
             html_input = fixed_path
         elif ext == "html":
@@ -774,12 +790,7 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
             )
             if proc.returncode != 0 or not os.path.isfile(html_input):
                 # Fall back to QuickLook for complex .doc/.docx files
-                preview_html = run_quicklook_preview(src_path, workdir, timeout=90)
-                with open(preview_html, "r", encoding="utf-8", errors="replace") as fh:
-                    fixed = fix_quicklook_html(fh.read())
-                html_input = os.path.join(os.path.dirname(preview_html), "Preview_fixed.html")
-                with open(html_input, "w", encoding="utf-8") as fh:
-                    fh.write(fixed)
+                html_input = _fixed_quicklook_html(src_path, workdir, timeout=90)
             mode = "doc"
         else:
             raise ValueError(f"Native PDF conversion does not support .{ext}")
@@ -794,15 +805,8 @@ def native_convert_to_pdf(src_path, dst_path, timeout=240):
         if proc.returncode != 0 or not os.path.isfile(dst_path):
             tail = (proc.stderr or proc.stdout or "")[-300:]
             raise RuntimeError(f"PDF export failed: {tail}")
-        pages = None
-        for line in reversed(proc.stdout.splitlines()):
-            line = line.strip()
-            if line.startswith("{"):
-                try:
-                    pages = json.loads(line).get("pages")
-                    break
-                except json.JSONDecodeError:
-                    pass
+        data = _last_json_object(proc.stdout)
+        pages = data.get("pages") if data else None
         return {"ok": True, "engine": "macos_native", "pages": pages}
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -839,15 +843,8 @@ def native_images_to_pdf(image_paths, dst_path, timeout=120):
     if proc.returncode != 0 or not os.path.isfile(dst_path):
         tail = (proc.stderr or proc.stdout or "")[-300:]
         raise RuntimeError(f"Failed to combine images into PDF: {tail}")
-    pages = len(image_paths)
-    for line in reversed(proc.stdout.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                pages = json.loads(line).get("pages", pages)
-                break
-            except json.JSONDecodeError:
-                pass
+    data = _last_json_object(proc.stdout)
+    pages = data.get("pages", len(image_paths)) if data else len(image_paths)
     return {"ok": True, "engine": "macos_native", "pages": pages}
 
 
@@ -859,15 +856,7 @@ def native_vision_ocr(path, page_spec="", timeout=180):
         cmd.append(str(page_spec))
     proc = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
     raw = (proc.stdout or "").strip()
-    data = None
-    for line in reversed(raw.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                data = json.loads(line)
-                break
-            except json.JSONDecodeError:
-                pass
+    data = _last_json_object(raw)
     if proc.returncode != 0 or not isinstance(data, dict) or not data.get("ok"):
         err = (data or {}).get("error") if isinstance(data, dict) else ""
         tail = err or (proc.stderr or raw)[-300:] or "Vision OCR failed"
@@ -1068,15 +1057,7 @@ def native_render_webpage(url, wait_sec=1.8, timeout=25, accept_lang=""):
         text=True,
     )
     raw = (proc.stdout or "").strip()
-    data = None
-    for line in reversed(raw.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                data = json.loads(line)
-                break
-            except json.JSONDecodeError:
-                pass
+    data = _last_json_object(raw)
     if proc.returncode != 0 or not isinstance(data, dict) or not data.get("ok"):
         err = (data or {}).get("error") if isinstance(data, dict) else ""
         if proc.returncode == 2 and err:
