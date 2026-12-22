@@ -7,6 +7,12 @@ from unittest.mock import MagicMock, patch
 
 from agent_case import AgentCase
 import agent as ag
+from agent.config import CORE_TOOL_NAMES, TOOL_PACKS
+from agent.guards import TOOL_PACK_KEYWORDS
+
+
+def tool_names(tools):
+    return {tool["function"]["name"] for tool in tools or ()}
 
 
 class TestRouting(AgentCase):
@@ -38,11 +44,53 @@ class TestRouting(AgentCase):
             reply = self.a.run_turn("打开 YouTube")
         self.assertIn("https://www.youtube.com", reply)
 
-    def test_surgical_tool_routing_keeps_tool_count_small(self):
-        sel = self.a.guards._select_tools("用必应搜索 Python")
-        names = {t["function"]["name"] for t in sel}
-        self.assertIn("search_web", names)
-        self.assertLessEqual(len(names), 6)
+    def test_cloud_turn_bypasses_keywords_even_without_an_action_word(self):
+        with patch.object(self.a.llm, "_chat", return_value={"message": {"content": "OK"}}) as chat:
+            for backend, url in (
+                ("openai", "https://api.example.org/v1"),
+                ("anthropic", "https://localhost.example.org/127.0.0.1"),
+                ("ollama", "https://models.example.org:11434"),
+            ):
+                with self.subTest(backend=backend):
+                    self.a.runtime.backend, self.a.runtime.base_url = backend, url
+                    with patch("agent.guards._matched_packs", side_effect=AssertionError("unexpected routing")):
+                        self.assertFalse(self.a.guards._is_chat_turn("hi"))
+                        self.assertEqual(self.a.guards._select_tools("Hello"), ag.TOOLS)
+                    self.assertEqual(self.a.run_turn("幫我瞧瞧這個好嗎"), "OK")
+                    self.assertEqual(chat.call_args.kwargs["tools"], ag.TOOLS)
+                    self.assertEqual(chat.call_args.args[0][0], self.a.session.messages[0])
+
+    def test_loopback_selection_and_explicit_overrides(self):
+        runtime = self.a.runtime
+        runtime.backend = "openai"
+        for host in ("localhost", "LOCALHOST.", "127.0.0.1", "127.0.0.2", "[::1]", "0.0.0.0", "[::]"):
+            runtime.base_url = f"http://{host}:8080/v1"
+            self.assertTrue(self.a.guards._is_chat_turn("Hello"), host)
+            tools = self.a.guards._select_tools("用必应搜索 Python")
+            self.assertEqual(tool_names(tools), set(TOOL_PACKS["web"]) | {"load_tools"})
+        runtime.tool_routing = "full"
+        self.assertEqual(self.a.guards._select_tools("Hello"), ag.TOOLS)
+        runtime.base_url = "https://remote.example.org"
+        runtime.tool_routing = "packs"
+        self.assertTrue(self.a.guards._is_chat_turn("Hello"))
+
+    def test_local_pack_membership_and_recent_tool_followup(self):
+        samples = {
+            "files": "複製檔案", "documents": "PDFを結合", "safari": "我的書籤",
+            "web": "明日的天氣", "video": "YouTube影片", "system": "剪貼簿", "apple": "備忘錄",
+        }
+        self.assertEqual(set(samples), set(TOOL_PACKS))
+        for pack, query in samples.items():
+            with self.subTest(pack=pack):
+                tools = self.a.guards._select_tools(query)
+                self.assertEqual(tool_names(tools), set(TOOL_PACKS[pack]) | {"load_tools"})
+                self.assertEqual(len(tools), len(tool_names(tools)))
+        both = self.a.guards._select_tools("search YouTube")
+        expected = set(TOOL_PACKS["web"] + TOOL_PACKS["video"]) | {"load_tools"}
+        self.assertEqual(tool_names(both), expected)
+        self.assertEqual(len(both), len(expected))
+        self.a.session.messages.append({"role": "tool", "content": "done"})
+        self.assertEqual(tool_names(self.a.guards._select_tools("And then?")), set(CORE_TOOL_NAMES))
 
     def test_fast_path_fuzzy_opens_unlisted_website(self):
         with patch.object(self.a.llm, "_chat", side_effect=AssertionError("LLM should not be called")), \
@@ -83,7 +131,7 @@ class TestRouting(AgentCase):
         self.assertIsNone(self.a.fast_path._try_fast_path("open python.org and summarize"))
         self.assertIsNone(self.a.fast_path._try_fast_path("open report.pdf"))
 
-    def test_surgical_routing_for_new_tools(self):
+    def test_multi_pack_file_and_document_routing(self):
         sel_spot = {t["function"]["name"] for t in self.a.guards._select_tools("在电脑里全盘找上周修改过的电路 PDF")}
         self.assertIn("spotlight_search", sel_spot)
         sel_ocr = {t["function"]["name"] for t in self.a.guards._select_tools("OCR 识别 桌面/截图.png 里的文字")}
@@ -97,78 +145,40 @@ class TestRouting(AgentCase):
         self.assertIn("regex_replace", sel_rx)
 
     def test_realtime_weather_routing_and_lean_tool_needed_escalation(self):
-        # Realtime weather query routes straight to web_search (3 tools, not 40!)
-        self.assertFalse(self.a.guards._is_chat_turn("今天东京的天气怎么样"))
-        sel = self.a.guards._select_tools("今天东京的天气怎么样")
-        names = {t["function"]["name"] for t in sel}
-        self.assertIn("search_web", names)
-        self.assertNotIn("remember", names)
-        self.assertLessEqual(len(names), 6)
-
-        # When a pure chat turn escalates via TOOL_NEEDED, it loads lean 6-tool set (not all 40)
-        # and does not inject an empty assistant message
-        seen_tool_counts = []
+        tools = self.a.guards._select_tools("今天东京的天气怎么样")
+        self.assertEqual(tool_names(tools), set(TOOL_PACKS["web"]) | {"load_tools"})
         responses = [
             {"message": {"content": "TOOL_NEEDED"}},
             {"message": {"content": "这是查到的结果。"}},
         ]
-        def fake_chat(msgs, tools=None, stream_cb=None):
-            seen_tool_counts.append(len(tools) if tools else 0)
-            # Ensure no empty assistant message was injected before re-querying
-            self.assertFalse(any(m.get("role") == "assistant" and not m.get("content") and not m.get("tool_calls") for m in msgs))
-            return responses.pop(0)
+        with patch.object(self.a.llm, "_chat", side_effect=responses) as chat:
+            self.assertEqual(self.a.run_turn("帮我算个特别奇怪的东西"), "这是查到的结果。")
+        first, retry = chat.call_args_list
+        self.assertIsNone(first.kwargs["tools"])
+        self.assertEqual(tool_names(retry.kwargs["tools"]), set(CORE_TOOL_NAMES))
+        self.assertFalse(any(m["role"] == "assistant" for m in retry.args[0]))
 
-        with patch.object(self.a.llm, "_chat", side_effect=fake_chat):
-            reply = self.a.run_turn("帮我算个特别奇怪的东西")
-        self.assertEqual(reply, "这是查到的结果。")
-        self.assertEqual(seen_tool_counts[0], 0)
-        self.assertLessEqual(seen_tool_counts[1], 6)
+    def test_lazy_load_and_unmounted_tool_recovery(self):
+        for name, args, pack in (
+            ("load_tools", {"pack": "documents"}, "documents"),
+            ("browser_tabs", {"action": "list"}, "safari"),
+        ):
+            with self.subTest(name=name):
+                self.a._clear_context()
+                responses = [
+                    {"message": {"content": "TOOL_NEEDED"}},
+                    {"message": {"tool_calls": [{"function": {"name": name, "arguments": args}}]}},
+                    {"message": {"content": "已就绪。"}},
+                ]
+                with patch.object(self.a.llm, "_chat", side_effect=responses) as chat:
+                    self.assertEqual(self.a.run_turn("帮我处理一下神秘材料"), "已就绪。")
+                initial, retry, loaded = chat.call_args_list
+                self.assertIsNone(initial.kwargs["tools"])
+                self.assertEqual(tool_names(retry.kwargs["tools"]), set(CORE_TOOL_NAMES))
+                self.assertEqual(tool_names(loaded.kwargs["tools"]), set(CORE_TOOL_NAMES) | set(TOOL_PACKS[pack]))
 
-    def test_lazy_load_tools_pack_and_surgical_unloaded_recovery(self):
-        # 1) Explicit load_tools("documents") expands tools cleanly without dumping all 40+
-        seen_sets = []
-        responses = [
-            {"message": {"content": "TOOL_NEEDED"}},
-            {"message": {"content": "", "tool_calls": [{"function": {"name": "load_tools", "arguments": {"pack": "documents"}}}]}},
-            {"message": {"content": "文档工具已就绪。"}},
-        ]
-        def fake_chat(msgs, tools=None, stream_cb=None):
-            seen_sets.append({t["function"]["name"] for t in tools} if tools else set())
-            return responses.pop(0)
-
-        with patch.object(self.a.llm, "_chat", side_effect=fake_chat):
-            reply = self.a.run_turn("帮我处理一下神秘材料")
-        self.assertEqual(reply, "文档工具已就绪。")
-        self.assertEqual(seen_sets[0], set())
-        self.assertIn("load_tools", seen_sets[1])
-        self.assertNotIn("pdf_tools", seen_sets[1])
-        self.assertIn("pdf_tools", seen_sets[2])
-        self.assertIn("read_document", seen_sets[2])
-        self.assertLess(len(seen_sets[2]), 20)
-
-        # 2) Calling an unloaded real tool triggers surgical pack load (never all 40+)
-        self.a.session.messages = [self.a.session.messages[0]]
-        seen_sets2 = []
-        responses2 = [
-            {"message": {"content": "TOOL_NEEDED"}},
-            {"message": {"content": "", "tool_calls": [{"function": {"name": "browser_tabs", "arguments": {"action": "list"}}}]}},
-            {"message": {"content": "已切换到 Safari 工具。"}},
-        ]
-        def fake_chat2(msgs, tools=None, stream_cb=None):
-            seen_sets2.append({t["function"]["name"] for t in tools} if tools else set())
-            return responses2.pop(0)
-
-        with patch.object(self.a.llm, "_chat", side_effect=fake_chat2):
-            reply2 = self.a.run_turn("帮我看个特别隐蔽的东西")
-        self.assertEqual(reply2, "已切换到 Safari 工具。")
-        self.assertIn("browser_tabs", seen_sets2[2])
-        self.assertNotIn("pdf_tools", seen_sets2[2])
-        self.assertLess(len(seen_sets2[2]), 20)
-
-        # 3) Unknown hallucinated tool name must never explode to 40+ tools
-        base = self.a._fallback_core_tools()
-        updated, hint = self.a.guards._recover_unloaded_tools(base, ["get_magic_rate"])
-        self.assertLessEqual(len(updated), 6)
+        updated, hint = self.a.guards._recover_unloaded_tools(None, ["get_magic_rate"])
+        self.assertEqual(tool_names(updated), set(CORE_TOOL_NAMES))
         self.assertIn("load_tools", hint)
 
     def test_link_dump_guard_blocks_lazy_url_list_and_allows_real_answers(self):
@@ -249,14 +259,12 @@ class TestRouting(AgentCase):
         with patch("builtins.input", side_effect=EOFError):
             self.a.cli.repl()
 
-    def test_p2_data_driven_trilingual_routing_equivalence(self):
-        from agent.config import TOOL_GROUP_KEYWORDS, TOOL_GROUPS
+    def test_trilingual_pack_keywords(self):
+        # Local routing is defined by seven compact multilingual pack keyword lists.
+        self.assertEqual(set(TOOL_PACK_KEYWORDS), set(TOOL_PACKS))
+        self.assertTrue(all(TOOL_PACK_KEYWORDS.values()))
 
-        # Every tool group must have an en/zh/ja keyword spec and compiled regex
-        self.assertEqual(set(TOOL_GROUP_KEYWORDS), set(TOOL_GROUPS))
-        self.assertEqual(set(ag.TOOL_GROUP_RE), set(TOOL_GROUPS))
-
-        # Positive trilingual routing samples across every major group
+        # Positive trilingual routing samples across all seven packs
         samples = [
             ("read notes.txt", "read_file"),
             ("扫描桌面目录", "scan_folder"),

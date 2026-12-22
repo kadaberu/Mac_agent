@@ -91,6 +91,7 @@ User prompts and replies automatically adapt to **English, Chinese, and Japanese
 | --- | --- | --- |
 | `MAC_AGENT_PROFILE` | `ollama` | Active backend profile (`ollama`, `claude`, `deepseek`, `openai`, ...) |
 | `MAC_AGENT_MODEL` | `qwen2.5:7b-instruct-q4_K_M` | Model override |
+| `MAC_AGENT_TOOL_ROUTING` | `auto` | Use all tools on remote endpoints and on-demand packs on loopback. Set `full` or `packs` to override. |
 | `MAC_AGENT_LANG` | `auto` | Interface & reply language (`auto`, `en`, `zh`, `ja`) |
 | `MAC_AGENT_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama endpoint |
 | `MAC_AGENT_PROXY` | auto | HTTP proxy override |

@@ -17,7 +17,7 @@ class TestStep4Composition(unittest.TestCase):
     def test_agent_is_zero_mixin_and_exposes_three_coordinators(self):
         with tempfile.TemporaryDirectory(prefix="mac-agent-step4-") as root:
             profiles = os.path.join(root, "profiles.json")
-            agent = Agent(root, profiles_file=profiles)
+            agent = Agent(root, profiles_file=profiles, api_key="test")
 
         self.assertEqual(Agent.__mro__, (Agent, object))
         self.assertEqual(GuardRouter.__mro__, (GuardRouter, object))
@@ -60,7 +60,7 @@ class TestStep4Composition(unittest.TestCase):
 
     def test_fast_path_uses_explicit_services_and_syncs_language(self):
         with tempfile.TemporaryDirectory(prefix="mac-agent-step4-fast-") as root:
-            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"))
+            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"), api_key="test")
             fast = FastPath(agent.session, agent.runtime, agent.http, agent.tools)
             with patch.object(
                 fast.tools,
@@ -78,7 +78,7 @@ class TestStep4Composition(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="mac-agent-step4-cli-") as root:
             target = os.path.join(root, "nested")
             os.mkdir(target)
-            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"))
+            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"), api_key="test")
             controller = agent.cli
             runtime, session = agent.runtime, agent.session
 

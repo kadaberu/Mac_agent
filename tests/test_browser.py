@@ -103,9 +103,7 @@ class TestBrowser(AgentCase):
             self.assertEqual(self.a.tools.execute_tool("bookmarks", {"action": "list"})["count"], 0)
 
             # fetch_web(url="current") automatically reads Safari current tab
-            public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
-            with patch("socket.getaddrinfo", return_value=public_dns), \
-                 patch.object(self.a.http, "_fetch_html", return_value="<html><body><p>Hello Safari Page — static documentation content loaded cleanly.</p></body></html>"):
+            with patch.object(self.a.http, "_fetch_html", return_value="<html><body><p>Hello Safari Page — static documentation content loaded cleanly.</p></body></html>"):
                 fw = self.a.tools.execute_tool("fetch_web", {"url": "current"})
             self.assertEqual(fw["url"], "https://docs.python.org/3/")
             self.assertIn("Hello Safari Page", fw["content"])

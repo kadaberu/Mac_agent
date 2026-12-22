@@ -4,7 +4,7 @@ import os
 import re
 from typing import Any
 
-from .config import APP_ALIASES, COMMON_SITES, USER_FOLDER_NAMES
+from .catalog import APP_ALIASES, COMMON_SITES, USER_FOLDER_NAMES
 from .i18n import detect_lang, t
 
 
@@ -23,7 +23,7 @@ class FastPath:
         self.http = http
         self.tools = tools
 
-    # 单步确定性指令快车道正则（中/英/日三语均不走大模型，~20ms 直达，绝不误拦截复合句）
+    # Single-step deterministic fast-path patterns across EN / ZH / JA (never hijack compound sentences)
     _FAST_OPEN_RE = re.compile(
         r"^(?:(?:请|帮我)?(?:打开|访问|进入)\s*([^\s，。！？,]+)\s*[。！!]?"
         r"|(?:please\s+)?(?:open|visit|go\s+to|launch)\s+([^\s,.;!?]+(?:\s+[a-zA-Z0-9.\-+]+){0,2})\s*[.!]?"
@@ -120,14 +120,14 @@ class FastPath:
     })
 
     def _try_fast_path(self, user_text):
-        """对极简、零歧义的中/英/日三语只读/开关命令与完整网址走零模型直连快车道（~15~20ms 响应）。"""
+        """Handle unambiguous single-step EN/ZH/JA commands and bare URLs without invoking the LLM."""
         text = user_text.strip()
         if not text:
             return None
         lang = detect_lang(text, self.session.lang_pref)
         self.session.active_lang = lang
 
-        # 0) 纯完整网址 / 域名直达
+        # 0) Bare full URL or domain
         stripped_url = text.rstrip(")>].,;:'\"!?。！；】》」』")
         if (
             len(stripped_url) <= 2048

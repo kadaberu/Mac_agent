@@ -7,7 +7,6 @@ import zipfile
 from unittest.mock import MagicMock, patch
 
 from agent_case import AgentCase
-import agent as ag
 
 
 class TestAgentTurns(AgentCase):
@@ -60,21 +59,7 @@ class TestAgentTurns(AgentCase):
         self.assertTrue(mock_web.call_args[0][0]["open_first"])
 
     def test_tool_contracts_and_unified_dispatch(self):
-        from agent.config import TOOL_GROUPS, TOOL_PACKS
-
-        # 1) Exactly 39 canonical, non-duplicated tools; every pack & group references only valid canonical tools
-        tool_names = [t["function"]["name"] for t in ag.TOOLS]
-        self.assertEqual(len(tool_names), 39)
-        self.assertEqual(len(tool_names), len(set(tool_names)))
-        valid_set = set(tool_names)
-        for pack, members in TOOL_PACKS.items():
-            for m in members:
-                self.assertIn(m, valid_set, f"Invalid tool {m} in pack {pack}")
-        for grp, members in TOOL_GROUPS.items():
-            for m in members:
-                self.assertIn(m, valid_set, f"Invalid tool {m} in group {grp}")
-
-        # 3) Declarative parallel safety separates read-only actions from mutating/UI actions
+        # Parallel safety separates read-only actions from mutating/UI actions
         self.assertTrue(self.a.tools._is_parallel_safe("clipboard", {"action": "read"}))
         self.assertFalse(self.a.tools._is_parallel_safe("clipboard", {"action": "write", "text": "x"}))
         self.assertTrue(self.a.tools._is_parallel_safe("bookmarks", {"action": "list"}))
@@ -86,7 +71,7 @@ class TestAgentTurns(AgentCase):
         self.assertTrue(self.a.tools._is_parallel_safe("read_document", {"path": "a.pdf"}))
         self.assertTrue(self.a.tools._is_parallel_safe("system_status", {}))
 
-        # 4) Unified read_document dispatches .docx / .xlsx / .pdf / .rtf cleanly by extension
+        # Exercise document and creator dispatch through the public registry.
         docx_path = os.path.join(self.tmpdir, "memo.docx")
         with zipfile.ZipFile(docx_path, "w") as zf:
             zf.writestr(

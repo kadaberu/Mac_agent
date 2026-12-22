@@ -1,5 +1,6 @@
 """Offline files tests."""
 
+import json
 import os
 import unittest
 from unittest.mock import MagicMock, patch
@@ -8,6 +9,47 @@ from agent_case import AgentCase
 
 
 class TestFiles(AgentCase):
+    def test_cancelled_undo_leaves_last_write_reversible(self):
+        with patch.object(self.a.workspace, "_ask", side_effect=[True, False, True]):
+            result = self.a.tools.execute_tool("write_file", {"path": "memo.txt", "content": "private body"})
+            self.assertTrue(result["ok"])
+            self.assertTrue(self.a.workspace._undo_last()["cancelled"])
+            self.assertTrue(os.path.isfile(os.path.join(self.tmpdir, "memo.txt")))
+            self.assertTrue(self.a.workspace._undo_last()["ok"])
+        self.assertTrue(os.path.isfile(os.path.join(self.a.runtime.trash_dir, "memo.txt")))
+        with open(self.a.runtime.audit_log, encoding="utf-8") as log:
+            records = [json.loads(line) for line in log]
+        self.assertEqual([r["confirmed"] for r in records], [True, False, True])
+        self.assertEqual(records[1]["args"], records[2]["args"])
+        self.assertNotIn("private body", str(records))
+
+    def test_noninteractive_tool_cancellations_are_audited_before_mutation(self):
+        self.a.session.non_interactive = True
+        with open(os.path.join(self.tmpdir, "a.txt"), "w") as fh:
+            fh.write("original")
+        calls = [
+            ("copy_file", {"src": "a.txt", "dst": "b.txt"}),
+            ("move_file", {"src": "a.txt", "dst": "b.txt"}),
+            ("delete_file", {"path": "a.txt"}),
+            ("regex_replace", {"path": "a.txt", "pattern": "original", "replacement": "edited"}),
+            ("create_archive", {"files": ["a.txt"], "output": "out.zip"}),
+            ("convert_file", {"src": "a.txt", "dst": "a.pdf"}),
+            ("apple_notes", {"action": "create", "title": "test"}),
+            ("mac_system_control", {"action": "sleep"}),
+        ]
+        with patch("subprocess.run") as run:
+            for tool, args in calls:
+                with self.subTest(tool=tool):
+                    self.assertTrue(self.a.tools.execute_tool(tool, args)["cancelled"])
+            run.assert_not_called()
+        with open(self.a.runtime.audit_log, encoding="utf-8") as log:
+            records = [json.loads(line) for line in log]
+        self.assertEqual([r["tool"] for r in records], [name for name, _ in calls])
+        self.assertTrue(all(not r["confirmed"] and r["result"]["cancelled"] for r in records))
+        self.assertCountEqual(os.listdir(self.tmpdir), ["audit.log", "a.txt"])
+        with open(os.path.join(self.tmpdir, "a.txt")) as fh:
+            self.assertEqual(fh.read(), "original")
+
     def test_move_into_self_rejected(self):
         sub = os.path.join(self.tmpdir, "folder")
         os.makedirs(sub)

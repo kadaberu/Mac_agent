@@ -877,6 +877,7 @@ def native_vision_ocr(path, page_spec="", timeout=180):
 
 _WEB_RENDER_SWIFT = r'''
 import AppKit
+import Darwin
 import Foundation
 import WebKit
 
@@ -898,6 +899,36 @@ func emitJSON(_ obj: [String: Any]) {
     }
 }
 
+func allowsWebNavigation(_ url: URL?) -> Bool {
+    guard let url = url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+          let rawHost = url.host else { return false }
+    let host = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
+    let local = ["localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback",
+                 "local", "internal", "home.arpa", "metadata.google.internal", "metadata.goog", "metadata"]
+    if local.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return false }
+
+    // Parse abbreviated, octal and hexadecimal IPv4 literals as well as dotted decimal.
+    var address = in_addr()
+    if inet_aton(host, &address) == 1 {
+        let ip = UInt32(bigEndian: address.s_addr)
+        let a = ip >> 24, b = (ip >> 16) & 255
+        switch (a, b) {
+        case (0, _), (10, _), (100, 64...127), (127, _), (169, 254),
+             (172, 16...31), (192, 168), (198, 18...19), (224..., _):
+            return false
+        default:
+            return ![0xc00000, 0xc00002, 0xc63364, 0xcb0071].contains(ip >> 8)
+        }
+    }
+    if host.contains(":") {
+        // Only global unicast IPv6, excluding documentation and mapped IPv4.
+        var bytes = [UInt8](repeating: 0, count: 16)
+        return inet_pton(AF_INET6, host, &bytes) == 1 && bytes[0] & 0xe0 == 0x20
+            && !bytes.starts(with: [0x20, 0x01, 0x0d, 0xb8])
+    }
+    return host.contains(".") && !host.contains("%")
+}
+
 class PageRenderer: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     let targetURL: URL
@@ -908,7 +939,9 @@ class PageRenderer: NSObject, WKNavigationDelegate {
         self.targetURL = url.isFileURL ? url.resolvingSymlinksInPath() : url
         self.waitSec = waitSec
         let cfg = WKWebViewConfiguration()
-        cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        if targetURL.isFileURL {
+            cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        }
         self.webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 900), configuration: cfg)
         self.webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"
         super.init()
@@ -927,6 +960,31 @@ class PageRenderer: NSObject, WKNavigationDelegate {
             if !self.finished {
                 self.extractAndExit()
             }
+        }
+    }
+
+    func blockNavigation(_ url: URL?) -> Never {
+        finished = true
+        webView.stopLoading()
+        let target = url?.host ?? url?.scheme ?? "unknown target"
+        emitJSON(["ok": false, "error": "Blocked unsafe navigation to \(target)"])
+        exit(2)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let url = navigationAction.request.url
+        guard targetURL.isFileURL || allowsWebNavigation(url) else {
+            decisionHandler(.cancel)
+            if navigationAction.targetFrame?.isMainFrame == true { blockNavigation(url) }
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        if !targetURL.isFileURL, let url = webView.url, !allowsWebNavigation(url) {
+            blockNavigation(url)
         }
     }
 
@@ -1021,6 +1079,8 @@ def native_render_webpage(url, wait_sec=1.8, timeout=25, accept_lang=""):
                 pass
     if proc.returncode != 0 or not isinstance(data, dict) or not data.get("ok"):
         err = (data or {}).get("error") if isinstance(data, dict) else ""
+        if proc.returncode == 2 and err:
+            raise PermissionError(err)
         tail = err or (proc.stderr or raw)[-300:] or "WebKit rendering failed"
         raise RuntimeError(tail)
     return data

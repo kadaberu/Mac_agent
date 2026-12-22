@@ -5,24 +5,65 @@ import re
 import sys
 from typing import Any, Callable, List, Optional
 
-from .config import (
-    CHAT_MAX_TOTAL_CHARS,
-    CORE_TOOL_NAMES,
-    MAX_TOTAL_CHARS,
-    TOOL_GROUP_RE,
-    TOOL_GROUPS,
-    TOOL_INTENT_RE,
-    TOOL_PACKS,
-)
-from .schemas import TOOLS
+from .config import CHAT_MAX_TOTAL_CHARS, CORE_TOOL_NAMES, MAX_TOTAL_CHARS, TOOL_PACKS
 from .i18n import t
+from .schemas import TOOLS
+from .session import SessionState
 
-try:
-    from .session import SessionState
-except ImportError:  # pragma: no cover - keeps isolated static tooling importable
-    SessionState = Any
+_TOOL_TAGS = ("<tool_call>", "</tool_call>")
 
-_TOOL_BY_NAME = {t["function"]["name"]: t for t in TOOLS}
+# One list of literal terms per load_tools pack. Keep short English words whole
+# even next to CJK text (e.g. "PDFを結合"), without matching "app" in "happy".
+TOOL_PACK_KEYWORDS = {
+    "files": (
+        "file files folder folders directory read scan find write move copy delete rename replace "
+        "spotlight regex archive zip backup script txt md py json csv "
+        "文件 檔案 目录 目錄 桌面 脚本 腳本 全盘 全碟 读取 讀取 修改 写入 寫入 复制 複製 删除 刪除 "
+        "移动 移動 改名 正则 正則 替换 取代 压缩 壓縮 备份 備份 "
+        "ファイル フォルダ デスクトップ スポットライト 読んで 書き込 移動 コピー 削除 置換 圧縮 バックアップ"
+    ).split(),
+    "documents": (
+        "pdf pdfs doc docx document documents ppt pptx slides word excel xlsx rtf ocr convert resize image png jpg "
+        "文档 文檔 課件 课件 表格 图片 圖片 照片 识别 辨識 合并 合併 拆分 转换 轉換 "
+        "書類 資料 スライド 画像 文字認識 変換 結合 分割 リサイズ"
+    ).split(),
+    "safari": (
+        "safari browser tab tabs history bookmark bookmarks 标签页 標籤頁 分頁 浏览历史 瀏覽記錄 书签 書籤 "
+        "サファリ タブ 履歴 ブックマーク"
+    ).split(),
+    "web": (
+        "http https www web website url link github google bing search open fetch download weather news "
+        "stock stocks price exchange currency latest "
+        "网页 網頁 网站 網站 官网 官網 搜索 搜尋 搜一下 检索 檢索 查查 打开 開啟 下載 下载 天气 天氣 "
+        "新闻 新聞 汇率 匯率 兑换 兌換 股票 股价 股價 最新 "
+        "検索 調べ サイト ウェブ ダウンロード 天気 ニュース 為替 株価"
+    ).split(),
+    "video": (
+        "video videos youtube bilibili channel creator play 视频 視頻 影片 播放 频道 頻道 博主 up主 油管 b站 "
+        "動画 再生 チャンネル ユーチューブ"
+    ).split(),
+    "system": (
+        "app apps launch quit window windows tile fullscreen volume mute notify awake sleep battery disk cpu "
+        "wifi screenshot capture clipboard remember "
+        "应用 應用 软件 軟體 关闭 關閉 窗口 視窗 分屏 半屏 全屏 全螢幕 音量 静音 靜音 深色模式 休眠 "
+        "电量 電量 磁盘 磁碟 截图 截圖 截屏 截一下屏 剪贴板 剪貼簿 记住 記住 "
+        "アプリ 起動 開いて ウィンドウ 全画面 ダークモード スリープ バッテリー スクショ "
+        "スクリーンショット クリップボード 覚えて"
+    ).split() + ["on the left", "on the right", "dark mode", "light mode", "system status", "wi-fi"],
+    "apple": (
+        "finder note notes remind reminder reminders calendar schedule meeting shortcut shortcuts "
+        "访达 訪達 选中 選取 备忘录 備忘錄 笔记 筆記 提醒 待办 待辦 日历 日曆 行事曆 日程 会议 會議 快捷指令 捷徑 "
+        "ファインダー 選択中 メモ リマインダー カレンダー 予定 ショートカット"
+    ).split(),
+}
+
+
+def _matched_packs(user_text):
+    text = user_text.casefold()
+    words = set(re.findall("[a-z0-9]+", text))
+    for pack, terms in TOOL_PACK_KEYWORDS.items():
+        if any(term in (words if term.isascii() and term.isalnum() else text) for term in terms):
+            yield pack
 
 
 class GuardRouter:
@@ -82,37 +123,30 @@ class GuardRouter:
     )
     _GENERAL_CLAIM_RE = re.compile(r"(已经为你|已为你|\bi\s+have\s+done\s+that\s+for\s+you\b|完了しました)", re.I)
 
+    def _has_recent_tools(self):
+        return any(m.get("tool_calls") or m.get("role") == "tool" for m in self.session.messages[-6:])
+
     def _is_chat_turn(self, user_text):
-        """Pure-chat heuristic: no recent tool activity and no tool-intent keyword in the message."""
-        recent = self.session.messages[-6:]
-        has_tools = any(
-            m.get("tool_calls") or m.get("role") == "tool"
-            for m in recent
-        )
-        return not has_tools and not TOOL_INTENT_RE.search(user_text)
+        return self._select_tools(user_text) is None
 
     def _select_tools(self, user_text):
-        """Select only the matched domain tool subsets so local 7B models stay lean and focused."""
-        if not TOOL_INTENT_RE.search(user_text):
-            return None
-        names = set()
-        for group, rx in TOOL_GROUP_RE.items():
-            if rx.search(user_text):
-                names.update(TOOL_GROUPS[group])
-        if not names:
+        """Return the initial schemas, or None for a lightweight chat turn."""
+        if self.registry.context.runtime.use_full_tools:
+            return list(TOOLS)
+        names = {name for pack in _matched_packs(user_text) for name in TOOL_PACKS[pack]}
+        if names:
+            names.add("load_tools")
+        elif self._has_recent_tools():
             names.update(CORE_TOOL_NAMES)
-        return [t for t in TOOLS if t["function"]["name"] in names]
-
-    def _merge_tool_names(self, tools, names):
-        return self.registry._merge_tool_names(tools, names)
-
-    def _with_load_tools(self, tools):
-        return self.registry._with_load_tools(tools)
+        else:
+            return None
+        return [tool for tool in TOOLS if tool["function"]["name"] in names]
 
     def _recover_unloaded_tools(self, tools, requested_names):
         """Load only the matching domain pack(s) when the model invokes an unmounted tool."""
-        real_missing = [n for n in requested_names if n in _TOOL_BY_NAME]
-        unknown = [n for n in requested_names if n and n not in _TOOL_BY_NAME]
+        known = self.registry.registered_tool_names()
+        real_missing = [n for n in requested_names if n in known]
+        unknown = [n for n in requested_names if n and n not in known]
         if not real_missing:
             base = self.registry._merge_tool_names(tools, CORE_TOOL_NAMES)
             avail = ", ".join(t["function"]["name"] for t in base)
@@ -191,9 +225,23 @@ class GuardRouter:
         return recovered
 
     @staticmethod
-    def _looks_fabricated(content):
+    def _leaks_tool_call(content):
+        return any(tag in content for tag in _TOOL_TAGS)
+
+    @classmethod
+    def _split_stream_piece(cls, text):
+        """Hold a possible tag across chunks. None stops output until the guard retries."""
+        if cls._leaks_tool_call(text):
+            return "", None
+        start = text.rfind("<")
+        if start >= 0 and any(tag.startswith(text[start:]) for tag in _TOOL_TAGS):
+            return text[:start], text[start:]
+        return text, ""
+
+    @classmethod
+    def _looks_fabricated(cls, content):
         """Detect fabricated tool-result JSON blocks or leaked <tool_call> tags in plain assistant text."""
-        if "</tool_call>" in content or "<tool_call>" in content:
+        if cls._leaks_tool_call(content):
             return True
         if "```json" not in content and "```" not in content:
             return False
@@ -278,8 +326,15 @@ class GuardRouter:
         re.I,
     )
 
+    def _is_full_chat(self, user_text, evidence_tools):
+        """Tool exposure is independent of whether a reply needs action checks."""
+        return self.registry.context.runtime.use_full_tools and not evidence_tools and not any(_matched_packs(user_text))
+
     def _build_response_guards(self, user_text, evidence_tools):
         """Return the ordered anti-hallucination guard checks for non-tool assistant replies."""
+        if self._is_full_chat(user_text, evidence_tools):
+            return [("protocol_leak", self._leaks_tool_call,
+                     "Do not emit tool_call tags in plain text. Use native tool calling for actions.")]
         return [
             ("fabricated_json", self._looks_fabricated, (
                 "Warning: you returned raw tool-like JSON or a </tool_call> tag in plain text without invoking a tool. "
@@ -310,11 +365,7 @@ class GuardRouter:
 
     def _trim(self) -> None:
         """Trim conversation history while preserving tool pairs and session taint."""
-        recent = self.session.messages[-6:]
-        has_tools = any(
-            message.get("tool_calls") or message.get("role") == "tool"
-            for message in recent
-        )
+        has_tools = self._has_recent_tools()
         cap = MAX_TOTAL_CHARS if has_tools else CHAT_MAX_TOTAL_CHARS
         while len(self.session.messages) > 3:
             total = sum(
@@ -360,11 +411,15 @@ class GuardRouter:
     def _stream_prefix_safe(self, prefix: str, evidence_tools: List[str]) -> bool:
         """Reject obvious tool-call or hallucination prefixes before printing them."""
         probe = (prefix or "").lstrip()
-        if not probe:
+        if not probe or self._leaks_tool_call(probe):
             return False
+        if any(tag.startswith(probe) for tag in _TOOL_TAGS):
+            return False
+        if self._is_full_chat(self.session.turn_user_text, evidence_tools):
+            return True
         if probe.startswith(("{", "[", "<tool_call", "```json")):
             return False
-        if "<tool_call".startswith(probe) or "```json".startswith(probe):
+        if "```json".startswith(probe):
             return False
         if '"name"' in probe[:160] and '"arguments"' in probe[:240]:
             return False
@@ -392,7 +447,7 @@ class GuardRouter:
             if guard_hits >= 3:
                 return "abort", tools, guard_hits, t("guard_abort", lang)
             if guard_hits >= 2:
-                tools = self._merge_tool_names(tools, CORE_TOOL_NAMES)
+                tools = self.registry._merge_tool_names(tools, CORE_TOOL_NAMES)
             if self._recover_guard_claim(label, user_text, content, evidence_tools):
                 return "retry", tools, guard_hits, None
             self.session.append_message({"role": "assistant", "content": content})

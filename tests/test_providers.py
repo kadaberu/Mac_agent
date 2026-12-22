@@ -57,6 +57,7 @@ class TestProviders(AgentCase):
             self.assertIn("deepseek", r1)
             self.assertEqual(self.a.runtime.backend, "openai")
             self.assertEqual(self.a.runtime.model, "deepseek-chat")
+            self.assertEqual(self.a.guards._select_tools("Hello"), ag.TOOLS)
             self.assertEqual(self.a.runtime.api_key, "sk-test-ds-123")
             self.assertEqual(vault["deepseek"], "sk-test-ds-123")
 
@@ -87,6 +88,7 @@ class TestProviders(AgentCase):
             self.assertNotIn("deepseek", vault)
             self.assertEqual(self.a.runtime.profile_name, "ollama")
             self.assertEqual(self.a.runtime.backend, "ollama")
+            self.assertIsNone(self.a.guards._select_tools("Hello"))
 
     def test_openai_and_anthropic_protocols_streaming_and_tools(self):
         import io
@@ -140,8 +142,10 @@ class TestProviders(AgentCase):
             {"role": "tool", "tool_call_id": "c1", "content": '{"ok": true}'},
             {"role": "system", "content": "Reply in English"},
         ]
+        oa_agent.runtime.tool_routing = "auto"
         with patch.object(oa_agent.llm, "_urlopen_api", side_effect=fake_urlopen_oa):
-            resp = oa_agent.llm._chat(msgs, tools=oa_agent._fallback_core_tools())
+            resp = oa_agent.llm._chat(msgs, tools=oa_agent.guards._select_tools("Hello"))
+        self.assertEqual(captured_oa["body"]["tools"], ag.TOOLS)
         self.assertEqual(captured_oa["url"], "https://api.deepseek.com/v1/chat/completions")
         self.assertEqual(captured_oa["auth"], "Bearer sk-ds")
         self.assertEqual(captured_oa["body"]["messages"][0]["role"], "system")
@@ -185,8 +189,11 @@ class TestProviders(AgentCase):
             captured_cl["body"] = json.loads(req.data.decode("utf-8"))
             return FakeHTTPResp(cl_body)
 
+        cl_agent.runtime.tool_routing = "auto"
         with patch.object(cl_agent.llm, "_urlopen_api", side_effect=fake_urlopen_cl):
-            cresp = cl_agent.llm._chat(msgs, tools=cl_agent._fallback_core_tools())
+            cresp = cl_agent.llm._chat(msgs, tools=cl_agent.guards._select_tools("Hello"))
+        self.assertEqual([tool["name"] for tool in captured_cl["body"]["tools"]],
+                         [tool["function"]["name"] for tool in ag.TOOLS])
         self.assertEqual(captured_cl["url"], "https://api.anthropic.com/v1/messages")
         self.assertEqual(captured_cl["key"], "sk-ant-test")
         self.assertEqual(captured_cl["ver"], "2023-06-01")

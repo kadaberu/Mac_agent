@@ -3,13 +3,47 @@
 import json
 import os
 import zipfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from agent_case import AgentCase
 from agent.tools.macos_native import extract_slides_text_from_quicklook_html, fix_quicklook_html
 
 
 class TestDocuments(AgentCase):
+    def test_read_document_checks_size_once_and_respects_ocr_mode(self):
+        open(os.path.join(self.tmpdir, "scan.pdf"), "wb").close()
+        read = self.a.tools.handlers._tool_read_document
+        with patch.object(self.a.tools.handlers, "_extract_pdf_text", return_value=("", 2)) as extract, \
+             patch("agent.tools.documents.native_vision_ocr", return_value={"text": "scan", "total_pages": 2}) as ocr:
+            with patch("agent.tools.documents.MAX_CONVERT_BYTES", -1):
+                self.assertIn("limit", read({"path": "scan"})["error"])
+            extract.assert_not_called()
+            self.assertIn("No text", read({"path": "scan", "ocr": False})["error"])
+            ocr.assert_not_called()
+            result = read({"path": "scan", "pages": "2", "ocr": True})
+            self.assertEqual((result["content"], result["total_pages"]), ("scan", 2))
+            self.assertTrue(result["ocr_used"])
+            self.assertTrue(self.a.session.turn_saw_untrusted)
+            extract.assert_called_once()
+            self.assertEqual(ocr.call_args.kwargs["page_spec"], "2")
+
+    def test_native_conversion_failure_uses_temporary_soffice_output(self):
+        open(os.path.join(self.tmpdir, "notes.rtf"), "w").close()
+
+        def convert(cmd, **kwargs):
+            with open(os.path.join(cmd[-1], "notes.txt"), "w") as fh:
+                fh.write("converted")
+            return Mock(returncode=0)
+
+        with patch.object(self.a.workspace, "_ask", return_value=True), \
+             patch("agent.tools.documents.native_textutil_convert", side_effect=ValueError("unsupported")), \
+             patch("shutil.which", return_value="soffice"), patch("subprocess.run", side_effect=convert) as run:
+            result = self.a.tools.execute_tool("convert_file", {"src": "notes.rtf", "dst": "out/result.txt"})
+        self.assertEqual(result["engine"], "libreoffice")
+        self.assertFalse(os.path.exists(run.call_args.args[0][-1]))
+        with open(os.path.join(self.tmpdir, "out", "result.txt")) as fh:
+            self.assertEqual(fh.read(), "converted")
+
     def test_convert_directory_dst_gives_clear_error(self):
         src = os.path.join(self.tmpdir, "a.txt")
         dst_dir = os.path.join(self.tmpdir, "out")
@@ -64,6 +98,7 @@ class TestDocuments(AgentCase):
         res_ppt2 = self.a.tools.execute_tool("read_document", {"path": "deck.pptx", "slides": "2"})
         self.assertNotIn("Chapter 1", res_ppt2["content"])
         self.assertIn("Three Phase Circuits", res_ppt2["content"])
+        self.assertEqual(self.a.tools.execute_tool("read_document", {"path": "deck", "pages": "2"}), res_ppt2)
 
         xlsx_path = os.path.join(self.tmpdir, "grades.xlsx")
         with zipfile.ZipFile(xlsx_path, "w") as zf:

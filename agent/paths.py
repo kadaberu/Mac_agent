@@ -6,7 +6,8 @@ import os
 import shutil
 import sys
 
-from .config import AUDIT_LOG, USER_FOLDER_NAMES
+from .catalog import USER_FOLDER_NAMES
+from .config import AUDIT_LOG
 from .i18n import t
 from .runtime import RuntimeConfig
 from .session import SessionState
@@ -44,7 +45,7 @@ class Workspace:
                 f"Path is outside allowed write scope (only working dir and ~ are writable; sudo/admin elevation is not supported — refuse directly without asking for 'yes'): {raw}"
             )
         if must_exist and not os.path.exists(real):
-            real, cands = self._loose_match(raw, real, exts)
+            real, cands = self._loose_match(real, exts)
             if not os.path.exists(real):
                 msg = f"Path does not exist: {raw}"
                 if cands:
@@ -52,7 +53,7 @@ class Workspace:
                 raise FileNotFoundError(msg)
         return real
 
-    def _loose_match(self, raw, real, exts=None):
+    def _loose_match(self, real, exts=None):
         """When a filename omits its extension, look for an exact-stem or prefix match in the same directory."""
         parent, name = os.path.split(real)
         if not name or "." in name:
@@ -64,7 +65,8 @@ class Workspace:
         stem = name.casefold()
         exact, prefix = [], []
         for entry in entries:
-            if entry.startswith(".") or not os.path.isfile(os.path.join(parent, entry)):
+            path = os.path.join(parent, entry)
+            if entry.startswith(".") or os.path.islink(path) or not os.path.isfile(path):
                 continue
             e_stem = os.path.splitext(entry)[0]
             if e_stem.casefold() == stem:
@@ -106,10 +108,7 @@ class Workspace:
 
     def _ask(self, steps):
         lang = self.session.active_lang or "en"
-        # A piped or otherwise non-interactive invocation cannot answer a
-        # confirmation prompt safely. Callers already turn a false answer
-        # into a cancelled operation and, where applicable, write an audit
-        # record, so return the same result without ever blocking on input().
+        # Piped input and JSON mode must never prompt or write to stdout.
         if self.session.non_interactive:
             return False
         print(t("plan_header", lang))
@@ -119,7 +118,16 @@ class Workspace:
         answer = input(t("plan_confirm", lang)).strip().lower()
         return answer in ("y", "yes", "はい")
 
+    def _confirm_or_cancel(self, tool, args, steps, *, error="Cancelled by user", **details):
+        """Return an audited cancellation on denial, or None to proceed."""
+        if self._ask([steps] if isinstance(steps, str) else steps):
+            return None
+        result = {"error": error, "cancelled": True, **details}
+        self._audit(tool, args, result, False)
+        return result
+
     def _audit(self, tool, args, result, confirmed, undo=None):
+        """Record the outcome and return the supplied result unchanged."""
         try:
             audit_path = self._audit_log_path()
             os.makedirs(os.path.dirname(audit_path), exist_ok=True)
@@ -136,6 +144,7 @@ class Workspace:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         except Exception as exc:
             print(f"Audit log write failed: {exc}", file=sys.stderr)
+        return result
 
     def _audit_log_path(self):
         return self.config.audit_log or AUDIT_LOG
@@ -182,7 +191,7 @@ class Workspace:
 
         undone_ids = set()
         for rec in records:
-            if rec.get("tool") == "undo":
+            if rec.get("tool") == "undo" and rec.get("confirmed"):
                 target_key = (rec.get("args") or {}).get("target_key")
                 if target_key:
                     undone_ids.add(target_key)
@@ -202,6 +211,7 @@ class Workspace:
         if not target_rec:
             return {"error": "No reversible file operation found to undo"}
 
+        undo_args = {"target_key": target_key, "undone_tool": target_rec["tool"]}
         undo = target_rec["undo"]
         kind = undo.get("type")
 
@@ -214,15 +224,14 @@ class Workspace:
                 return {"error": f"Current file not found; cannot restore: {self._display(cur_path)}"}
             if os.path.exists(orig_path):
                 return {"error": f"Original path already exists; aborted to avoid overwrite: {self._display(orig_path)}"}
-            if confirm and not self._ask([f"Undo {target_rec.get('tool')}: restore {self._display(cur_path)} -> {self._display(orig_path)}"]):
-                return {"error": "Cancelled by user", "cancelled": True}
+            prompt = f"Undo {target_rec['tool']}: restore {self._display(cur_path)} -> {self._display(orig_path)}"
+            if confirm and (cancelled := self._confirm_or_cancel("undo", undo_args, prompt)):
+                return cancelled
             os.makedirs(os.path.dirname(orig_path) or self.config.root, exist_ok=True)
             shutil.move(cur_path, orig_path)
             res = {"ok": True, "action": f"Undid {target_rec.get('tool')} and restored {self._display(orig_path)}"}
-            self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
-            return res
 
-        if kind == "batch_rename":
+        elif kind == "batch_rename":
             pairs = undo.get("pairs") or []
             if not pairs:
                 return {"error": "Batch rename undo record is empty"}
@@ -236,8 +245,8 @@ class Workspace:
                 f"  {os.path.basename(cur_p)} -> {os.path.basename(orig_p)}"
                 for orig_p, cur_p in pairs[:20]
             ]
-            if confirm and not self._ask(steps):
-                return {"error": "Cancelled by user", "cancelled": True}
+            if confirm and (cancelled := self._confirm_or_cancel("undo", undo_args, steps)):
+                return cancelled
             stamp = _dt.datetime.now().strftime("%Y%m%d%H%M%S%f")
             tmp_moves = []
             final_moves = []
@@ -264,10 +273,8 @@ class Workspace:
                         pass
                 return {"error": f"Batch rename undo failed (rolled back all changes): {exc}"}
             res = {"ok": True, "action": f"Undid batch rename and restored {len(pairs)} item(s)"}
-            self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
-            return res
 
-        if kind == "write_file":
+        elif kind == "write_file":
             path = undo.get("path")
             existed = bool(undo.get("existed"))
             backup = undo.get("backup")
@@ -276,22 +283,22 @@ class Workspace:
             if existed:
                 if not backup or not os.path.isfile(backup):
                     return {"error": f"Backup file not found; cannot restore: {self._display(path)}"}
-                if confirm and not self._ask([f"Undo write_file: restore {self._display(path)} from backup"]):
-                    return {"error": "Cancelled by user", "cancelled": True}
+                prompt = f"Undo write_file: restore {self._display(path)} from backup"
+                if confirm and (cancelled := self._confirm_or_cancel("undo", undo_args, prompt)):
+                    return cancelled
                 os.makedirs(os.path.dirname(path) or self.config.root, exist_ok=True)
                 shutil.copy2(backup, path)
                 res = {"ok": True, "action": f"Undid write_file and restored {self._display(path)}"}
             else:
                 if not os.path.exists(path):
                     return {"error": f"File no longer exists: {self._display(path)}"}
-                if confirm and not self._ask([f"Undo write_file: move created file {self._display(path)} to Trash"]):
-                    return {"error": "Cancelled by user", "cancelled": True}
+                prompt = f"Undo write_file: move created file {self._display(path)} to Trash"
+                if confirm and (cancelled := self._confirm_or_cancel("undo", undo_args, prompt)):
+                    return cancelled
                 self._move_to_trash(path)
                 res = {"ok": True, "action": f"Undid new file creation and moved to Trash: {self._display(path)}"}
-            self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
-            return res
 
-        if kind == "regex_content":
+        elif kind == "regex_content":
             backups = undo.get("backups") or []
             if not backups:
                 return {"error": "Missing backup records; cannot undo content replacement"}
@@ -301,23 +308,22 @@ class Workspace:
             steps = [f"Undo regex content replacement (restore {len(backups)} file(s)):"] + [
                 f"  {self._display(it['path'])}" for it in backups[:20]
             ]
-            if confirm and not self._ask(steps):
-                return {"error": "Cancelled by user", "cancelled": True}
+            if confirm and (cancelled := self._confirm_or_cancel("undo", undo_args, steps)):
+                return cancelled
             for item in backups:
                 shutil.copy2(item["backup"], item["path"])
             res = {"ok": True, "action": f"Undid regex content replacement and restored {len(backups)} file(s)"}
-            self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
-            return res
 
-        if kind == "copy":
+        elif kind == "copy":
             dst = undo.get("dst")
             if not dst or not os.path.exists(dst):
                 return {"error": f"Copied target does not exist: {self._display(dst or '')}"}
-            if confirm and not self._ask([f"Undo copy_file: move copy {self._display(dst)} to Trash"]):
-                return {"error": "Cancelled by user", "cancelled": True}
+            prompt = f"Undo copy_file: move copy {self._display(dst)} to Trash"
+            if confirm and (cancelled := self._confirm_or_cancel("undo", undo_args, prompt)):
+                return cancelled
             self._move_to_trash(dst)
             res = {"ok": True, "action": f"Undid copy_file and moved copy to Trash: {self._display(dst)}"}
-            self._audit("undo", {"target_key": target_key, "undone_tool": target_rec.get("tool")}, res, True)
-            return res
 
-        return {"error": f"Unsupported undo operation type: {kind}"}
+        else:
+            return {"error": f"Unsupported undo operation type: {kind}"}
+        return self._audit("undo", undo_args, res, True)

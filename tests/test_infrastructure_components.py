@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the explicitly composed infrastructure services."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -44,6 +45,25 @@ class TestInfrastructureComponents(unittest.TestCase):
         self.session.non_interactive = True
         with patch("builtins.input", side_effect=AssertionError("must not prompt")):
             self.assertFalse(self.workspace._ask(["confirm operation"]))
+
+    def test_confirmation_audits_denial_once_and_defers_success_to_caller(self):
+        confirm = self.workspace._confirm_or_cancel
+        args = {"path": "note.txt"}
+        with patch.object(self.workspace, "_ask", return_value=True) as ask:
+            self.assertIsNone(confirm("write_file", args, "Write note.txt"))
+            ask.assert_called_once_with(["Write note.txt"])
+        self.assertFalse(os.path.exists(self.config.audit_log))
+        self.session.non_interactive = True
+        with patch("builtins.input") as prompt, patch("sys.stdout") as stdout:
+            result = confirm("write_file", args, ["Write note.txt"], error="Denied")
+        prompt.assert_not_called()
+        stdout.write.assert_not_called()
+        self.assertEqual(result, {"cancelled": True, "error": "Denied"})
+        with open(self.config.audit_log, encoding="utf-8") as log:
+            record = json.load(log)
+        self.assertFalse(record["confirmed"])
+        self.assertEqual((record["tool"], record["args"], record["result"]), ("write_file", args, result))
+        self.assertNotIn("undo", record)
 
     def test_http_client_uses_shared_security_state_and_workspace_audit(self):
         self.session.turn_read_sensitive = True
@@ -104,6 +124,7 @@ class TestInfrastructureComponents(unittest.TestCase):
         os.mkdir(subdir)
         agent = Agent(
             self.root,
+            api_key="test",
             profiles_file=os.path.join(self.root, "profiles.json"),
         )
         self.assertNotIsInstance(agent, Workspace)

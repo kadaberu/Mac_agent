@@ -11,6 +11,7 @@ from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
 import agent as ag
+from agent_case import AgentCase
 from agent.cli import run_cli
 from agent.session import SessionState
 
@@ -22,7 +23,9 @@ class TestSessionState(unittest.TestCase):
         state.mark_sensitive_read()
         state.begin_turn("search the web")
         self.assertTrue(state.turn_read_sensitive)
+        state.last_streamed = True
         state.clear_context([{"role": "system", "content": "system"}])
+        self.assertFalse(state.last_streamed)
         state.begin_turn("ordinary chat")
         self.assertFalse(state.turn_read_sensitive)
 
@@ -53,19 +56,98 @@ class TestSessionState(unittest.TestCase):
         self.assertTrue(state.turn_read_sensitive)
 
 
-class TestAgentSessionAndRecovery(unittest.TestCase):
-    def setUp(self):
-        self.tmpdir = tempfile.TemporaryDirectory(prefix="mac-agent-session-")
-        self.agent = ag.Agent(
-            self.tmpdir.name,
-            profiles_file=os.path.join(self.tmpdir.name, "profiles.json"),
-        )
+class TestAgentSessionAndRecovery(AgentCase):
+    def test_full_tools_streams_examples_before_response_finishes(self):
+        self.a.runtime.tool_routing = "full"
+        prefix = "Here is a short example."
+        examples = [
+            '```json\n{"ok": true, "results": []}\n```',
+            "![Example](https://example.org/demo.png)",
+            "Next, I will write a paragraph.",
+            '{"name":"read_file","arguments":{"path":"example.txt"}}',
+        ]
+        for example in examples:
+            def reply(messages, tools, stream_cb):
+                self.assertEqual(len(tools), 39)
+                stream_cb(prefix[:8])
+                self.assertEqual(out.getvalue(), "")
+                stream_cb(prefix[8:])
+                self.assertEqual(out.getvalue(), "Agent> " + prefix)
+                stream_cb(example)
+                self.assertTrue(out.getvalue().endswith(example))
+                return {"message": {"content": prefix + example}}
 
-    def tearDown(self):
-        self.tmpdir.cleanup()
+            with self.subTest(example=example), redirect_stdout(io.StringIO()) as out, \
+                 patch.object(self.a.llm, "_chat", side_effect=reply) as chat:
+                self.assertEqual(self.a.run_turn("Explain this concept", stream=True), prefix + example)
+                self.assertEqual(out.getvalue(), "Agent> " + prefix + example + "\n")
+                self.assertTrue(self.a.session.last_streamed)
+                chat.assert_called_once()
+
+    def test_full_tools_blocks_protocol_leaks_and_unsupported_action_claims(self):
+        self.a.runtime.tool_routing = "full"
+        for request, bad in (
+            ("Explain this concept", '<tool_call>{"name":"read_file","arguments":{}}</tool_call>'),
+            ("Explain this concept", "unterminated </tool_call>"),
+            ("play a video", "Now playing the video on YouTube."),
+        ):
+            responses = [{"message": {"content": text}} for text in (bad, "Corrected.")]
+            with self.subTest(request=request, bad=bad), patch.object(self.a.llm, "_chat", side_effect=responses) as chat, \
+                 patch.object(self.a.tools, "_execute_tools") as execute:
+                self.a._clear_context()
+                self.assertEqual(self.a.run_turn(request), "Corrected.")
+                self.assertEqual(chat.call_count, 2)
+                execute.assert_not_called()
+                self.assertNotIn(bad, [m["content"] for m in self.a.session.messages if m.get("tool_calls")])
+
+    def test_full_tools_retry_hides_split_protocol_tags_and_preserves_comparisons(self):
+        self.a.runtime.tool_routing = "full"
+        prefix = "Here is a short example."
+        responses = iter([(prefix + "<too", "l_call>", "hidden"), ("Compare the two values.\n", "x <", " y <")])
+
+        def reply(messages, tools, stream_cb):
+            parts = next(responses)
+            for part in parts:
+                stream_cb(part)
+            return {"message": {"content": "".join(parts)}}
+
+        with redirect_stdout(io.StringIO()) as out, patch.object(self.a.llm, "_chat", side_effect=reply):
+            answer = self.a.run_turn("Explain this concept", stream=True)
+        self.assertEqual(answer, "Compare the two values.\nx < y <")
+        self.assertEqual(out.getvalue(), f"Agent> {prefix}\nAgent> {answer}\n")
+
+    def test_full_tools_keep_evidence_guards_after_search(self):
+        self.a.runtime.tool_routing = "full"
+        for content in ("I have opened it.", "https://a.example\nhttps://b.example\nhttps://c.example"):
+            with self.subTest(content=content), patch.object(self.a.tools.handlers, "_recover_open_url_claim", return_value=False):
+                status, *_ = self.a.guards._run_response_guards(
+                    "Tell me more", content, ["search_web"], ag.TOOLS, 0, "en",
+                )
+                self.assertEqual(status, "retry")
+
+    def test_tool_preamble_and_final_answer_use_separate_lines(self):
+        for policy in ("full", "packs"):
+            self.a._clear_context()
+            self.a.runtime.tool_routing = policy
+            preamble = "Looking it up.\nOne moment."
+            expected = "Agent> " + preamble if policy == "full" else ""
+
+            def reply(messages, tools, stream_cb):
+                if messages[-2]["role"] == "tool":
+                    stream_cb("Done.")
+                    return {"message": {"content": "Done."}}
+                stream_cb(preamble)
+                self.assertEqual(out.getvalue(), expected)
+                return {"message": {"tool_calls": [{"function": {"name": "fetch_web", "arguments": {}}}]}}
+
+            with self.subTest(policy=policy), redirect_stdout(io.StringIO()) as out, \
+                 patch.object(self.a.llm, "_chat", side_effect=reply), \
+                 patch.object(self.a.tools, "_execute_tools", return_value=[{"content": "result"}]):
+                self.assertEqual(self.a.run_turn("fetch this page", stream=True), "Done.")
+                self.assertEqual(out.getvalue(), (expected + "\n" if expected else "") + "Agent> Done.\n")
 
     def test_sensitive_read_taint_crosses_run_turn_and_clear(self):
-        secret = os.path.join(self.tmpdir.name, ".env")
+        secret = os.path.join(self.tmpdir, ".env")
         with open(secret, "w", encoding="utf-8") as fh:
             fh.write("TOKEN=secret")
         responses = [
@@ -74,14 +156,14 @@ class TestAgentSessionAndRecovery(unittest.TestCase):
             }]}},
             {"message": {"content": "Read the file."}},
         ]
-        with patch.object(self.agent.llm, "_chat", side_effect=responses), patch.object(self.agent.workspace, "_ask", return_value=True):
-            self.agent.run_turn("read my .env file")
-        self.assertTrue(self.agent.session.sensitive_taint)
-        self.agent.session.begin_turn("search the web")
-        self.assertTrue(self.agent.session.turn_read_sensitive)
-        self.agent.cli._handle_slash_command("/clear")
-        self.agent.session.begin_turn("ordinary chat")
-        self.assertFalse(self.agent.session.turn_read_sensitive)
+        with patch.object(self.a.llm, "_chat", side_effect=responses), patch.object(self.a.workspace, "_ask", return_value=True):
+            self.a.run_turn("read my .env file")
+        self.assertTrue(self.a.session.sensitive_taint)
+        self.a.session.begin_turn("search the web")
+        self.assertTrue(self.a.session.turn_read_sensitive)
+        self.a.cli._handle_slash_command("/clear")
+        self.a.session.begin_turn("ordinary chat")
+        self.assertFalse(self.a.session.turn_read_sensitive)
 
     def test_tool_turn_final_reply_uses_stream_callback(self):
         callback_seen = []
@@ -103,25 +185,25 @@ class TestAgentSessionAndRecovery(unittest.TestCase):
                 callback_stdout.append(output.getvalue())
             return response
 
-        with patch.object(self.agent.llm, "_chat", side_effect=fake_chat), patch.object(
-            self.agent.tools, "_execute_tools",
+        with patch.object(self.a.llm, "_chat", side_effect=fake_chat), patch.object(
+            self.a.tools, "_execute_tools",
             return_value=[{"url": "https://example.com", "content": "real page text"}],
         ), redirect_stdout(io.StringIO()) as output:
-            reply = self.agent.run_turn("open the page and summarize it", stream=True)
+            reply = self.a.run_turn("open the page and summarize it", stream=True)
         self.assertEqual(reply, "Verified page summary.")
         self.assertEqual(callback_seen, [True, True])
         self.assertIn("Agent> Verified ", callback_stdout[0])
         self.assertIn("page summary.", callback_stdout[1])
         self.assertIn("Agent>", output.getvalue())
-        self.assertTrue(self.agent.session.last_streamed)
+        self.assertTrue(self.a.session.last_streamed)
 
     def test_keyboard_interrupt_rolls_back_current_turn(self):
-        with patch.object(self.agent.llm, "_chat", side_effect=KeyboardInterrupt):
-            reply = self.agent.run_turn("read something")
+        with patch.object(self.a.llm, "_chat", side_effect=KeyboardInterrupt):
+            reply = self.a.run_turn("read something")
         self.assertEqual(reply, "")
-        self.assertTrue(self.agent.session.turn_interrupted)
-        self.assertEqual(self.agent.session.messages[0]["role"], "system")
-        self.assertEqual(len(self.agent.session.messages), 1)
+        self.assertTrue(self.a.session.turn_interrupted)
+        self.assertEqual(self.a.session.messages[0]["role"], "system")
+        self.assertEqual(len(self.a.session.messages), 1)
 
     def test_keyboard_interrupt_restores_snapshot_after_trim(self):
         original = [
@@ -130,8 +212,8 @@ class TestAgentSessionAndRecovery(unittest.TestCase):
             {"role": "assistant", "content": "old answer"},
         ]
         original.extend({"role": "user", "content": "x" * 12000} for _ in range(5))
-        self.agent.session.messages = original
-        snapshot = list(self.agent.session.messages)
+        self.a.session.messages = original
+        snapshot = list(self.a.session.messages)
         responses = [
             {"message": {"content": "", "tool_calls": [{
                 "function": {"name": "fetch_web", "arguments": {"url": "https://example.com"}}
@@ -145,29 +227,29 @@ class TestAgentSessionAndRecovery(unittest.TestCase):
                 raise response
             return response
 
-        with patch.object(self.agent.llm, "_chat", side_effect=fake_chat), patch.object(
-            self.agent.tools, "_execute_tools",
+        with patch.object(self.a.llm, "_chat", side_effect=fake_chat), patch.object(
+            self.a.tools, "_execute_tools",
             return_value=[{"url": "https://example.com", "content": "page"}],
         ):
-            self.agent.run_turn("open the page", stream=False)
-        self.assertEqual(self.agent.session.messages, snapshot)
-        self.assertFalse(any(message.get("tool_calls") for message in self.agent.session.messages))
+            self.a.run_turn("open the page", stream=False)
+        self.assertEqual(self.a.session.messages, snapshot)
+        self.assertFalse(any(message.get("tool_calls") for message in self.a.session.messages))
 
     def test_security_metadata_is_not_sent_to_provider(self):
         message = {"role": "tool", "content": "secret", "_sensitive_read": True}
-        self.agent.session.messages.append(message)
-        outgoing = self.agent._messages_for_model(self.agent.session.messages)
-        self.assertIn("_sensitive_read", self.agent.session.messages[-1])
+        self.a.session.messages.append(message)
+        outgoing = self.a._messages_for_model(self.a.session.messages)
+        self.assertIn("_sensitive_read", self.a.session.messages[-1])
         self.assertNotIn("_sensitive_read", outgoing[-1])
 
     def test_non_interactive_write_is_cancelled_without_prompt(self):
-        self.agent.session.non_interactive = True
+        self.a.session.non_interactive = True
         with patch("builtins.input", side_effect=AssertionError("pipeline must not prompt")):
-            result = self.agent.tools.execute_tool(
+            result = self.a.tools.execute_tool(
                 "write_file", {"path": "created.txt", "content": "data"}
             )
         self.assertTrue(result.get("cancelled"))
-        self.assertFalse(os.path.exists(os.path.join(self.tmpdir.name, "created.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmpdir, "created.txt")))
 
 
 class TestScriptCLI(unittest.TestCase):
@@ -246,7 +328,7 @@ class TestLocaleAndStreamingPolish(unittest.TestCase):
 
     def test_traditional_chinese_user_folder_aliases(self):
         with tempfile.TemporaryDirectory(prefix="mac-agent-trad-") as tmpdir:
-            agent = ag.Agent(tmpdir, profiles_file=os.path.join(tmpdir, "profiles.json"))
+            agent = ag.Agent(tmpdir, profiles_file=os.path.join(tmpdir, "profiles.json"), api_key="test")
             home = os.path.realpath(os.path.expanduser("~"))
             self.assertEqual(agent.workspace._resolve("下載/demo.txt"), os.path.join(home, "Downloads", "demo.txt"))
             self.assertEqual(agent.workspace._resolve("文檔/demo.txt"), os.path.join(home, "Documents", "demo.txt"))
@@ -254,7 +336,7 @@ class TestLocaleAndStreamingPolish(unittest.TestCase):
 
     def test_stream_prefix_holds_partial_tool_call_tag_and_json_fence(self):
         with tempfile.TemporaryDirectory(prefix="mac-agent-stream-") as tmpdir:
-            agent = ag.Agent(tmpdir, profiles_file=os.path.join(tmpdir, "profiles.json"))
+            agent = ag.Agent(tmpdir, profiles_file=os.path.join(tmpdir, "profiles.json"), api_key="test")
             self.assertFalse(agent.guards._stream_prefix_safe("<", ["fetch_web"]))
             self.assertFalse(agent.guards._stream_prefix_safe("<tool_", ["fetch_web"]))
             self.assertFalse(agent.guards._stream_prefix_safe("`", ["fetch_web"]))

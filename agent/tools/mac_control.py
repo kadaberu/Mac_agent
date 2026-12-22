@@ -261,16 +261,14 @@ class MacControlMixin:
             if err:
                 return {"error": err}
             data["action"] = f"Set system volume to {lvl}%"
-            self.context.workspace._audit("mac_system_control", args, data, True)
-            return data
+            return self.context.workspace._audit("mac_system_control", args, data, True)
 
         if action in ("mute", "unmute", "toggle_mute"):
             data, err = self._run_mac_jxa("System", _JXA_SYSTEM_CONTROL, {"action": action})
             if err:
                 return {"error": err}
             data["action"] = "Muted system audio" if data.get("muted") else "Unmuted system audio"
-            self.context.workspace._audit("mac_system_control", args, data, True)
-            return data
+            return self.context.workspace._audit("mac_system_control", args, data, True)
 
         if action == "dark_mode":
             mode = (args.get("mode") or "toggle").strip().lower()
@@ -306,15 +304,12 @@ class MacControlMixin:
             if err:
                 return {"error": err}
             data["action"] = f"Sent notification: {title}"
-            self.context.workspace._audit("mac_system_control", args, data, True)
-            return data
+            return self.context.workspace._audit("mac_system_control", args, data, True)
 
         if action == "sleep":
             lang = self.context.session.active_lang
-            if not self.context.workspace._ask([t("ask_sleep", lang)]):
-                res = {"error": "Cancelled by user", "cancelled": True}
-                self.context.workspace._audit("mac_system_control", args, res, False)
-                return res
+            if cancelled := self.context.workspace._confirm_or_cancel("mac_system_control", args, t("ask_sleep", lang)):
+                return cancelled
             exe = shutil.which("pmset") or "/usr/bin/pmset"
             try:
                 proc = subprocess.run([exe, "sleepnow"], timeout=10, capture_output=True, text=True)
@@ -323,8 +318,7 @@ class MacControlMixin:
             if proc.returncode != 0:
                 return {"error": f"Failed to trigger sleep: {(proc.stderr or proc.stdout or '').strip()[:200]}"}
             res = {"ok": True, "action": "Sent system sleep command"}
-            self.context.workspace._audit("mac_system_control", args, res, True)
-            return res
+            return self.context.workspace._audit("mac_system_control", args, res, True)
 
         if action == "caffeinate_status":
             state = self._read_caffeinate_state()
@@ -341,8 +335,7 @@ class MacControlMixin:
             }
             if prev:
                 res["previous_pid"] = prev.get("pid")
-            self.context.workspace._audit("mac_system_control", args, res, True)
-            return res
+            return self.context.workspace._audit("mac_system_control", args, res, True)
 
         if action == "caffeinate":
             minutes = 30 if args.get("minutes") is None else args.get("minutes")
@@ -351,10 +344,9 @@ class MacControlMixin:
             except (TypeError, ValueError):
                 return {"error": f"Invalid caffeinate duration: {minutes} (minutes, 1-1440)"}
             lang = self.context.session.active_lang
-            if not self.context.workspace._ask([t("ask_caffeinate", lang, mins=mins, secs=mins * 60)]):
-                res = {"error": "Cancelled by user", "cancelled": True}
-                self.context.workspace._audit("mac_system_control", args, res, False)
-                return res
+            prompt = t("ask_caffeinate", lang, mins=mins, secs=mins * 60)
+            if cancelled := self.context.workspace._confirm_or_cancel("mac_system_control", args, prompt):
+                return cancelled
             self._stop_managed_caffeinate()
             exe = shutil.which("caffeinate") or "/usr/bin/caffeinate"
             try:
@@ -378,8 +370,7 @@ class MacControlMixin:
             except OSError:
                 pass
             res = {"ok": True, **state, "action": f"Started caffeinate for {mins} minutes (until {until})"}
-            self.context.workspace._audit("mac_system_control", args, res, True)
-            return res
+            return self.context.workspace._audit("mac_system_control", args, res, True)
 
         return {
             "error": (
@@ -510,15 +501,11 @@ class MacControlMixin:
                 target = self.context.workspace._resolve(os.path.join("~/Desktop", f"screenshot-{stamp}.png"), write=True)
             if norm_mode == "fullscreen":
                 lang = self.context.session.active_lang
-                if not self.context.workspace._ask([t("ask_capture_fullscreen", lang, dst=self.context.workspace._display(target))]):
-                    cancel_res = {
-                        "error": "Cancelled by user",
-                        "cancelled": True,
-                        "mode": norm_mode,
-                        "capture_type": norm_mode,
-                    }
-                    self.context.workspace._audit("capture_screen", args, cancel_res, False)
-                    return cancel_res
+                prompt = t("ask_capture_fullscreen", lang, dst=self.context.workspace._display(target))
+                if cancelled := self.context.workspace._confirm_or_cancel(
+                    "capture_screen", args, prompt, mode=norm_mode, capture_type=norm_mode,
+                ):
+                    return cancelled
             os.makedirs(os.path.dirname(target) or self.context.runtime.root, exist_ok=True)
         else:
             fd, tmp_file = tempfile.mkstemp(prefix="mac-agent-cap-", suffix=".png")

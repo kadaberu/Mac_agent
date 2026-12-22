@@ -772,8 +772,7 @@ class AppleProductivityMixin:
             return {"error": f"Failed to reveal in Finder: {err or real}"}
         disp = self.context.workspace._display(real)
         result = {"ok": True, "path": real, "display_path": disp, "action": f"Revealed in Finder: {disp}"}
-        self.context.workspace._audit("reveal_in_finder", args, result, True)
-        return result
+        return self.context.workspace._audit("reveal_in_finder", args, result, True)
 
     # ---- 2) Apple Notes ----
 
@@ -821,10 +820,8 @@ class AppleProductivityMixin:
             steps = [t("ask_note_create", lang, title=title, folder_part=folder_part)]
             if preview:
                 steps.append(t("ask_note_preview", lang, preview=preview))
-            if not self.context.workspace._ask(steps):
-                res = {"error": "Cancelled by user", "cancelled": True}
-                self.context.workspace._audit("apple_notes", args, res, False)
-                return res
+            if cancelled := self.context.workspace._confirm_or_cancel("apple_notes", args, steps):
+                return cancelled
             html_body = _format_notes_html(title, body)
             data, err = self._run_jxa(
                 "Notes", _JXA_NOTES,
@@ -904,10 +901,8 @@ class AppleProductivityMixin:
             steps = [t("ask_rem_create", lang, title=title, meta=meta)]
             if notes:
                 steps.append(t("ask_rem_notes", lang, notes=notes[:120]))
-            if not self.context.workspace._ask(steps):
-                res = {"error": "Cancelled by user", "cancelled": True}
-                self.context.workspace._audit("apple_reminders", args, res, False)
-                return res
+            if cancelled := self.context.workspace._confirm_or_cancel("apple_reminders", args, steps):
+                return cancelled
 
             data, err = self._run_jxa(
                 "Reminders", _JXA_REMINDERS,
@@ -968,10 +963,10 @@ class AppleProductivityMixin:
 
             lang = self.context.session.active_lang
             due_part = f" ({picked['due']})" if picked.get("due") else ""
-            if not self.context.workspace._ask([t("ask_rem_complete", lang, list_name=picked.get("list", ""), title=picked.get("title", ""), due_part=due_part)]):
-                res = {"error": "Cancelled by user", "cancelled": True}
-                self.context.workspace._audit("apple_reminders", args, res, False)
-                return res
+            prompt = t("ask_rem_complete", lang, list_name=picked.get("list", ""),
+                       title=picked.get("title", ""), due_part=due_part)
+            if cancelled := self.context.workspace._confirm_or_cancel("apple_reminders", args, prompt):
+                return cancelled
 
             data, err = self._run_jxa(
                 "Reminders", _JXA_REMINDERS,
@@ -1092,10 +1087,8 @@ class AppleProductivityMixin:
                 steps.append(t("ask_cal_location", lang, location=location))
             if notes:
                 steps.append(t("ask_rem_notes", lang, notes=notes[:120]))
-            if not self.context.workspace._ask(steps):
-                res = {"error": "Cancelled by user", "cancelled": True}
-                self.context.workspace._audit("apple_calendar", args, res, False)
-                return res
+            if cancelled := self.context.workspace._confirm_or_cancel("apple_calendar", args, steps):
+                return cancelled
 
             data, err = self._run_jxa(
                 "Calendar", _JXA_CALENDAR,
@@ -1210,10 +1203,8 @@ class AppleProductivityMixin:
                 steps.append(t("ask_sc_input_text", lang, text=input_text[:120]))
             if resolved_files:
                 steps.append(t("ask_sc_input_files", lang, n=len(resolved_files), files=", ".join(self.context.workspace._display(f) for f in resolved_files[:5])))
-            if not self.context.workspace._ask(steps):
-                res = {"error": "Cancelled by user", "cancelled": True}
-                self.context.workspace._audit("apple_shortcuts", args, res, False)
-                return res
+            if cancelled := self.context.workspace._confirm_or_cancel("apple_shortcuts", args, steps):
+                return cancelled
 
             tmp_in = None
             tmp_out = None
@@ -1235,8 +1226,7 @@ class AppleProductivityMixin:
                 if proc.returncode != 0:
                     err_msg = (proc.stderr or proc.stdout or "").strip()[:240]
                     res = {"error": f"Failed to run shortcut '{exact}': {err_msg}"}
-                    self.context.workspace._audit("apple_shortcuts", args, res, True)
-                    return res
+                    return self.context.workspace._audit("apple_shortcuts", args, res, True)
 
                 output_text = ""
                 if os.path.isfile(tmp_out):
@@ -1255,8 +1245,7 @@ class AppleProductivityMixin:
                     "truncated": truncated,
                     "action": f"Ran shortcut '{exact}'",
                 }
-                self.context.workspace._audit("apple_shortcuts", args, res, True)
-                return res
+                return self.context.workspace._audit("apple_shortcuts", args, res, True)
             except subprocess.TimeoutExpired:
                 return {"error": f"Shortcut '{exact}' timed out (exceeded 60s)"}
             finally:

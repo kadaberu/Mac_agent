@@ -5,7 +5,8 @@ import os
 import re
 import subprocess
 
-from ..config import APP_ALIASES, BLOCKED_APPS, MAX_READ_CHARS, MEMORY_FILE
+from ..catalog import APP_ALIASES
+from ..config import BLOCKED_APPS, MAX_READ_CHARS, MEMORY_FILE
 from .osascript_util import (
     JXA_PROCESS_HELPERS,
     escape_applescript_string,
@@ -237,6 +238,8 @@ class SystemToolsMixin:
                 content = proc.stdout or ""
             except Exception as exc:
                 return {"error": f"Failed to read clipboard: {exc}"}
+            if content:
+                self.context.session.turn_read_local = True
             return {
                 "content": content[:MAX_READ_CHARS],
                 "truncated": len(content) > MAX_READ_CHARS,
@@ -250,8 +253,7 @@ class SystemToolsMixin:
             except Exception as exc:
                 return {"error": f"Failed to write clipboard: {exc}"}
             result = {"ok": True, "action": "Copied text to clipboard"}
-            self.context.workspace._audit("clipboard", args, result, True)
-            return result
+            return self.context.workspace._audit("clipboard", args, result, True)
         return {"error": f"Unsupported clipboard action: {action} (expected read / write)"}
 
     def _tool_remember(self, args):
@@ -268,8 +270,7 @@ class SystemToolsMixin:
             return {"error": f"Failed to save memory: {exc}"}
         self.context.runtime.memory = self._load_memory()
         result = {"ok": True, "action": "Saved to long-term memory"}
-        self.context.workspace._audit("remember", args, result, True)
-        return result
+        return self.context.workspace._audit("remember", args, result, True)
 
     # ---- Unified Application Lifecycle Control ----
 
@@ -348,8 +349,7 @@ class SystemToolsMixin:
                         }
                     else:
                         result = {"ok": True, "action": f"Opened {name}"}
-                    self.context.workspace._audit("app_control", args, result, True)
-                    return result
+                    return self.context.workspace._audit("app_control", args, result, True)
             candidates = [target] if target else self._find_app(name)
             if not candidates:
                 return {"error": f"Application not found: {name}"}
@@ -370,8 +370,7 @@ class SystemToolsMixin:
                         }
                     else:
                         result = {"ok": True, "action": f"Opened {app_label}"}
-                    self.context.workspace._audit("app_control", args, result, True)
-                    return result
+                    return self.context.workspace._audit("app_control", args, result, True)
                 last_err = (proc.stderr or "").strip()[:200]
             return {"error": f"Failed to open {os.path.basename(candidates[0])}: {last_err}"}
         except Exception as exc:
@@ -405,8 +404,7 @@ class SystemToolsMixin:
             )
             if quit_proc.returncode == 0 and "closed" in (quit_proc.stdout or ""):
                 result = {"ok": True, "action": f"Closed {name}"}
-                self.context.workspace._audit("app_control", args, result, True)
-                return result
+                return self.context.workspace._audit("app_control", args, result, True)
         except Exception:
             pass
         try:
@@ -415,8 +413,7 @@ class SystemToolsMixin:
             return {"error": f"Failed to close application: {exc}"}
         if proc.returncode == 0:
             result = {"ok": True, "action": f"Closed {name}"}
-            self.context.workspace._audit("app_control", args, result, True)
-            return result
+            return self.context.workspace._audit("app_control", args, result, True)
         if quit_proc is not None and "app_not_running" in (quit_proc.stderr or ""):
             return {"error": f"{name} is not running"}
         return {"error": f"Failed to close {name} (app may not be running, or Terminal lacks Automation permission)"}
@@ -446,8 +443,7 @@ class SystemToolsMixin:
                 return {"error": err}
             verb = {"activate": "Activated", "hide": "Hidden", "show": "Shown"}[norm_action]
             data["action"] = f"{verb}: {data.get('name') or name}"
-            self.context.workspace._audit("app_control", args, data, True)
-            return data
+            return self.context.workspace._audit("app_control", args, data, True)
         return {"error": f"Unsupported app action: {action} (expected open / close / list / frontmost / activate / hide / show)"}
 
     # ---- Window Layout Arrangement ----

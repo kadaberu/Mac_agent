@@ -4,12 +4,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
-from ..config import (
-    CORE_TOOL_NAMES,
-    EVIDENCE_TOOLS,
-    TOOL_GROUPS,
-    TOOL_PACKS,
-)
+from ..config import EVIDENCE_TOOLS, TOOL_PACKS
 from ..schemas import TOOLS
 from .apple_apps import AppleProductivityMixin
 from .browser import BrowserToolsMixin
@@ -45,6 +40,8 @@ _PACK_ALIASES = {
 }
 
 
+
+_LOCAL_READ_TOOLS = frozenset({"read_file", "read_document", "ocr_image", "search_text", "clipboard"})
 
 _ALWAYS_PARALLEL_TOOLS = frozenset({
     "scan_folder", "read_document", "ocr_image",
@@ -189,11 +186,6 @@ class ToolRegistry:
                 seen.add(name)
         return [_TOOL_BY_NAME[name] for name in merged]
 
-    def _with_load_tools(self, tools: Optional[Sequence[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
-        if tools is None:
-            return None
-        return self._merge_tool_names(tools, ("load_tools",))
-
     def _is_parallel_safe(self, name: str, args: Dict[str, Any]) -> bool:
         args = args if isinstance(args, dict) else {}
         if name in _ALWAYS_PARALLEL_TOOLS:
@@ -249,14 +241,10 @@ class ToolRegistry:
 
         batch = []
         for index, (name, args) in enumerate(parsed):
-            has_local_read = any(
-                batch_name == "read_file"
-                for _, batch_name, _ in batch
+            wait_for_reads = name == "fetch_web" and any(
+                batch_name in _LOCAL_READ_TOOLS for _, batch_name, _ in batch
             )
-            can_run_parallel = self._is_parallel_safe(name, args) and not (
-                name == "fetch_web" and has_local_read
-            )
-            if can_run_parallel:
+            if not wait_for_reads and self._is_parallel_safe(name, args):
                 batch.append((index, name, args))
             else:
                 flush_batch(batch)

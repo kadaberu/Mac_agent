@@ -260,69 +260,62 @@ class Agent:
         self.session.append_message({"role": "user", "content": user_text})
         lang = detect_lang(user_text, self.session.lang_pref)
         self.session.active_lang = lang
-        chat_turn = self.guards._is_chat_turn(user_text)
+        tools = self.guards._select_tools(user_text)
+        full_tools = self.runtime.use_full_tools
         lang_hint = {"role": "system", "content": lang_system_hint(lang)}
         evidence_tools = []
         tool_completed = False
         guard_hits = 0
         repeat_error_counts = {}
-        tools = None if chat_turn else self.guards._with_load_tools(self.guards._select_tools(user_text) or self._fallback_core_tools())
 
         for round_idx in range(MAX_TOOL_ROUNDS):
+            chat_turn = tools is None
             msgs = [{"role": "system", "content": self._chat_system_prompt()}] + self.session.messages[1:] if chat_turn else self.session.messages
             tool_note = f" (tools {len(tools)}/{len(TOOLS)})" if tools else ""
             print(f"[Round {round_idx + 1}/{MAX_TOOL_ROUNDS}] thinking...{tool_note}", file=sys.stderr)
 
             stream_buf = []
-            streamed_any = [False]
+            streamed_any = False
+            tag_tail = ""
 
             def _chat_stream_cb(piece):
-                """Stream only user-visible final text.
-
-                A provider can return text alongside a tool call.  Until at least
-                one tool has completed, keep that text buffered so a planning
-                preamble never appears as the final answer.  Once tool evidence is
-                available, the same callback is used for the final response on
-                Ollama, OpenAI-compatible, and Anthropic backends.
-                """
-                if not piece:
+                """Hold local tool preambles and check a short prefix on full-tool turns."""
+                nonlocal streamed_any, tag_tail
+                if not piece or tag_tail is None:
                     return
-                # Keep planning text hidden until a tool has completed. Once
-                # evidence exists, stream ordinary final text after a short
-                # prefix check. The completed response still passes the guards.
-                if not chat_turn and not tool_completed:
-                    stream_buf.append(piece)
-                    return
-                if not chat_turn and not streamed_any[0]:
-                    stream_buf.append(piece)
-                    joined = "".join(stream_buf)
-                    if not self.guards._stream_prefix_safe(joined, evidence_tools):
+                if full_tools:
+                    piece, tag_tail = self.guards._split_stream_piece(tag_tail + piece)
+                    if not piece:
                         return
-                    streamed_any[0] = True
-                    sys.stdout.write("Agent> " + joined)
-                    sys.stdout.flush()
-                    return
-                if streamed_any[0]:
-                    sys.stdout.write(piece)
-                    sys.stdout.flush()
-                    return
-                stream_buf.append(piece)
-                joined = "".join(stream_buf)
-                if chat_turn and "TOOL_NEEDED" in joined:
-                    return
-                if len(joined) >= 16 or "\n" in joined:
-                    streamed_any[0] = True
-                    sys.stdout.write("Agent> " + joined)
-                    sys.stdout.flush()
+                if not streamed_any:
+                    stream_buf.append(piece)
+                    if not chat_turn and not tool_completed and not full_tools:
+                        return
+                    piece = "".join(stream_buf)
+                    if chat_turn:
+                        if "TOOL_NEEDED" in piece or (len(piece) < 16 and "\n" not in piece):
+                            return
+                    else:
+                        if not tool_completed and len(piece) < 24 and "\n" not in piece:
+                            return
+                        if not self.guards._stream_prefix_safe(piece, evidence_tools):
+                            return
+                    streamed_any = True
+                    sys.stdout.write("Agent> ")
+                sys.stdout.write(piece)
+                sys.stdout.flush()
 
             cb = _chat_stream_cb if stream else None
             resp = self.llm._chat(self._messages_for_model(msgs + [lang_hint]), tools=tools, stream_cb=cb)
             if "error" in resp:
+                if streamed_any:
+                    print(flush=True)
                 return resp["error"]
             msg = resp.get("message", {})
             content = msg.get("content") or ""
             tool_calls = msg.get("tool_calls") or []
-            if not tool_calls and not chat_turn and content:
+            # Only small models need recovery of calls embedded in plain text.
+            if not full_tools and not tool_calls and not chat_turn and content:
                 recovered = self.guards._extract_raw_tool_calls(content, _KNOWN_TOOL_NAMES)
                 if recovered:
                     print(f"[recover] parsed {len(recovered)} raw tool_call(s) from text", file=sys.stderr)
@@ -331,7 +324,7 @@ class Agent:
 
             available = {t["function"]["name"] for t in tools} if tools else set()
             if tool_calls:
-                if streamed_any[0]:
+                if streamed_any:
                     sys.stdout.write("\n")
                     sys.stdout.flush()
                 missing_names = [
@@ -347,10 +340,9 @@ class Agent:
             if not tool_calls:
                 if chat_turn:
                     if "TOOL_NEEDED" in content:
-                        chat_turn = False
-                        tools = self.guards._with_load_tools(self.guards._select_tools(user_text) or self._fallback_core_tools())
+                        tools = self._fallback_core_tools()
                         continue
-                    if streamed_any[0]:
+                    if streamed_any:
                         sys.stdout.write("\n")
                         sys.stdout.flush()
                         self.session.last_streamed = True
@@ -361,22 +353,18 @@ class Agent:
                 status, tools, guard_hits, abort_reply = self.guards._run_response_guards(
                     user_text, content, evidence_tools, tools, guard_hits, lang
                 )
-                if status == "abort":
-                    if streamed_any[0]:
+                if status in ("abort", "retry"):
+                    if streamed_any:
                         sys.stdout.write("\n")
                         sys.stdout.flush()
-                    return abort_reply
-                if status == "retry":
-                    if streamed_any[0]:
-                        sys.stdout.write("\n")
-                        sys.stdout.flush()
+                    if status == "abort":
+                        return abort_reply
                     continue
                 if stream and content:
-                    if streamed_any[0]:
-                        sys.stdout.write("\n")
+                    if streamed_any:
+                        sys.stdout.write((tag_tail or "") + "\n")
                     else:
-                        output = "".join(stream_buf) or content
-                        sys.stdout.write("Agent> " + output + "\n")
+                        sys.stdout.write("Agent> " + content + "\n")
                     sys.stdout.flush()
                     self.session.last_streamed = True
                 self.session.append_message({"role": "assistant", "content": content})

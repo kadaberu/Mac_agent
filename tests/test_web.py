@@ -6,6 +6,7 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
+from agent.tools.macos_native import _WEB_RENDER_SWIFT
 from agent_case import AgentCase
 
 
@@ -122,9 +123,7 @@ class TestWeb(AgentCase):
 
         # 4) fetch_web regex extracts exact matches from fetched page
         fake_html = "<html><body><p>Latest: Python 3.13.2 and Python 3.12.9</p></body></html>"
-        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
-        with patch("socket.getaddrinfo", return_value=public_dns), \
-             patch.object(self.a.http, "_fetch_html", return_value=fake_html):
+        with patch.object(self.a.http, "_fetch_html", return_value=fake_html):
             ext = self.a.tools.execute_tool("fetch_web", {
                 "url": "https://www.python.org",
                 "regex": r"Python 3\.\d+\.\d+",
@@ -144,10 +143,7 @@ class TestWeb(AgentCase):
         def fake_fetch(url, **kwargs):
             return f"<html><body><main><p>Full body content for {url} " + ("detail " * 25) + "</p></main></body></html>"
 
-        self.a.http._search_cache.clear()
-        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
-        with patch("socket.getaddrinfo", return_value=public_dns), \
-             patch.object(self.a.tools.handlers, "_search_bing", side_effect=fake_bing), \
+        with patch.object(self.a.tools.handlers, "_search_bing", side_effect=fake_bing), \
              patch.object(self.a.tools.handlers, "_search_duckduckgo", return_value=[]), \
              patch.object(self.a.http, "_fetch_html", side_effect=fake_fetch):
             res = self.a.tools.execute_tool("search_web", {
@@ -173,12 +169,11 @@ class TestWeb(AgentCase):
             "text": "Hydrated content from WebKit JS execution.",
             "links": [{"text": "Download PDF", "url": "https://spa.example.com/guide.pdf"}],
         }
-        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
-        with patch("socket.getaddrinfo", return_value=public_dns), \
-             patch.object(self.a.http, "_fetch_html", return_value=spa_stub), \
+        with patch.object(self.a.http, "_fetch_html", return_value=spa_stub), \
              patch("agent.tools.web_search.native_render_webpage", return_value=fake_wk) as mock_wk:
             res = self.a.tools.execute_tool("fetch_web", {"url": "https://spa.example.com", "extract_links": True})
         self.assertEqual(res["render_engine"], "webkit")
+        self.assertEqual(res["url"], fake_wk["url"])
         self.assertIn("Hydrated content", res["content"])
         self.assertEqual(res["links"][0]["url"], "https://spa.example.com/guide.pdf")
         mock_wk.assert_called_once()
@@ -188,12 +183,43 @@ class TestWeb(AgentCase):
             "<html><body><main><p>" + ("Static content paragraph. " * 10) + "</p>"
             "<a href='/docs/start'>Get Started</a><a href='javascript:void(0)'>Ignore</a></main></body></html>"
         )
-        with patch("socket.getaddrinfo", return_value=public_dns), \
-             patch.object(self.a.http, "_fetch_html", return_value=static_html), \
+        with patch.object(self.a.http, "_fetch_html", return_value=static_html), \
              patch("agent.tools.web_search.native_render_webpage", side_effect=AssertionError("Should not run WebKit")):
             res2 = self.a.tools.execute_tool("fetch_web", {"url": "https://example.org", "extract_links": True})
         self.assertEqual(res2["render_engine"], "curl")
         self.assertEqual(res2["links"], [{"text": "Get Started", "url": "https://example.org/docs/start"}])
+
+    def test_webkit_rechecks_destination_before_using_rendered_data(self):
+        args = {"url": "https://public.example/", "extract_links": True}
+        with patch.object(self.a.http, "_fetch_html", return_value="Please enable JavaScript"), \
+             patch("agent.tools.web_search.native_render_webpage") as render:
+            for url in ("http://127.0.0.1:11434/api/tags", "http://10.0.0.5/", "http://[::1]/",
+                        "http://169.254.169.254/", "file:///etc/hosts", "shortcuts://run", ""):
+                with self.subTest(url=url):
+                    render.return_value = {"url": url, "text": "PRIVATE", "links": [{"text": "PRIVATE"}]}
+                    result = self.a.tools.execute_tool("fetch_web", args)
+                    self.assertEqual(set(result), {"error"})
+                    self.assertIn("Blocked unsafe navigation", result["error"])
+                    self.assertNotIn("PRIVATE", result["error"])
+            with patch("socket.getaddrinfo", side_effect=[
+                [(2, 1, 6, "", ("198.18.0.23", 0))], [(2, 1, 6, "", ("192.168.1.1", 0))],
+            ]):
+                render.return_value = {"url": args["url"], "text": "PRIVATE"}
+                result = self.a.tools.execute_tool("fetch_web", args)
+                self.assertIn("SSRF", result["error"])
+
+    def test_webkit_navigation_policy_and_native_denial(self):
+        self.assertIn("decidePolicyFor navigationAction", _WEB_RENDER_SWIFT)
+        self.assertIn("decisionHandler(.cancel)", _WEB_RENDER_SWIFT)
+        self.assertEqual(_WEB_RENDER_SWIFT.count("allowFileAccessFromFileURLs"), 1)
+        self.assertRegex(_WEB_RENDER_SWIFT, r'if targetURL\.isFileURL \{\s+cfg\.preferences\.setValue\(true, forKey: "allowFileAccessFromFileURLs"\)')
+        error = "Blocked unsafe navigation to localhost"
+        with patch("agent.tools.macos_native.ensure_swift_helper", return_value="fake-renderer"), \
+             patch("subprocess.run", return_value=MagicMock(
+                 returncode=2, stdout=json.dumps({"ok": False, "error": error}),
+             )):
+            result = self.a.tools.execute_tool("fetch_web", {"url": "https://public.example/", "render_js": True})
+        self.assertEqual(result, {"error": error})
 
     def test_download_file_confirmed_and_sandboxed(self):
         out_path = os.path.join(self.tmpdir, "sample.txt")
@@ -204,9 +230,7 @@ class TestWeb(AgentCase):
                 fh.write(b"downloaded-ok")
             return unittest.mock.MagicMock(returncode=0, stdout="", stderr="")
 
-        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
-        with patch("socket.getaddrinfo", return_value=public_dns), \
-             patch.object(self.a.workspace, "_ask", return_value=True), \
+        with patch.object(self.a.workspace, "_ask", return_value=True), \
              patch("subprocess.run", side_effect=fake_curl):
             res = self.a.tools.execute_tool("download_file", {
                 "url": "https://example.com/files/sample.txt",
@@ -217,11 +241,10 @@ class TestWeb(AgentCase):
         self.assertTrue(os.path.isfile(out_path))
 
         # Outside sandbox must be rejected
-        with patch("socket.getaddrinfo", return_value=public_dns):
-            bad = self.a.tools.execute_tool("download_file", {
-                "url": "https://example.com/a.txt",
-                "dst": "/etc/evil.txt",
-            })
+        bad = self.a.tools.execute_tool("download_file", {
+            "url": "https://example.com/a.txt",
+            "dst": "/etc/evil.txt",
+        })
         self.assertIn("outside allowed write scope", bad["error"])
 
     def test_search_web_progressive_relaxation_recovers_from_over_filtering(self):
@@ -355,6 +378,25 @@ class TestWeb(AgentCase):
         self.assertIn("watch?v=rfscVS0vtbw", res["opened"]["url"])
         mock_open.assert_called_once()
 
+    def test_http_cache_values_and_drift_notes_are_instance_local(self):
+        from agent import HttpClient
+
+        first = self.a.http
+        second = HttpClient(self.a.session, self.a.workspace, self.a.runtime)
+        for attr in ("_html_cache", "_search_cache", "_site_cache"):
+            with self.subTest(cache=attr):
+                first._cache_put(attr, "same", "first", max_size=2)
+                self.assertIsNone(second._cache_get(attr, "same", 60))
+                second._cache_put(attr, "same", "second", max_size=2)
+                self.assertEqual(first._cache_get(attr, "same", 60), "first")
+                self.assertEqual(second._cache_get(attr, "same", 60), "second")
+                self.assertIsNone(first._cache_get(attr, "same", 0))
+        first._note_structure_drift("Python", "bing", "empty")
+        second._note_structure_drift("python", "brave", "missing")
+        self.assertEqual(second._pop_structure_drift("Python"), ["brave: missing"])
+        self.assertEqual(first._pop_structure_drift("python"), ["bing: empty"])
+        self.assertFalse(first._pop_structure_drift("Python"))
+
     def test_p1_web_caches_thread_safe_under_concurrent_load(self):
         from concurrent.futures import ThreadPoolExecutor
 
@@ -365,8 +407,7 @@ class TestWeb(AgentCase):
             return [{"title": f"Result {q}", "url": f"https://example.org/{q}", "snippet": f"detail {q}"}]
 
         errors = []
-        with patch.object(self.a.http, "_http_proxy", return_value=""), \
-             patch.object(self.a.http, "_curl_once", side_effect=fake_curl), \
+        with patch.object(self.a.http, "_curl_once", side_effect=fake_curl), \
              patch.object(self.a.tools.handlers, "_search_brave", return_value=[]), \
              patch.object(self.a.tools.handlers, "_search_bing", side_effect=fake_bing), \
              patch.object(self.a.tools.handlers, "_search_duckduckgo", return_value=[]), \
@@ -512,8 +553,7 @@ class TestWeb(AgentCase):
             calls["n"] += 1
             return None if calls["n"] == 1 else "<html><body>recovered</body></html>"
 
-        with patch.object(self.a.http, "_http_proxy", return_value=""), \
-             patch.object(self.a.http, "_curl_once", side_effect=flaky_curl):
+        with patch.object(self.a.http, "_curl_once", side_effect=flaky_curl):
             body = self.a.http._fetch_html("https://retry-demo.example.org/p", retries=2)
         self.assertEqual(body, "<html><body>recovered</body></html>")
         self.assertEqual(calls["n"], 2)

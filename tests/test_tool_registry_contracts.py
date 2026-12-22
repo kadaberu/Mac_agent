@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from agent import Agent
-from agent.config import CORE_TOOL_NAMES, TOOL_GROUPS, TOOL_PACKS
+from agent.config import CORE_TOOL_NAMES, TOOL_PACKS
 from agent.schemas import TOOLS
 from agent.session import SessionState
 from agent.runtime import RuntimeConfig
@@ -26,9 +26,10 @@ class TestToolRegistryContracts(unittest.TestCase):
     def test_schemas_parallel_rules_and_packs_stay_in_sync(self):
         schema_names = {tool["function"]["name"] for tool in TOOLS}
         self.assertEqual(len(schema_names), 39)
+        self.assertEqual(len(TOOLS), len(schema_names))
         self.assertEqual(schema_names, set(ToolRegistry.registered_tool_names()))
         with tempfile.TemporaryDirectory(prefix="mac-agent-registry-contract-") as root:
-            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"))
+            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"), api_key="test")
             for name, method_name in ToolRegistry.HANDLER_METHODS.items():
                 self.assertIn(name, schema_names)
                 self.assertTrue(method_name.startswith("_tool_"))
@@ -39,14 +40,16 @@ class TestToolRegistryContracts(unittest.TestCase):
         self.assertEqual(PARALLEL_TOOLS, set(_ALWAYS_PARALLEL_TOOLS) | set(_CONDITIONAL_PARALLEL_RULES))
         self.assertTrue(set(CORE_TOOL_NAMES) <= schema_names)
         self.assertEqual(len(CORE_TOOL_NAMES), len(set(CORE_TOOL_NAMES)))
-        for pack_names in TOOL_PACKS.values():
-            self.assertTrue(set(pack_names) <= schema_names)
-        for group_names in TOOL_GROUPS.values():
-            self.assertTrue(set(group_names) <= schema_names)
+        self.assertEqual(set(TOOL_PACKS), {"files", "documents", "safari", "web", "video", "system", "apple"})
+        self.assertEqual(set().union(*TOOL_PACKS.values()), schema_names - {"load_tools"})
+        for pack, names in TOOL_PACKS.items():
+            loaded = agent.tools.execute_tool("load_tools", {"pack": pack})
+            self.assertEqual(loaded["loaded_tools"], names)
+            self.assertEqual(len(set(names)), len(names))
 
     def test_components_do_not_forward_missing_attributes(self):
         with tempfile.TemporaryDirectory(prefix="mac-agent-contract-") as root:
-            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"))
+            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"), api_key="test")
             self.assertIsInstance(agent.tools, ToolRegistry)
             for obj in (agent, agent.workspace, agent.http, agent.llm, agent.cli,
                         agent.guards, agent.fast_path, agent.tools, agent.tools.handlers,
@@ -59,7 +62,7 @@ class TestToolRegistryContracts(unittest.TestCase):
     def test_agent_memory_and_tool_memory_share_one_value(self):
         with tempfile.TemporaryDirectory(prefix="mac-agent-memory-contract-") as root:
             memory_path = os.path.join(root, "memory.md")
-            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"))
+            agent = Agent(root, profiles_file=os.path.join(root, "profiles.json"), api_key="test")
             agent.runtime.audit_log = os.path.join(root, "audit.log")
             with patch("agent.tools.system.MEMORY_FILE", memory_path):
                 result = agent.tools.execute_tool("remember", {"content": "Use concise replies"})
@@ -138,7 +141,7 @@ class TestStandaloneToolRegistry(unittest.TestCase):
         self.assertTrue(self.session.current_turn_sensitive)
         self.assertTrue(self.session.turn_read_sensitive)
 
-        agent = Agent(self.root, profiles_file=os.path.join(self.root, "profiles.json"))
+        agent = Agent(self.root, profiles_file=os.path.join(self.root, "profiles.json"), api_key="test")
         agent.runtime.audit_log = os.path.join(self.root, "agent-audit.log")
         responses = [
             {"message": {"content": "", "tool_calls": [{

@@ -220,8 +220,7 @@ class BrowserToolsMixin:
                 "tab": target,
                 "action": f"Switched to Safari tab: {target['title'] or target['url']}",
             }
-            self.context.workspace._audit("browser_tabs", args, res, True)
-            return res
+            return self.context.workspace._audit("browser_tabs", args, res, True)
 
         # close / close_duplicates
         if action == "close_duplicates":
@@ -263,8 +262,8 @@ class BrowserToolsMixin:
         ]
         if len(to_close) > 15:
             steps.append(f"  ... ({len(to_close) - 15} more tab(s))")
-        if not self.context.workspace._ask(steps):
-            return {"error": "Cancelled by user", "cancelled": True}
+        if cancelled := self.context.workspace._confirm_or_cancel("browser_tabs", args, steps):
+            return cancelled
 
         ordered = sorted(to_close, key=lambda t: (int(t["window"]), int(t["tab"])), reverse=True)
         close_lines = [f'  close tab {int(t["tab"])} of window {int(t["window"])}' for t in ordered]
@@ -278,8 +277,7 @@ class BrowserToolsMixin:
             "closed": len(ordered),
             "action": f"Closed {len(ordered)} Safari tab(s)",
         }
-        self.context.workspace._audit("browser_tabs", args, res, True)
-        return res
+        return self.context.workspace._audit("browser_tabs", args, res, True)
 
     # ---------- Read-Only Safari Local History Search ----------
 
@@ -470,15 +468,14 @@ class BrowserToolsMixin:
                 if b.get("name", "").lower() == name.lower():
                     b["url"] = target
                     b["updated_at"] = now
-                    self._save_bookmarks(bookmarks)
-                    result = {"ok": True, "action": f"Updated bookmark: {name} → {target}", "name": name, "url": target}
-                    self.context.workspace._audit("bookmarks", args, result, True)
-                    return result
-            bookmarks.append({"name": name, "url": target, "added_at": now})
+                    verb = "Updated"
+                    break
+            else:
+                bookmarks.append({"name": name, "url": target, "added_at": now})
+                verb = "Saved"
             self._save_bookmarks(bookmarks)
-            result = {"ok": True, "action": f"Saved bookmark: {name} → {target}", "name": name, "url": target}
-            self.context.workspace._audit("bookmarks", args, result, True)
-            return result
+            result = {"ok": True, "action": f"{verb} bookmark: {name} → {target}", "name": name, "url": target}
+            return self.context.workspace._audit("bookmarks", args, result, True)
 
         if action == "open":
             name = (args.get("name") or args.get("query") or "").strip()
@@ -515,12 +512,12 @@ class BrowserToolsMixin:
                     "candidates": matched[:6],
                 }
             target = matched[0]
-            if not self.context.workspace._ask([f"Delete local bookmark: {target['name']} ({target['url']})"]):
-                return {"error": "Cancelled by user", "cancelled": True}
+            prompt = f"Delete local bookmark: {target['name']} ({target['url']})"
+            if cancelled := self.context.workspace._confirm_or_cancel("bookmarks", args, prompt):
+                return cancelled
             remaining = [b for b in bookmarks if b is not target]
             self._save_bookmarks(remaining)
             result = {"ok": True, "action": f"Deleted bookmark: {target['name']}"}
-            self.context.workspace._audit("bookmarks", args, result, True)
-            return result
+            return self.context.workspace._audit("bookmarks", args, result, True)
 
         return {"error": f"Unsupported bookmarks action: {action} (valid: list / add / open / delete)"}

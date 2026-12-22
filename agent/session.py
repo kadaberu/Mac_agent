@@ -40,6 +40,7 @@ class SessionState:
         """Replace context and clear taint associated with the old history."""
         self.messages = messages
         self.sensitive_taint = False
+        self.last_streamed = False
         self.turn_user_text = ""
         self.turn_read_local = False
         self.turn_read_sensitive = False

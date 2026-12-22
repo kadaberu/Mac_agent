@@ -11,8 +11,8 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
+from ..catalog import COMMON_SITES
 from ..config import (
-    COMMON_SITES,
     DOMESTIC_DOMAINS,
     MAC_AGENT_PROXY,
     WEB_CACHE_TTL,
@@ -20,6 +20,8 @@ from ..config import (
 from ..runtime import RuntimeConfig
 from ..session import SessionState
 from ..paths import Workspace
+
+_TUN_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")
 
 _JS_STUB_RE = re.compile(
     r"enable javascript|turn on javascript|javascript is required|javascript is disabled|"
@@ -40,90 +42,57 @@ class HttpClient:
         self.session = session
         self.workspace = workspace
         self.config = config
+        self._proxy_cache = None
+        self._cache_lock = threading.Lock()
+        self._html_cache = {}
+        self._search_cache = {}
+        self._site_cache = {}
+        self._drift_notes = {}
 
-    _proxy_cache = None
-    _cache_lock = threading.Lock()
-    _html_cache = {}
-    _search_cache = {}
-    _site_cache = {}
-    _drift_notes = {}
-
-    @classmethod
-    def _note_structure_drift(cls, query, engine, reason):
-        """Thread-safely record suspected HTML structure drift when non-empty HTML yields 0 parsed results."""
+    def _note_structure_drift(self, query, engine, reason):
+        """Remember parser failures until the current search reports them."""
         key = (query or "").strip().casefold()
         if not key:
             return
-        with cls._cache_lock:
-            cur = dict(HttpClient._drift_notes)
-            if len(cur) > 64:
-                cur = {}
-            entries = list(cur.get(key) or [])
-            note = f"{engine}: {reason}"
+        note = f"{engine}: {reason}"
+        with self._cache_lock:
+            if len(self._drift_notes) >= 64 and key not in self._drift_notes:
+                self._drift_notes.clear()
+            entries = self._drift_notes.setdefault(key, [])
             if note not in entries:
                 entries.append(note)
-            cur[key] = entries
-            HttpClient._drift_notes = cur
 
-    @classmethod
-    def _clear_structure_drift(cls, query):
-        key = (query or "").strip().casefold()
-        if not key:
-            return
-        with cls._cache_lock:
-            if key in HttpClient._drift_notes:
-                cur = dict(HttpClient._drift_notes)
-                cur.pop(key, None)
-                HttpClient._drift_notes = cur
-
-    @classmethod
-    def _pop_structure_drift(cls, *queries):
+    def _pop_structure_drift(self, *queries):
         notes = []
-        with cls._cache_lock:
-            cur = dict(HttpClient._drift_notes)
-            changed = False
-            for q in queries:
-                key = (q or "").strip().casefold()
-                if key and key in cur:
-                    for item in cur.pop(key):
-                        if item not in notes:
-                            notes.append(item)
-                    changed = True
-            if changed:
-                HttpClient._drift_notes = cur
-        return notes
+        with self._cache_lock:
+            for query in queries:
+                key = (query or "").strip().casefold()
+                notes.extend(self._drift_notes.pop(key, ()))
+        return list(dict.fromkeys(notes))
 
-    @classmethod
-    def _cache_get(cls, attr, key, ttl):
-        """Thread-safe TTL cache read (atomic snapshot under lock)."""
-        now = time.monotonic()
-        with cls._cache_lock:
-            cache = getattr(HttpClient, attr)
-            entry = cache.get(key)
-        if entry and (now - entry[0]) < ttl:
-            return entry[1]
+    def _cache_get(self, attr, key, ttl):
+        with self._cache_lock:
+            entry = getattr(self, attr).get(key)
+            if entry and time.monotonic() - entry[0] < ttl:
+                return entry[1]
         return None
 
-    @classmethod
-    def _cache_put(cls, attr, key, value, max_size, ttl=WEB_CACHE_TTL):
-        """Thread-safe TTL cache write using atomic dict replacement on eviction."""
-        now = time.monotonic()
-        with cls._cache_lock:
-            cur = getattr(HttpClient, attr)
-            if len(cur) >= max_size:
-                pruned = {k: v for k, v in cur.items() if (now - v[0]) < ttl}
-                new_cache = {} if len(pruned) >= max_size else pruned
-                new_cache[key] = (now, value)
-                setattr(HttpClient, attr, new_cache)
-            else:
-                new_cache = dict(cur)
-                new_cache[key] = (now, value)
-                setattr(HttpClient, attr, new_cache)
+    def _cache_put(self, attr, key, value, max_size, ttl=WEB_CACHE_TTL):
+        with self._cache_lock:
+            now = time.monotonic()
+            cache = getattr(self, attr)
+            if len(cache) >= max_size and key not in cache:
+                expired = [k for k, (stamp, _) in cache.items() if now - stamp >= ttl]
+                for k in expired:
+                    del cache[k]
+                if not expired:
+                    cache.clear()
+            cache[key] = (now, value)
 
     # ---------- Proxy Auto-Probing ----------
 
-    @classmethod
-    def _probe_port(cls, port):
+    @staticmethod
+    def _probe_port(port):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(0.06)
         try:
@@ -131,11 +100,10 @@ class HttpClient:
         finally:
             s.close()
 
-    @classmethod
-    def _http_proxy(cls):
-        """Return usable HTTP proxy: env var first, then fast parallel probe of common local proxy ports (<10ms)."""
-        if cls._proxy_cache is not None:
-            return cls._proxy_cache
+    def _http_proxy(self):
+        """Use a configured HTTP proxy or probe common local proxy ports."""
+        if self._proxy_cache is not None:
+            return self._proxy_cache
         proxy = (
             MAC_AGENT_PROXY
             or os.environ.get("HTTPS_PROXY")
@@ -146,10 +114,10 @@ class HttpClient:
         if not proxy:
             ports = (7890, 7897, 7891, 1080, 8888, 10809)
             with ThreadPoolExecutor(max_workers=len(ports)) as ex:
-                hits = [p for p in ex.map(cls._probe_port, ports) if p is not None]
+                hits = [p for p in ex.map(self._probe_port, ports) if p is not None]
             if hits:
                 proxy = f"http://127.0.0.1:{hits[0]}"
-        cls._proxy_cache = proxy
+        self._proxy_cache = proxy
         return proxy
 
     @staticmethod
@@ -165,7 +133,7 @@ class HttpClient:
     _ALLOWED_URL_SCHEMES = ("http", "https")
     _BLOCKED_HOST_EXACT = frozenset({
         "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback",
-        "metadata.google.internal", "metadata.goog", "metadata",
+        "home.arpa", "metadata.google.internal", "metadata.goog", "metadata",
     })
     _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
 
@@ -181,10 +149,10 @@ class HttpClient:
         except Exception:
             return False
 
-    @classmethod
-    def _is_blocked_ip(cls, ip_obj):
+    @staticmethod
+    def _is_blocked_ip(ip_obj):
         return (
-            ip_obj.is_private
+            not ip_obj.is_global
             or ip_obj.is_loopback
             or ip_obj.is_link_local
             or ip_obj.is_multicast
@@ -204,26 +172,40 @@ class HttpClient:
         if scheme not in cls._ALLOWED_URL_SCHEMES:
             return False, f"Security policy allows http/https URLs only; rejected scheme: {scheme or '(none)'}://"
         host = (parsed.hostname or "").strip().lower().rstrip(".")
-        if not host:
+        # Reject escapes that the transport could decode into a different host.
+        if not host or "%" in host or "\\" in host:
             return False, f"URL is missing a valid hostname: {u}"
+        if not host.isascii():
+            try:
+                host = host.encode("idna").decode("ascii").rstrip(".")
+            except UnicodeError:
+                return False, "Invalid internationalized hostname"
         if host in cls._BLOCKED_HOST_EXACT or any(host.endswith(sfx) for sfx in cls._BLOCKED_HOST_SUFFIXES):
             return False, f"Security policy blocks localhost or internal network hosts (SSRF protection): {host}"
-        # 1) Literal IP check (IPv4 / IPv6 / IPv4-mapped IPv6)
+        # Literal addresses never get the DNS-only TUN exception.
         try:
             ip_obj = ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                ip_obj = ipaddress.IPv4Address(socket.inet_aton(host))
+            except OSError:
+                ip_obj = None
+        if ip_obj is not None:
             mapped = getattr(ip_obj, "ipv4_mapped", None)
             if cls._is_blocked_ip(ip_obj) or (mapped is not None and cls._is_blocked_ip(mapped)):
                 return False, f"Security policy blocks private or loopback IP addresses (SSRF protection): {host}"
             return True, ""
-        except ValueError:
-            pass
-        # 2) DNS resolution check (if resolution fails offline or behind a proxy, defer to transport; block if it resolves to private/loopback)
+        # A proxy may resolve the name remotely. Check every available DNS answer.
         try:
             infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
             for _fam, _type, _proto, _canon, sockaddr in infos:
                 ip_str = sockaddr[0].split("%", 1)[0]
                 try:
                     ip_obj = ipaddress.ip_address(ip_str)
+                    # A TUN proxy can synthesize IPv4 answers for public domains.
+                    # Keep checking every other answer, including mapped IPv6.
+                    if "." in host and ip_obj in _TUN_FAKE_IP:
+                        continue
                     mapped = getattr(ip_obj, "ipv4_mapped", None)
                     if cls._is_blocked_ip(ip_obj) or (mapped is not None and cls._is_blocked_ip(mapped)):
                         return False, f"Security policy blocked request: {host} resolves to private/loopback IP {ip_str} (SSRF protection)"
@@ -243,23 +225,21 @@ class HttpClient:
         user_text = self.session.turn_user_text or ""
         if target_url in user_text:
             return None
-        parsed = urllib.parse.urlparse(target_url)
-        host = (parsed.hostname or "").lower()
-        # Trigger only in high-risk conditions: sensitive credential read, untrusted content seen, or query/fragment/long URL channel
-        high_risk = read_sensitive or saw_untrusted or bool(parsed.query) or bool(parsed.fragment) or len(target_url) > 96
-        if not high_risk:
-            return None
-        if host and host in user_text.lower() and not parsed.query and not read_sensitive:
-            return None
+        # A fetch can transmit local data even in a short URL path.
+        if tool_name != "fetch_web" and not read_sensitive:
+            parsed = urllib.parse.urlparse(target_url)
+            if not (saw_untrusted or parsed.query or parsed.fragment or len(target_url) > 96):
+                return None
+            if parsed.hostname and parsed.hostname in user_text.lower() and not parsed.query:
+                return None
         steps = [
             f"Security confirmation (exfiltration protection): local files were read this turn, and {tool_name} is about to access an external URL:",
             f"  {target_url}",
         ]
-        if not self.workspace._ask(steps):
-            res = {"error": "Blocked by security policy: user cancelled external URL request", "cancelled": True}
-            self.workspace._audit(tool_name, {"url": target_url}, res, False)
-            return res
-        return None
+        return self.workspace._confirm_or_cancel(
+            tool_name, {"url": target_url}, steps,
+            error="Blocked by security policy: user cancelled external URL request",
+        )
 
     @staticmethod
     def _normalize_url(url):
@@ -366,8 +346,7 @@ class HttpClient:
         if not ok:
             return {"error": err}
         result = {"ok": True, "action": action}
-        self.workspace._audit(tool_name, args, result, True)
-        return result
+        return self.workspace._audit(tool_name, args, result, True)
 
     # ---------- HTTP Fetching & HTML Text/Link Extraction ----------
 
@@ -518,8 +497,7 @@ class HttpClient:
             url, timeout=timeout, max_bytes=max_bytes, headers=headers, use_proxy=use_proxy, retries=retries
         )
         if html_text:
-            self._cache_put("_html_cache", cache_key,
-                html_text, max_size=64, ttl=WEB_CACHE_TTL)
+            self._cache_put("_html_cache", cache_key, html_text, max_size=64)
             return html_text
         return None
 

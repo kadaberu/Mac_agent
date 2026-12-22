@@ -67,32 +67,30 @@ def _natural_sort_key(text):
 
 
 class DocumentToolsMixin:
-    def _extract_soffice_txt(self, path, timeout=120):
-        """Convert .doc / .ppt etc. to plain text via LibreOffice (soffice)."""
+    @staticmethod
+    def _soffice_output(src, ext, workdir, timeout):
         if not shutil.which("soffice"):
             raise ValueError("LibreOffice (soffice) is not installed")
-        workdir = tempfile.mkdtemp(prefix="mac-agent-lo-")
         profile = os.path.join(workdir, "profile")
         cmd = [
-            "soffice",
-            f"-env:UserInstallation=file://{profile}",
-            "--headless",
-            "--convert-to", "txt:Text",
-            path,
-            "--outdir", workdir,
+            "soffice", f"-env:UserInstallation=file://{profile}", "--headless",
+            "--convert-to", CONVERT_EXTS[ext], src, "--outdir", workdir,
         ]
-        try:
-            proc = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
-            out = os.path.join(workdir, os.path.splitext(os.path.basename(path))[0] + ".txt")
-            if not os.path.exists(out):
-                tail = (proc.stderr or proc.stdout or "")[-300:]
-                raise ValueError(f"Failed to extract text: {tail}")
-            with open(out, "r", encoding="utf-8", errors="replace") as fh:
+        proc = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
+        out = os.path.join(workdir, os.path.splitext(os.path.basename(src))[0] + "." + ext)
+        if not os.path.isfile(out):
+            tail = (proc.stderr or proc.stdout or "")[-300:]
+            raise ValueError(f"LibreOffice conversion failed: {tail}")
+        return out
+
+    def _extract_soffice_txt(self, path, timeout=120):
+        with tempfile.TemporaryDirectory(prefix="mac-agent-lo-") as workdir:
+            try:
+                out = self._soffice_output(path, "txt", workdir, timeout)
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError("Text extraction timed out (file may be too complex)") from exc
+            with open(out, encoding="utf-8", errors="replace") as fh:
                 return fh.read(MAX_READ_CHARS + 1)
-        except subprocess.TimeoutExpired:
-            raise TimeoutError("Text extraction timed out (file may be too complex)")
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
 
     @staticmethod
     def _extract_textutil_txt(path, timeout=60):
@@ -296,165 +294,85 @@ class DocumentToolsMixin:
                     blocks.append(f"=== Sheet: {sname} ===\n" + "\n".join(rows_out))
         return "\n\n".join(blocks), sheet_names
 
-    def _read_document(self, args, kind):
-        path = args.get("path", "")
-        doc_exts = {"pdf"} if kind == "pdf" else {"docx", "doc"}
-        real = self.context.workspace._resolve(path, must_exist=True, exts=doc_exts)
+    def _read_pdf(self, real, pages, ocr):
+        meta = {}
+        if ocr is not True:
+            text, meta["total_pages"] = self._extract_pdf_text(real, pages=pages)
+            if text.strip() or ocr is False:
+                return text, meta
+        try:
+            result = native_vision_ocr(real, page_spec=pages)
+        except Exception as exc:
+            if ocr is True:
+                raise
+            raise ValueError(f"PDF has no embedded text layer and offline OCR failed: {exc}") from exc
+        meta["ocr_used"] = True
+        for key in ("total_pages", "ocr_pages"):
+            if result.get(key) is not None:
+                meta.setdefault(key, result[key])
+        return result.get("text") or "", meta
+
+    def _document_result(self, real, content, **metadata):
+        self.context.session.turn_read_local = True
+        self.context.session.turn_saw_untrusted = True
+        return {
+            "path": self.context.workspace._display(real),
+            "content": content[:MAX_READ_CHARS],
+            "truncated": len(content) > MAX_READ_CHARS,
+            **metadata,
+        }
+
+    def _tool_read_document(self, args):
+        """Resolve and validate once, then extract text and format-specific metadata."""
+        path = (args.get("path") or "").strip()
+        if not path:
+            return {"error": "Document path cannot be empty"}
+        formats = ("pdf", "docx", "doc", "rtf", "pptx", "ppt", "xlsx")
+        real = self.context.workspace._resolve(path, must_exist=True, exts=formats)
         if not os.path.isfile(real):
             return {"error": f"Not a file: {path}"}
         ext = os.path.splitext(real)[1].lstrip(".").lower()
-        if kind == "pdf" and ext != "pdf":
-            return {"error": "read_pdf only supports .pdf files"}
-        if kind == "word" and ext not in ("docx", "doc"):
-            return {"error": "read_word only supports .docx / .doc files"}
+        if ext not in formats:
+            return {"error": f"Unsupported document format: .{ext} (supported: {' / '.join(formats)}; use read_file for plain text)"}
         if os.path.getsize(real) > MAX_CONVERT_BYTES:
             return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
 
         pages = str(args.get("pages") or "").strip()
-        force_ocr = args.get("ocr")
-        ocr_used = False
-        total_pages = None
-        ocr_pages = None
-
+        meta = {}
         try:
-            if kind == "pdf":
-                if force_ocr is True:
-                    ocr_res = native_vision_ocr(real, page_spec=pages)
-                    content = ocr_res.get("text") or ""
-                    total_pages = ocr_res.get("total_pages")
-                    ocr_pages = ocr_res.get("ocr_pages")
-                    ocr_used = True
-                else:
-                    content, total_pages = self._extract_pdf_text(real, pages=pages)
-                    # Scanned/image-only PDF without embedded text -> automatically run macOS Vision offline OCR
-                    if not (content or "").strip() and force_ocr is not False:
-                        try:
-                            ocr_res = native_vision_ocr(real, page_spec=pages)
-                            content = ocr_res.get("text") or ""
-                            ocr_pages = ocr_res.get("ocr_pages")
-                            ocr_used = True
-                        except Exception as ocr_exc:
-                            return {
-                                "error": f"PDF has no embedded text layer and offline OCR failed: {ocr_exc}",
-                            }
+            if ext == "pdf":
+                content, meta = self._read_pdf(real, pages, args.get("ocr"))
             elif ext == "docx":
                 content = self._extract_docx_text(real)
-            else:
+            elif ext in ("doc", "rtf"):
                 try:
                     content = self._extract_textutil_txt(real)
                 except Exception:
                     content = self._extract_soffice_txt(real)
-        except Exception as exc:
-            return {"error": f"Failed to read document: {exc}"}
-
-        content = content or ""
-        if not content.strip():
-            return {"error": "No text extracted (the file may be blank)"}
-        truncated = len(content) > MAX_READ_CHARS
-        result = {
-            "path": self.context.workspace._display(real),
-            "content": content[:MAX_READ_CHARS],
-            "truncated": truncated,
-        }
-        if total_pages is not None:
-            result["total_pages"] = total_pages
-        if ocr_used:
-            result["ocr_used"] = True
-            if ocr_pages is not None:
-                result["ocr_pages"] = ocr_pages
-        self.context.session.turn_saw_untrusted = True
-        return result
-
-    def _tool_read_document(self, args):
-        """Unified document reader: auto-dispatches by extension to PDF / Word / RTF / PPT / Excel parsers."""
-        path = (args.get("path") or "").strip()
-        if not path:
-            return {"error": "Document path cannot be empty"}
-        doc_exts = {"pdf", "docx", "doc", "rtf", "pptx", "ppt", "xlsx"}
-        real = self.context.workspace._resolve(path, must_exist=True, exts=doc_exts)
-        if not os.path.isfile(real):
-            return {"error": f"Not a file: {path}"}
-        ext = os.path.splitext(real)[1].lstrip(".").lower()
-        forwarded = dict(args, path=real)
-        if ext == "pdf":
-            return self._read_document(forwarded, "pdf")
-        if ext in ("docx", "doc"):
-            return self._read_document(forwarded, "word")
-        if ext == "rtf":
-            return self._tool_read_rtf(forwarded)
-        if ext in ("pptx", "ppt"):
-            if not forwarded.get("slides") and forwarded.get("pages"):
-                forwarded["slides"] = forwarded["pages"]
-            return self._tool_read_slides(forwarded)
-        if ext == "xlsx":
-            return self._tool_read_excel(forwarded)
-        return {"error": f"Unsupported document format: .{ext} (supported: pdf / docx / doc / rtf / pptx / ppt / xlsx; use read_file for plain text)"}
-
-    def _tool_read_pdf(self, args):
-        return self._read_document(args, "pdf")
-
-    def _tool_read_word(self, args):
-        return self._read_document(args, "word")
-
-    def _tool_read_slides(self, args):
-        path = args.get("path", "")
-        real = self.context.workspace._resolve(path, must_exist=True, exts={"pptx", "ppt"})
-        if not os.path.isfile(real):
-            return {"error": f"Not a file: {path}"}
-        ext = os.path.splitext(real)[1].lstrip(".").lower()
-        if ext not in ("pptx", "ppt"):
-            return {"error": "read_slides only supports .pptx / .ppt files"}
-        if os.path.getsize(real) > MAX_CONVERT_BYTES:
-            return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
-        slides_spec = str(args.get("slides") or "").strip()
-        total_slides = None
-        try:
-            if ext == "pptx":
-                content, total_slides = self._extract_pptx_text(real, slides_spec=slides_spec)
-            else:
+            elif ext == "pptx":
+                slides = str(args.get("slides") or pages).strip()
+                content, meta["total_slides"] = self._extract_pptx_text(real, slides_spec=slides)
+            elif ext == "ppt":
                 content = self._extract_ppt_text(real)
+            else:
+                try:
+                    max_rows = max(1, min(1000, int(args.get("max_rows") or 200)))
+                except (TypeError, ValueError):
+                    max_rows = 200
+                content, meta["sheets"] = self._extract_xlsx_text(
+                    real, sheet=args.get("sheet") or "", max_rows=max_rows,
+                )
         except Exception as exc:
-            return {"error": f"Failed to read presentation: {exc}"}
-        if not (content or "").strip():
-            return {"error": "No text extracted (slides may be image-only; convert to PDF first and read with OCR)"}
-        res = {
-            "path": self.context.workspace._display(real),
-            "content": content[:MAX_READ_CHARS],
-            "truncated": len(content) > MAX_READ_CHARS,
-        }
-        if total_slides is not None:
-            res["total_slides"] = total_slides
-        self.context.session.turn_saw_untrusted = True
-        return res
+            kind = {"ppt": "presentation", "pptx": "presentation", "xlsx": "spreadsheet", "rtf": "RTF"}
+            return {"error": f"Failed to read {kind.get(ext, 'document')}: {exc}"}
 
-    def _tool_read_excel(self, args):
-        path = args.get("path", "")
-        real = self.context.workspace._resolve(path, must_exist=True, exts={"xlsx"})
-        if not os.path.isfile(real):
-            return {"error": f"Not a file: {path}"}
-        ext = os.path.splitext(real)[1].lstrip(".").lower()
-        if ext != "xlsx":
-            return {"error": "read_excel currently supports .xlsx files"}
-        if os.path.getsize(real) > MAX_CONVERT_BYTES:
-            return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
-        sheet = args.get("sheet") or ""
-        try:
-            max_rows = max(1, min(1000, int(args.get("max_rows") or 200)))
-        except (TypeError, ValueError):
-            max_rows = 200
-        try:
-            content, sheet_names = self._extract_xlsx_text(real, sheet=sheet, max_rows=max_rows)
-        except Exception as exc:
-            return {"error": f"Failed to read spreadsheet: {exc}"}
-        if not content.strip():
-            return {"error": "Worksheet is empty; no data extracted", "sheets": sheet_names}
-        self.context.session.turn_saw_untrusted = True
-        return {
-            "path": self.context.workspace._display(real),
-            "sheets": sheet_names,
-            "content": content[:MAX_READ_CHARS],
-            "truncated": len(content) > MAX_READ_CHARS,
-        }
+        if not (content or "").strip():
+            if ext == "xlsx":
+                return {"error": "Worksheet is empty; no data extracted", **meta}
+            if ext in ("ppt", "pptx"):
+                return {"error": "No text extracted (slides may be image-only; convert to PDF first and read with OCR)"}
+            return {"error": "No text extracted (the file may be blank)"}
+        return self._document_result(real, content, **meta)
 
     def _tool_ocr_image(self, args):
         path = args.get("path", "")
@@ -472,74 +390,49 @@ class DocumentToolsMixin:
         content = (ocr_res.get("text") or "").strip()
         if not content:
             return {"error": "No text recognized in the image/pages"}
-        res = {
-            "ok": True,
-            "path": self.context.workspace._display(real),
-            "engine": "apple_vision",
-            "content": content[:MAX_READ_CHARS],
-            "truncated": len(content) > MAX_READ_CHARS,
-        }
+        meta = {"ok": True, "engine": "apple_vision"}
         if "total_pages" in ocr_res:
-            res["total_pages"] = ocr_res["total_pages"]
-            res["ocr_pages"] = ocr_res.get("ocr_pages")
-        self.context.session.turn_saw_untrusted = True
-        return res
+            meta.update(total_pages=ocr_res["total_pages"], ocr_pages=ocr_res.get("ocr_pages"))
+        return self._document_result(real, content, **meta)
 
-    def _extract_rtf_text(self, path):
-        """Extract RTF plain text via macOS textutil, falling back to LibreOffice."""
-        try:
-            return self._extract_textutil_txt(path)
-        except Exception:
-            return self._extract_soffice_txt(path)
+    def _convert_document(self, src, dst, src_ext, dst_ext):
+        if src_ext in ("md", "markdown") and dst_ext in _TEXTUTIL_EXTS:
+            with open(src, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            if dst_ext != "txt":
+                text = markdown_to_html(text, title=os.path.splitext(os.path.basename(src))[0])
+            if dst_ext not in ("txt", "html"):
+                with tempfile.TemporaryDirectory(prefix="mac-agent-md-") as workdir:
+                    html_path = os.path.join(workdir, "doc.html")
+                    with open(html_path, "w", encoding="utf-8") as fh:
+                        fh.write(text)
+                    return native_textutil_convert(html_path, dst, dst_ext)
+            engine = "native_markdown"
+        elif src_ext == "pdf" and dst_ext == "txt":
+            text, _ = self._read_pdf(src, "", None)
+            engine = "pypdf"
+        elif src_ext in ("ppt", "pptx") and dst_ext == "txt":
+            text = self._extract_pptx_text(src)[0] if src_ext == "pptx" else self._extract_ppt_text(src)
+            engine = "native_slides"
+        else:
+            try:
+                if dst_ext == "pdf" and src_ext in _NATIVE_PDF_SRC_EXTS:
+                    return native_convert_to_pdf(src, dst)
+                if src_ext in _TEXTUTIL_EXTS and dst_ext in _TEXTUTIL_EXTS:
+                    return native_textutil_convert(src, dst, dst_ext)
+            except Exception:
+                if not shutil.which("soffice"):
+                    raise
+            with tempfile.TemporaryDirectory(prefix="mac-agent-lo-") as workdir:
+                out = self._soffice_output(src, dst_ext, workdir, timeout=300)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.move(out, dst)
+            return {"engine": "libreoffice"}
 
-    def _tool_read_rtf(self, args):
-        path = args.get("path", "")
-        real = self.context.workspace._resolve(path, must_exist=True, exts={"rtf"})
-        if not os.path.isfile(real):
-            return {"error": f"Not a file: {path}"}
-        if os.path.splitext(real)[1].lstrip(".").lower() != "rtf":
-            return {"error": "read_rtf only supports .rtf files"}
-        if os.path.getsize(real) > MAX_CONVERT_BYTES:
-            return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
-        try:
-            content = self._extract_rtf_text(real)
-        except Exception as exc:
-            return {"error": f"Failed to read RTF: {exc}"}
-        content = content or ""
-        if not content.strip():
-            return {"error": "No text extracted"}
-        truncated = len(content) > MAX_READ_CHARS
-        self.context.session.turn_saw_untrusted = True
-        return {
-            "path": self.context.workspace._display(real),
-            "content": content[:MAX_READ_CHARS],
-            "truncated": truncated,
-        }
-
-    def _convert_with_soffice(self, src, dst, dst_ext):
-        if not shutil.which("soffice"):
-            raise RuntimeError("LibreOffice (soffice) is not installed")
-        workdir = tempfile.mkdtemp(prefix="mac-agent-lo-")
-        try:
-            profile = os.path.join(workdir, "profile")
-            cmd = [
-                "soffice",
-                f"-env:UserInstallation=file://{profile}",
-                "--headless",
-                "--convert-to", CONVERT_EXTS[dst_ext],
-                src,
-                "--outdir", workdir,
-            ]
-            proc = subprocess.run(cmd, timeout=300, capture_output=True, text=True)
-            out = os.path.join(workdir, os.path.splitext(os.path.basename(src))[0] + "." + dst_ext)
-            if not os.path.exists(out):
-                tail = (proc.stderr or proc.stdout or "")[-300:]
-                raise RuntimeError(f"LibreOffice conversion failed: {tail}")
-            os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
-            shutil.move(out, dst)
-            return {"ok": True, "engine": "libreoffice"}
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return {"engine": engine}
 
     def _tool_convert(self, args):
         src = self.context.workspace._resolve(args.get("src", ""), must_exist=True)
@@ -560,85 +453,15 @@ class DocumentToolsMixin:
             return {"error": f"File exceeds the {MAX_CONVERT_BYTES // (1024 * 1024)} MB limit"}
         rel_src = self.context.workspace._display(src)
         rel_dst = self.context.workspace._display(dst)
-        if not self.context.workspace._ask([f"Convert {rel_src} → {rel_dst}"]):
-            return {"error": "Cancelled by user", "cancelled": True}
+        if cancelled := self.context.workspace._confirm_or_cancel("convert_file", args, f"Convert {rel_src} → {rel_dst}"):
+            return cancelled
 
-        meta = None
-        last_err = None
         try:
-            # 1) Document/PPT/HTML -> PDF: prefer macOS native QuickLook/textutil + WebKit/PDFKit (no LibreOffice needed)
-            if dst_ext == "pdf" and src_ext in _NATIVE_PDF_SRC_EXTS:
-                try:
-                    meta = native_convert_to_pdf(src, dst)
-                except Exception as exc:
-                    last_err = exc
-                    if shutil.which("soffice"):
-                        meta = self._convert_with_soffice(src, dst, dst_ext)
-                    else:
-                        raise
-            # 2) Markdown -> HTML / TXT / Word / RTF: native rendering (zero external deps)
-            elif src_ext in ("md", "markdown") and dst_ext == "html":
-                with open(src, "r", encoding="utf-8", errors="replace") as fh:
-                    md_text = fh.read()
-                os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
-                with open(dst, "w", encoding="utf-8") as fh:
-                    fh.write(markdown_to_html(md_text, title=os.path.splitext(os.path.basename(src))[0]))
-                meta = {"ok": True, "engine": "native_markdown"}
-            elif src_ext in ("md", "markdown") and dst_ext == "txt":
-                with open(src, "r", encoding="utf-8", errors="replace") as fh:
-                    md_text = fh.read()
-                os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
-                with open(dst, "w", encoding="utf-8") as fh:
-                    fh.write(md_text)
-                meta = {"ok": True, "engine": "native_markdown"}
-            elif src_ext in ("md", "markdown") and dst_ext in ("docx", "doc", "rtf"):
-                with open(src, "r", encoding="utf-8", errors="replace") as fh:
-                    md_text = fh.read()
-                md_tmp = tempfile.mkdtemp(prefix="mac-agent-md-")
-                try:
-                    tmp_html = os.path.join(md_tmp, "doc.html")
-                    with open(tmp_html, "w", encoding="utf-8") as fh:
-                        fh.write(markdown_to_html(md_text, title=os.path.splitext(os.path.basename(src))[0]))
-                    meta = native_textutil_convert(tmp_html, dst, dst_ext)
-                finally:
-                    shutil.rmtree(md_tmp, ignore_errors=True)
-            # 3) docx / doc / rtf / txt / html inter-conversion via macOS native textutil
-            elif src_ext in _TEXTUTIL_EXTS and dst_ext in _TEXTUTIL_EXTS:
-                try:
-                    meta = native_textutil_convert(src, dst, dst_ext)
-                except Exception as exc:
-                    last_err = exc
-                    if shutil.which("soffice"):
-                        meta = self._convert_with_soffice(src, dst, dst_ext)
-                    else:
-                        raise
-            # 4) PDF -> TXT via bundled pypdf (auto Vision OCR for scanned PDFs)
-            elif src_ext == "pdf" and dst_ext == "txt":
-                text, _ = self._extract_pdf_text(src)
-                if not text.strip():
-                    text = native_vision_ocr(src).get("text") or ""
-                os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
-                with open(dst, "w", encoding="utf-8") as fh:
-                    fh.write(text)
-                meta = {"ok": True, "engine": "pypdf"}
-            # 5) PPT / PPTX -> TXT via native extraction
-            elif src_ext in ("ppt", "pptx") and dst_ext == "txt":
-                if src_ext == "pptx":
-                    text, _ = self._extract_pptx_text(src)
-                else:
-                    text = self._extract_ppt_text(src)
-                os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
-                with open(dst, "w", encoding="utf-8") as fh:
-                    fh.write(text)
-                meta = {"ok": True, "engine": "native_slides"}
-            # 6) Other combinations (e.g., pdf -> docx): try LibreOffice
-            else:
-                meta = self._convert_with_soffice(src, dst, dst_ext)
+            meta = self._convert_document(src, dst, src_ext, dst_ext)
         except subprocess.TimeoutExpired:
             return {"error": "Conversion timed out (file may be too large)"}
         except Exception as exc:
-            detail = str(exc) or str(last_err or "")
-            return {"error": f"Conversion failed: {detail}"}
+            return {"error": f"Conversion failed: {exc}"}
 
         result = {
             "ok": True,
@@ -647,8 +470,15 @@ class DocumentToolsMixin:
         }
         if isinstance(meta, dict) and meta.get("pages"):
             result["pages"] = meta["pages"]
-        self.context.workspace._audit("convert_file", args, result, True)
-        return result
+        return self.context.workspace._audit("convert_file", args, result, True)
+
+    def _pdf_path(self, path):
+        real = self.context.workspace._resolve(path, must_exist=True, exts={"pdf"})
+        if not os.path.isfile(real) or not real.lower().endswith(".pdf"):
+            if os.path.splitext(real)[1].lstrip(".").lower() in IMAGE_EXTS:
+                raise ValueError(f"'{path}' is an image, not a PDF; use action='images_to_pdf' to combine images into a PDF")
+            raise ValueError(f"Not a valid PDF file: {path}")
+        return real
 
     def _tool_pdf_tools(self, args):
         """Zero-dependency PDF toolkit: info / merge / split(extract) / images_to_pdf."""
@@ -658,11 +488,13 @@ class DocumentToolsMixin:
         if action not in ("info", "merge", "split", "images_to_pdf"):
             return {"error": "action must be one of: info / merge / split / images_to_pdf"}
 
+        workspace = self.context.workspace
+        inputs = args.get("inputs") or args.get("files") or []
+        if isinstance(inputs, str):
+            inputs = [inputs]
+        first = inputs[0] if inputs else ""
         if action == "info":
-            raw_path = args.get("path") or args.get("src") or ((args.get("inputs") or [""])[0])
-            real = self.context.workspace._resolve(raw_path, must_exist=True, exts={"pdf"})
-            if not os.path.isfile(real) or not real.lower().endswith(".pdf"):
-                return {"error": f"Not a valid PDF file: {raw_path}"}
+            real = self._pdf_path(args.get("path") or args.get("src") or first)
             from pypdf import PdfReader
             reader = PdfReader(real)
             pages = len(reader.pages)
@@ -685,83 +517,51 @@ class DocumentToolsMixin:
         if os.path.isdir(output) or not output.lower().endswith(".pdf"):
             return {"error": "output must be a specific .pdf file path (e.g., ~/Desktop/merged.pdf)"}
 
-        if action == "merge":
-            raw_inputs = args.get("inputs") or args.get("files") or []
-            if isinstance(raw_inputs, str):
-                raw_inputs = [raw_inputs]
-            # If the caller passes images with action='merge' ("combine two images into a PDF"), route transparently to images_to_pdf.
-            if raw_inputs and all(
-                os.path.splitext(str(it))[1].lstrip(".").lower() in IMAGE_EXTS
-                for it in raw_inputs
-            ):
-                action = "images_to_pdf"
-            else:
-                if not isinstance(raw_inputs, list) or len(raw_inputs) < 2:
-                    return {"error": "merge requires an inputs list with at least 2 PDF files"}
-                pdfs = []
-                for item in raw_inputs:
-                    r = self.context.workspace._resolve(item, must_exist=True, exts={"pdf"})
-                    ext_i = os.path.splitext(r)[1].lstrip(".").lower()
-                    if not os.path.isfile(r) or ext_i != "pdf":
-                        if ext_i in IMAGE_EXTS:
-                            return {"error": f"'{item}' is an image, not a PDF; use action='images_to_pdf' to combine images into a PDF"}
-                        return {"error": f"Not a valid PDF file: {item}"}
-                    pdfs.append(r)
-                if not self.context.workspace._ask([f"Merge {len(pdfs)} PDFs → {self.context.workspace._display(output)}"]):
-                    return {"error": "Cancelled by user", "cancelled": True}
-                from pypdf import PdfReader, PdfWriter
-                writer = PdfWriter()
-                total_pages = 0
-                for p in pdfs:
-                    reader = PdfReader(p)
-                    for page in reader.pages:
-                        writer.add_page(page)
-                        total_pages += 1
-                os.makedirs(os.path.dirname(output) or self.context.runtime.root, exist_ok=True)
-                with open(output, "wb") as fh:
-                    writer.write(fh)
-                result = {
-                    "ok": True,
-                    "pages": total_pages,
-                    "action": f"Merged {len(pdfs)} PDFs ({total_pages} pages total) → {self.context.workspace._display(output)}",
-                }
-                self.context.workspace._audit("pdf_tools", args, result, True)
-                return result
+        dest = workspace._display(output)
+        if action == "merge" and inputs and all(
+            os.path.splitext(str(item))[1].lstrip(".").lower() in IMAGE_EXTS for item in inputs
+        ):
+            action = "images_to_pdf"
+        if action == "images_to_pdf":
+            return self._images_to_pdf(args, inputs, output)
 
-        if action == "split":
-            raw_src = args.get("src") or args.get("path") or ((args.get("inputs") or [""])[0])
-            src = self.context.workspace._resolve(raw_src, must_exist=True, exts={"pdf"})
-            if not os.path.isfile(src) or not src.lower().endswith(".pdf"):
-                return {"error": f"Not a valid PDF file: {raw_src}"}
+        from pypdf import PdfReader, PdfWriter
+        if action == "merge":
+            if not isinstance(inputs, list) or len(inputs) < 2:
+                return {"error": "merge requires an inputs list with at least 2 PDF files"}
+            pdfs = [self._pdf_path(item) for item in inputs]
+            prompt = f"Merge {len(pdfs)} PDFs → {dest}"
+        else:
+            src = self._pdf_path(args.get("src") or args.get("path") or first)
             page_spec = str(args.get("pages") or "").strip()
             if not page_spec:
                 return {"error": "split requires a pages range, e.g. '1-5' or '1,3,5-8'"}
-            from pypdf import PdfReader, PdfWriter
             reader = PdfReader(src)
             total = len(reader.pages)
             idxs = _parse_page_spec(page_spec, total)
             if not idxs:
                 return {"error": f"Invalid page range: {page_spec} (source PDF has {total} pages)"}
-            if not self.context.workspace._ask([f"Extract pages {page_spec} ({len(idxs)} pages) from {self.context.workspace._display(src)} → {self.context.workspace._display(output)}"]):
-                return {"error": "Cancelled by user", "cancelled": True}
-            writer = PdfWriter()
-            for i in idxs:
-                writer.add_page(reader.pages[i])
-            os.makedirs(os.path.dirname(output) or self.context.runtime.root, exist_ok=True)
-            with open(output, "wb") as fh:
-                writer.write(fh)
-            result = {
-                "ok": True,
-                "pages": len(idxs),
-                "action": f"Extracted {len(idxs)} pages → {self.context.workspace._display(output)}",
-            }
-            self.context.workspace._audit("pdf_tools", args, result, True)
-            return result
+            prompt = f"Extract pages {page_spec} ({len(idxs)} pages) from {workspace._display(src)} → {dest}"
 
-        # images_to_pdf
-        raw_inputs = args.get("inputs") or args.get("files") or []
-        if isinstance(raw_inputs, str):
-            raw_inputs = [raw_inputs]
+        if cancelled := workspace._confirm_or_cancel("pdf_tools", args, prompt):
+            return cancelled
+        writer = PdfWriter()
+        if action == "merge":
+            for path in pdfs:
+                for page in PdfReader(path).pages:
+                    writer.add_page(page)
+            summary = f"Merged {len(pdfs)} PDFs ({len(writer.pages)} pages total)"
+        else:
+            for idx in idxs:
+                writer.add_page(reader.pages[idx])
+            summary = f"Extracted {len(idxs)} pages"
+        os.makedirs(os.path.dirname(output), exist_ok=True)
+        with open(output, "wb") as fh:
+            writer.write(fh)
+        result = {"ok": True, "pages": len(writer.pages), "action": f"{summary} → {dest}"}
+        return workspace._audit("pdf_tools", args, result, True)
+
+    def _images_to_pdf(self, args, raw_inputs, output):
         if not raw_inputs and args.get("src"):
             raw_inputs = [args["src"]]
         if not raw_inputs:
@@ -785,8 +585,9 @@ class DocumentToolsMixin:
                 images.append(r)
         if not images:
             return {"error": "No image files found to combine"}
-        if not self.context.workspace._ask([f"Combine {len(images)} images into PDF → {self.context.workspace._display(output)}"]):
-            return {"error": "Cancelled by user", "cancelled": True}
+        prompt = f"Combine {len(images)} images into PDF → {self.context.workspace._display(output)}"
+        if cancelled := self.context.workspace._confirm_or_cancel("pdf_tools", args, prompt):
+            return cancelled
         try:
             meta = native_images_to_pdf(images, output)
         except Exception as exc:
@@ -796,8 +597,7 @@ class DocumentToolsMixin:
             "pages": meta.get("pages", len(images)),
             "action": f"Combined {len(images)} images into PDF → {self.context.workspace._display(output)}",
         }
-        self.context.workspace._audit("pdf_tools", args, result, True)
-        return result
+        return self.context.workspace._audit("pdf_tools", args, result, True)
 
     def _tool_process_image(self, args):
         src = self.context.workspace._resolve(args.get("src", ""), must_exist=True)
@@ -831,12 +631,12 @@ class DocumentToolsMixin:
                 cmd += ["-s", "formatOptions", str(int(quality))]
         except (ValueError, AttributeError):
             return {"error": "Invalid size format (use e.g. '50%' or '1024')"}
-        if not self.context.workspace._ask([f"Process image {self.context.workspace._display(src)} → {self.context.workspace._display(dst)}"]):
-            return {"error": "Cancelled by user", "cancelled": True}
+        prompt = f"Process image {self.context.workspace._display(src)} → {self.context.workspace._display(dst)}"
+        if cancelled := self.context.workspace._confirm_or_cancel("process_image", args, prompt):
+            return cancelled
         os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
         proc = subprocess.run(cmd + [src, "--out", dst], timeout=120, capture_output=True, text=True)
         if proc.returncode != 0 or not os.path.exists(dst):
             return {"error": f"Image processing failed: {(proc.stderr or '').strip()[:300]}"}
         result = {"ok": True, "action": f"Generated {self.context.workspace._display(dst)}"}
-        self.context.workspace._audit("process_image", args, result, True)
-        return result
+        return self.context.workspace._audit("process_image", args, result, True)

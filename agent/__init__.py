@@ -27,20 +27,16 @@ if sys.version_info < (3, 11) and "typing_extensions" not in sys.modules:
         _te.TypeGuard = getattr(typing, "TypeGuard", _TypeGuardShim)
         sys.modules["typing_extensions"] = _te
 
+from .catalog import COMMON_SITES, SEARCH_URLS  # noqa: E402
 from .config import (  # noqa: E402
     AUDIT_LOG,
     BOOKMARKS_FILE,
-    COMMON_SITES,
     DEFAULT_LANG,
     DEFAULT_MODEL,
     HISTORY_FILE,
     MEMORY_FILE,
     OLLAMA_URL,
     PROFILES_FILE,
-    SEARCH_URLS,
-    TOOL_GROUP_RE,
-    TOOL_GROUPS,
-    TOOL_INTENT_RE,
     TRASH_DEFAULT,
 )
 from .core import Agent, main  # noqa: E402
@@ -72,9 +68,6 @@ __all__ = [
     "CLIController",
     "COMMON_SITES",
     "SEARCH_URLS",
-    "TOOL_GROUPS",
-    "TOOL_GROUP_RE",
-    "TOOL_INTENT_RE",
     "DEFAULT_LANG",
     "DEFAULT_MODEL",
     "OLLAMA_URL",

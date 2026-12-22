@@ -8,7 +8,7 @@ import subprocess
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
-from ..config import CREATOR_SEARCH_URLS
+from ..catalog import CREATOR_SEARCH_URLS
 
 # YouTube search page ytInitialData embedded video card marker (https://www.youtube.com/results)
 _YT_VIDEO_RENDERER_MARKER = '"videoRenderer":{'
@@ -209,8 +209,7 @@ class VideoToolsMixin:
             "top": results[:5],
             "opened": target,
         }
-        self.context.workspace._audit("search_video", args, result, True)
-        return result
+        return self.context.workspace._audit("search_video", args, result, True)
 
     def _tool_search_creator(self, args):
         site = self.context.http._normalize_site(args.get("site") or "")

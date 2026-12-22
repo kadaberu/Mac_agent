@@ -11,7 +11,8 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from ..config import MAX_READ_CHARS, MAX_TOOL_RESULT_CHARS, SEARCH_URLS, TOOL_GROUPS, WEB_CACHE_TTL
+from ..catalog import SEARCH_URLS
+from ..config import MAX_READ_CHARS, MAX_TOOL_RESULT_CHARS, TOOL_PACKS, WEB_CACHE_TTL
 from .browser import is_current_page_ref
 from .instant_data import fetch_instant_answer
 from .macos_native import native_render_webpage
@@ -618,14 +619,11 @@ class WebSearchMixin:
             )
             if site_filter_raw:
                 confirmation_text += f"\nsite_filter: {site_filter_raw}"
-            confirmation = [confirmation_text]
-            if not self.context.workspace._ask(confirmation):
-                result = {
-                    "error": "Blocked by security policy: user cancelled external search query",
-                    "cancelled": True,
-                }
-                self.context.workspace._audit("search_web", args, result, False)
-                return result
+            if cancelled := self.context.workspace._confirm_or_cancel(
+                "search_web", args, confirmation_text,
+                error="Blocked by security policy: user cancelled external search query",
+            ):
+                return cancelled
 
         compiled_rx = None
         if regex_str:
@@ -669,8 +667,7 @@ class WebSearchMixin:
         relaxed = []
         instant_answer = None
         is_media_site = site in ("bilibili", "b站", "哔哩哔哩", "youtube", "油管")
-        self.context.http._clear_structure_drift(query)
-        self.context.http._clear_structure_drift(effective_query)
+        self.context.http._pop_structure_drift(query, effective_query)
 
         # Fetch structured instant data (weather/FX/stocks/indices/gold/crypto/world time) in parallel with web search.
         if not is_media_site and not effective_site_filter and compiled_rx is None:
@@ -836,12 +833,13 @@ class WebSearchMixin:
         if not normalized:
             return {"error": f"Could not recognize or find website: {raw} (e.g. https://www.python.org or github.com/openai/codex)"}
         target = self.context.http._normalize_media_url(normalized)
-        ok_url, url_err = self.context.http._validate_public_http_url(target)
-        if not ok_url:
-            return {"error": url_err}
+        # Even a DNS lookup can disclose data embedded in a hostname.
         blocked = self.context.http._guard_exfiltration(target, "fetch_web")
         if blocked:
             return blocked
+        ok_url, url_err = self.context.http._validate_public_http_url(target)
+        if not ok_url:
+            return {"error": url_err}
         yt = shutil.which("yt-dlp")
         raw_html_text = ""
         rendered_links = None
@@ -870,19 +868,25 @@ class WebSearchMixin:
                 if should_fallback_js:
                     try:
                         wk = native_render_webpage(target, accept_lang=self.context.http._accept_language_header())
+                    except PermissionError as exc:
+                        return {"error": str(exc)}
+                    except Exception:
+                        if not content.strip():
+                            if not raw_html_text:
+                                return {"error": f"Failed to fetch webpage: {target} (both static curl and WebKit rendering returned no content)"}
+                            return {"error": "No readable text extracted from page (JS fallback also failed)"}
+                    else:
+                        final_url = wk.get("url") or ""
+                        ok_url, url_err = self.context.http._validate_public_http_url(final_url)
+                        if not ok_url:
+                            return {"error": f"Blocked unsafe navigation in WebKit: {url_err}"}
                         wk_text = (wk.get("text") or "").strip()
                         wk_title = (wk.get("title") or "").strip()
                         if wk_text:
                             content = f"Title: {wk_title}\n\n{wk_text}" if wk_title else wk_text
                             rendered_links = wk.get("links") or []
                             render_engine = "webkit"
-                            if wk.get("url"):
-                                target = wk["url"]
-                    except Exception:
-                        if not content.strip():
-                            if not raw_html_text:
-                                return {"error": f"Failed to fetch webpage: {target} (both static curl and WebKit rendering returned no content)"}
-                            return {"error": "No readable text extracted from page (JS fallback also failed)"}
+                            target = final_url
                 if not content.strip() and compiled_rx is None:
                     return {"error": f"Failed to fetch webpage or page has no readable text: {target}"}
         except subprocess.TimeoutExpired:
@@ -988,13 +992,12 @@ class WebSearchMixin:
                 dst = self.context.workspace._resolve(os.path.join(dst, inferred), write=True)
 
         rel_dst = self.context.workspace._display(dst)
-        if not self.context.workspace._ask([f"Download {url} → {rel_dst}"]):
-            return {"error": "Cancelled by user", "cancelled": True}
+        if cancelled := self.context.workspace._confirm_or_cancel("download_file", {"dst": rel_dst}, f"Download {url} → {rel_dst}"):
+            return cancelled
 
         os.makedirs(os.path.dirname(dst) or self.context.runtime.root, exist_ok=True)
         tmp_dst = dst + f".part.{os.getpid()}"
-        proxy = self.context.http._http_proxy()
-        plans = (["", proxy] if self.context.http._is_domestic_url(url) else [proxy, ""]) if proxy else [""]
+        plans = self.context.http._build_proxy_plans(url)
         last_err = ""
         ok = False
         max_redirects = 5
@@ -1086,10 +1089,9 @@ class WebSearchMixin:
             "size_bytes": size,
             "action": f"Downloaded {rel_dst} ({size} bytes)",
         }
-        self.context.workspace._audit("download_file", args, result, True)
-        return result
+        return self.context.workspace._audit("download_file", args, result, True)
 
-    # ---------- Domain Recovery Helpers (Invoked via ToolDispatcherMixin Hooks) ----------
+    # ---------- Search and URL recovery ----------
 
     def _recover_open_url_claim(self, user_text, content, evidence_tools):
         """If the model claimed to open an explicit URL from user_text without calling open_url, execute open_url safely."""
@@ -1152,7 +1154,7 @@ class WebSearchMixin:
             if canon == "read_file" and "does not exist" in (result.get("error") or "").lower():
                 missing_target = os.path.basename((args.get("path") or "").strip())
                 if tools is not None:
-                    tools = self.context.registry._merge_tool_names(tools, TOOL_GROUPS["web_search"])
+                    tools = self.context.registry._merge_tool_names(tools, TOOL_PACKS["web"])
         if (
             missing_target
             and "search_web" not in evidence_tools
