@@ -100,10 +100,15 @@ User prompts and replies automatically adapt to **English, Chinese, and Japanese
 ## Development & Notes
 
 ```zsh
-python3 -m unittest discover -s tests -v   # offline tests & AST lint (CI: Python 3.9 & 3.12)
-python3 verify_network.py                  # live read-only network check
-python3 verify_apple.py --lang en          # live read-only macOS & TCC permission check
+python3 -m unittest discover -s tests -v                                              # offline tests & AST lint (CI: Python 3.9 & 3.12)
+python3 -m benchmarks --json benchmarks/results/baseline.json                         # save offline regression & footprint baseline
+python3 -m benchmarks --compare benchmarks/results/baseline.json --fail-on-regression # check against saved baseline
+python3 -m benchmarks --live --limit 4                                                # sandboxed live model check
+python3 verify_network.py                                                             # live read-only network check
+python3 verify_apple.py --lang en                                                     # live read-only macOS & TCC permission check
 ```
+
+See [benchmarks/README.md](benchmarks/README.md) for all benchmark tracks, provider flags, and report comparison options.
 
 Notes: macOS only; Apple app, Safari history, window, and screen features require standard macOS TCC permissions (`verify_apple.py` diagnoses missing grants); web search relies on HTML scraping and may degrade if upstream page markup changes.
 
