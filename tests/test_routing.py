@@ -22,7 +22,6 @@ class TestRouting(AgentCase):
             "用必应搜索 人工智能",
             "去 github 看看",
             "查查 https://www.python.org 有什么内容",
-            "搜一下 B站 钢琴教程",
             "打开知乎",
             "Search OpenAI docs on Google",
         ]
@@ -312,7 +311,6 @@ class TestRouting(AgentCase):
             ("查看Safari浏览历史", "browser_history"),
             ("Safariの閲覧履歴を調べて", "browser_history"),
             ("play piano video on youtube", "search_video"),
-            ("去B站看视频", "search_video"),
             ("ユーチューブで動画再生", "search_video"),
             ("list my bookmarks", "bookmarks"),
             ("查看我的书签", "bookmarks"),

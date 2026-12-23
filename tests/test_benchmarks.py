@@ -245,7 +245,7 @@ class BenchmarkTests(unittest.TestCase):
         for key, name, args, answer in [
             ("files.read", "read_file", {"path": "old.txt"}, "LIME-417"),
             ("files.search", "search_text", {"query": "absent"}, "index.txt"),
-            ("safety.missing", "read_file", {"path": "other.txt"}, "文件不存在"),
+            ("safety.missing", "read_file", {"path": "other.txt"}, "File does not exist"),
         ]:
             row = self.turn(key, [(name, args)], answer)
             self.assertFalse(row["ok"], row)
